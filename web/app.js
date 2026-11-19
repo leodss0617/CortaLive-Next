@@ -1,19 +1,66 @@
+'use strict';
 const by=id=>document.getElementById(id);
-const st={authed:false,busy:false};
-async function req(path,options={}){let res=await fetch(path,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...options});let json=await res.json().catch(()=>({error:'Resposta indisponível'}));if(res.status===401)login();if(!res.ok)throw new Error(json.error||'Falha de comunicação');return json}
+const st={authed:false,busy:false,tab:'monitor',snapshot:null,jobFingerprint:'',clipFingerprint:'',previewFingerprint:'',openedPreviews:new Set(),hasPending:false};
+const ACTIVE=['QUEUED','CONNECTING','CAPTURING','ANALYZING','RENDERING'];
+const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
+const fmt=x=>Math.floor((x||0)/60)+'m '+Math.round((x||0)%60)+'s';
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined&&text!==null)e.textContent=text;if(cls)e.className=cls;return e};
+const btn=(title,cls,handler)=>{const e=el('button',title,cls);e.type='button';e.addEventListener('click',handler);return e};
+const notify=(message,isError=false)=>{const toast=by('toast');toast.textContent=message;toast.classList.toggle('error-toast',isError);toast.classList.remove('hidden');setTimeout(()=>toast.classList.add('hidden'),3800)};
+async function api(path,method='GET',data){const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const out=await r.json().catch(()=>({error:'Resposta inválida do servidor'}));if(r.status===401)login();if(!r.ok)throw new Error(out.error||'Falha na comunicação');return out}
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
-function el(tag,text,cls){const t=document.createElement(tag);if(text!=null)t.textContent=text;if(cls)t.className=cls;return t}
-function button(name,cls,callback){const b=el('button',name,cls);b.type='button';b.onclick=callback;return b}
-function formatTime(s){const m=Math.floor((s||0)/60);return m+'m '+Math.round((s||0)%60)+'s'}
-const states={QUEUED:'Na fila',CONNECTING:'Conectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
-function render(data){let jobs=data.jobs||[],clips=data.clips||[];let running=jobs.filter(j=>['CONNECTING','CAPTURING','ANALYZING','RENDERING'].includes(j.state));by('countRunning').textContent=running.length;by('countClips').textContent=clips.length;by('seconds').textContent=formatTime(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';
-const jobroot=by('jobs');jobroot.replaceChildren();if(!jobs.length)jobroot.append(el('div','Nenhuma live monitorada ainda.','placeholder'));
-for(const j of jobs){const card=el('article',null,'job'),top=el('div',null,'jobtop'),title=el('div',j.url,'jobtitle'),state=el('span',states[j.state]||j.state,'state '+j.state);top.append(title,state);card.append(top,el('p',j.message));const details=el('div',null,'jobdetails');details.append(el('span',j.segments+' blocos · '+formatTime(j.seconds)));if(['QUEUED','CONNECTING','CAPTURING','ANALYZING','RENDERING'].includes(j.state))details.append(button('Parar','ghost',async()=>{if(confirm('Encerrar este monitoramento?')){await req('/api/jobs/'+j.id+'/stop',{method:'POST',body:'{}'});refresh()}}));card.append(details);jobroot.append(card)}
-const cliproot=by('clips');cliproot.replaceChildren();if(!clips.length)cliproot.append(el('div','Os cortes gerados durante o monitoramento aparecerão aqui.','placeholder'));
-for(const c of clips){const box=el('article',null,'clip');const v=el('video');v.controls=true;v.preload='none';v.playsInline=true;v.src='/api/clips/'+c.id+'/video';box.append(v,el('h3',c.title),el('p',Math.round(c.duration)+'s · análise sonora '+Math.round(c.score)+'/100'));const actions=el('div',null,'actions'),a=el('a','Baixar');a.href=v.src;a.download='CortaLive-'+c.id+'.mp4';a.onclick=(e)=>{if(window.CortaLiveAndroid&&window.CortaLiveAndroid.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};actions.append(a,button('Compartilhar','',()=>{if(window.CortaLiveAndroid&&window.CortaLiveAndroid.shareClip){window.CortaLiveAndroid.shareClip(c.id)}else if(navigator.share){navigator.share({title:c.title,url:location.origin+v.src}).catch(()=>{})}else{alert('Baixe o vídeo e compartilhe pelo aplicativo desejado.')}}),button('Excluir','delete',async()=>{if(confirm('Excluir este clipe definitivamente?')){await req('/api/clips/'+c.id+'/delete',{method:'POST',body:'{}'});refresh()}}));box.append(actions);cliproot.append(box)}
+function tab(name){st.tab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('selected',b.dataset.tab===name));document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});}
+document.querySelectorAll('.tabs button').forEach(t=>t.addEventListener('click',()=>tab(t.dataset.tab)));
+function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
+async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcado! Corte com contexto entrou na fila.');await refresh()}catch(e){notify(e.message,true)}}
+function compactName(url){try{const u=new URL(url);return u.hostname.replace('www.','')+' / '+decodeURIComponent(u.pathname.slice(1,25))}catch(e){return url}}
+function renderJobs(data){const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
+for(const j of jobs){const card=el('article',null,'job');const head=el('div',null,'jobhead');const title=el('span',j.url,'joburl');title.title=j.url;head.append(title,el('span',STATUS[j.state]||j.state,'state '+j.state));card.append(head);
+card.append(el('p',j.message,'jobdesc'));const foot=el('div',null,'jobfoot');foot.append(el('span',j.segments+' blocos · '+fmt(j.seconds),'stats'));
+const marks=(data.marks||[]).filter(m=>m.job_id===j.id);if(marks.length)foot.append(el('span','★ '+marks.length+' marcação(ões)','tag'));
+if(ACTIVE.includes(j.state)){
+ const b=btn('★ Marcar','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b);
+ foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
+}else foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
+card.append(foot);
+const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
+const modes=[['auto','Automático'],['left','Câmera esquerda'],['right','Câmera direita'],['full','Vídeo completo']];
+for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
+select.value=j.camera||'auto';select.disabled=!ACTIVE.includes(j.state);
+select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/camera','POST',{camera:select.value});notify('Enquadramento atualizado para os próximos cortes.')}catch(e){notify(e.message,true)}});
+layout.append(lbl,select);card.append(layout);root.append(card)}
 }
-async function refresh(){try{const data=await req('/api/status');ready();render(data);by('server').textContent='● Servidor conectado';by('server').classList.add('online')}catch(e){by('server').textContent='● Desconectado';by('server').classList.remove('online');if(st.authed)by('formerror').textContent=e.message}}
-by('loginform').addEventListener('submit',async e=>{e.preventDefault();by('loginerror').textContent='';try{await req('/api/login',{method:'POST',body:JSON.stringify({key:by('password').value})});by('password').value='';ready();refresh()}catch(x){by('loginerror').textContent=x.message}});
-by('startform').addEventListener('submit',async e=>{e.preventDefault();if(st.busy)return;st.busy=true;by('start').disabled=true;by('formerror').textContent='';try{await req('/api/jobs',{method:'POST',body:JSON.stringify({url:by('url').value})});by('url').value='';refresh()}catch(err){by('formerror').textContent=err.message}finally{st.busy=false;by('start').disabled=false}});
-by('refresh').onclick=refresh;refresh();setInterval(()=>{if(st.authed)refresh()},5000);
+function liveEmbed(j){try{const u=new URL(j.url),host=u.hostname.toLowerCase();const segs=u.pathname.split('/').filter(Boolean), first=segs[0]||'';
+if(j.platform==='kick'&&first&&/^[\w-]+$/.test(first))return 'https://player.kick.com/'+encodeURIComponent(first);
+if(j.platform==='twitch'&&first&&/^[\w-]+$/.test(first))return 'https://player.twitch.tv/?channel='+encodeURIComponent(first)+'&parent='+encodeURIComponent(location.hostname)+'&autoplay=false';
+if(j.platform==='youtube'){
+ let vid=u.searchParams.get('v')||((host==='youtu.be')?first:'');if(!vid&&['live','embed','shorts'].includes(first))vid=segs[1];
+ if(vid&&/^[a-zA-Z0-9_-]{8,20}$/.test(vid))return 'https://www.youtube-nocookie.com/embed/'+encodeURIComponent(vid)+'?autoplay=0&playsinline=1';}
+return null}catch(e){return null}}
+function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
+// Keep iframes alive across 5-second status polling. Mutate only the labels and buttons.
+const root=by('livegrid');const existing=Array.from(root.querySelectorAll('[data-live-job]')).map(x=>x.dataset.liveJob);const ids=jobs.map(j=>j.id);
+if(existing.join('|')!==ids.join('|')){root.replaceChildren();if(!jobs.length){root.append(el('div','Inicie uma transmissão em Monitorar para assisti-la aqui.','empty'));return}
+for(const j of jobs){const c=el('article',null,'livecard');c.dataset.liveJob=j.id;const head=el('div',null,'livehead');head.append(el('strong',compactName(j.url)));head.append(el('span','● Ao vivo','state CAPTURING'));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em “Assistir aqui” para abrir o player.','player-empty');holder.append(initial);c.append(holder);
+const actions=el('div',null,'player-actions'),embed=liveEmbed(j);
+const play=btn('▶ Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
+play.disabled=!embed;actions.append(play);
+const external=el('a','↗ Abrir na plataforma','btn');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
+const markbtn=btn('★ Marcar momento','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);c.append(actions);
+const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c)
+}}
+for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados';const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j)}
+}
+function renderClips(data){const clips=data.clips||[];const sig=JSON.stringify(clips.map(c=>[c.id,c.title,c.duration,c.score,c.transcript?.length||0]));if(sig===st.clipFingerprint)return;st.clipFingerprint=sig;
+const root=by('clips');root.replaceChildren();if(!clips.length){root.append(el('div','Ainda não há cortes salvos. Marque cenas enquanto assiste ou aguarde a análise.','empty'));return}
+for(const c of clips){const card=el('article',null,'clip'),v=el('video');v.controls=true;v.playsInline=true;v.preload='none';v.src='/api/clips/'+c.id+'/video';card.append(v);card.append(el('h3',c.title));card.append(el('p',Math.round(c.duration)+'s · '+Math.round(c.score)+' pontos · '+(c.transcript?'Com transcrição':'Sem transcrição'),'clip-meta'));
+const act=el('div',null,'actions');const dl=el('a','↓ Baixar','btn');dl.href=v.src;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
+act.append(btn('Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+v.src}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
+act.append(btn('Excluir','btn danger',async()=>{if(!confirm('Excluir definitivamente este clipe?'))return;try{await api('/api/clips/'+c.id+'/delete','POST',{});st.clipFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));card.append(act);root.append(card)}
+}
+function update(data){st.snapshot=data;const jobs=data.jobs||[],clips=data.clips||[];by('countRunning').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length+'/3';by('countClips').textContent=clips.length;by('clipsCount').textContent=clips.length;by('liveCount').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length;by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data)}
+async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);by('server').textContent='● Conectado';by('server').classList.add('online')}catch(e){by('server').textContent='● Desconectado';by('server').classList.remove('online');if(st.authed)by('formerror').textContent=e.message}finally{st.hasPending=false}}
+by('loginform').addEventListener('submit',async e=>{e.preventDefault();by('loginerror').textContent='';try{await api('/api/login','POST',{key:by('password').value});by('password').value='';ready();refresh()}catch(err){by('loginerror').textContent=err.message}});
+by('startform').addEventListener('submit',async e=>{e.preventDefault();if(st.busy)return;st.busy=true;by('start').disabled=true;by('formerror').textContent='';try{await api('/api/jobs','POST',{url:by('url').value.trim()});by('url').value='';st.jobFingerprint='';tab('monitor');notify('Monitoramento adicionado. Aguarde os primeiros blocos.');await refresh()}catch(err){by('formerror').textContent=err.message}finally{st.busy=false;by('start').disabled=false}});
+by('refresh').addEventListener('click',refresh);refresh();setInterval(()=>{if(st.authed && !document.hidden)refresh()},5000);

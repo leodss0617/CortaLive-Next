@@ -3,7 +3,7 @@ Requires Python 3.10+, ffmpeg, ffprobe, yt-dlp; streamlink is recommended.
 Only capture streams you have authorization to record/reuse.
 """
 from __future__ import annotations
-import argparse, hashlib, hmac, http.cookies, http.server, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
+import argparse, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,6 +21,11 @@ HOSTS={'youtube.com':'youtube','youtu.be':'youtube','twitch.tv':'twitch','kick.c
 STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','ANALYZING','RENDERING')
 STATES=STATE_ACTIVE+('STOPPED','FAILED','DONE')
 LOCK=threading.RLock()
+RENDER_LOCK=threading.Lock()  # low-memory PC: one video render at a time
+TRANSCRIBE_LOCK=threading.Lock()
+MODEL_CACHE={}
+MAX_STREAMS=3
+
 
 
 def db():
@@ -36,7 +41,13 @@ def db():
      id TEXT PRIMARY KEY,job_id TEXT NOT NULL,filename TEXT NOT NULL,
      title TEXT NOT NULL,score REAL NOT NULL,duration REAL NOT NULL,
      created REAL NOT NULL, transcript TEXT NOT NULL DEFAULT '',
-     FOREIGN KEY(job_id) REFERENCES jobs(id));''')
+     FOREIGN KEY(job_id) REFERENCES jobs(id));
+     CREATE TABLE IF NOT EXISTS marks (
+     id TEXT PRIMARY KEY, job_id TEXT NOT NULL, offset REAL NOT NULL,
+     created REAL NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+     clip_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
+     CREATE INDEX IF NOT EXISTS marks_job_idx ON marks(job_id,created);
+     CREATE TABLE IF NOT EXISTS layouts (job_id TEXT PRIMARY KEY,camera TEXT NOT NULL DEFAULT 'auto');''')
     return conn
 
 
@@ -78,8 +89,47 @@ def normalize_url(url):
 
 def create(url):
     platform=normalize_url(url);j=uuid.uuid4().hex;now=time.time()
-    exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando computador',now,now,0,0,0))
+    with LOCK:
+        if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","ANALYZING","RENDERING")'))>=MAX_STREAMS:
+            raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
+        exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando computador',now,now,0,0,0))
+        exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
+
+
+def set_camera(jid,value):
+    if value not in ('auto','left','right','full'):
+        raise ValueError('Escolha câmera automática, esquerda, direita ou vídeo completo')
+    if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
+    exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
+    return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
+
+
+def mark_moment(jid,note=''):
+    with LOCK:
+        job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+        if not job:raise ValueError('Monitoramento não encontrado')
+        if job['state'] not in ('CAPTURING','ANALYZING','RENDERING') or job['seconds']<3:
+            raise ValueError('Espere o primeiro bloco de vídeo antes de marcar')
+        # mark a moment within the current not-yet-closed ~20s segment
+        anchor=max(0,float(job['seconds'])+min(16,max(0,time.time()-job['updated'])))
+        markid=uuid.uuid4().hex
+        exe('INSERT INTO marks(id,job_id,offset,created,status,clip_id,note) VALUES (?,?,?,?,?,?,?)',
+            (markid,jid,round(anchor,2),time.time(),'pending','',str(note or '')[:120]))
+    return qry('SELECT * FROM marks WHERE id=?',(markid,),True)
+
+
+def delete_job(jid):
+    with LOCK:
+        job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+        if not job:raise ValueError('Monitoramento não encontrado')
+        if job['state'] in STATE_ACTIVE:raise ValueError('Pare a live e aguarde finalizar antes de excluir')
+        exe('DELETE FROM marks WHERE job_id=?',(jid,))
+        exe('DELETE FROM layouts WHERE job_id=?',(jid,))
+        exe('DELETE FROM jobs WHERE id=?',(jid,))
+    # Preserve separately saved clips from this job; delete only capture history.
+    shutil.rmtree(DATA/'sessions'/jid,ignore_errors=True)
+    return {'ok':True,'clips_preserved':True}
 
 
 def check_media(path):
@@ -119,46 +169,105 @@ def score_segment(path,history):
 
 
 def face_box(src):
-    """Optional OpenCV Haar detector; never claim a webcam when none is detected."""
+    """Require stable face in a likely *top webcam overlay* across time.
+
+    A face inside the gameplay is not evidence of a webcam; if detection is
+    ambiguous the player is shown intact, rather than showing the wrong person.
+    """
     try:
         import cv2
-        cap=cv2.VideoCapture(str(src)); ok,img=cap.read();cap.release()
-        if not ok: return None
-        h,w=img.shape[:2]
-        if w/h<1.25: return None
+        cap=cv2.VideoCapture(str(src))
+        if not cap.isOpened():return None
+        count=max(1,int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        fps=max(1.,float(cap.get(cv2.CAP_PROP_FPS)) or 25.)
+        samples=[0,4,10,18,26]
         cascade=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
-        gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
-        faces=cascade.detectMultiScale(gray,1.12,4,minSize=(max(28,w//50),max(28,h//50)))
-        corners=[]
-        for x,y,fw,fh in faces:
-            if y<h*.54 and (x<w*.45 or x>w*.55) and fw<w*.27:
-                corners.append((fw*fh,(x+fw/2)/w,(y+fh/2)/h))
-        if not corners:return None
-        _,x,y=max(corners)
-        return ('left' if x<.5 else 'right',round(x,3),round(y,3))
+        hits=[]
+        for sec in samples:
+            cap.set(cv2.CAP_PROP_POS_FRAMES,min(count-1,int(sec*fps)))
+            ok,im=cap.read()
+            if not ok:continue
+            h,w=im.shape[:2]
+            if w/h<1.20:continue
+            reduced=cv2.resize(im,(960,round(h*960/w))) if w>960 else im
+            hh,ww=reduced.shape[:2]
+            gray=cv2.cvtColor(reduced,cv2.COLOR_BGR2GRAY)
+            faces=cascade.detectMultiScale(gray,scaleFactor=1.1,minNeighbors=5,
+                minSize=(max(25,ww//36),max(25,hh//24)))
+            for x,y,fw,fh in faces:
+                cx=(x+fw/2)/ww;cy=(y+fh/2)/hh
+                if cy>.42 or (.38<cx<.62) or fw/ww>.19:continue
+                hits.append(('left' if cx<.5 else 'right',cx,cy,sec))
+        cap.release()
+        for side in ('left','right'):
+            group=[h for h in hits if h[0]==side]
+            for hit in group:
+                peers=[x for x in group if abs(x[1]-hit[1])<.095 and abs(x[2]-hit[2])<.09]
+                if len({x[3] for x in peers})>=2:
+                    return (side,round(statistics.median(x[1] for x in peers),3),round(statistics.median(x[2] for x in peers),3))
+        return None
     except Exception:return None
 
 
-def ffmpeg_filter(src,box=None):
-    # Vertical top shows detected streamer; bottom shows reacted content. No black gap.
+def ffmpeg_filter(src,box=None,with_subtitles=False):
+    """Never enlarge landscape gameplay to a portrait center-crop.
+
+    With a stable webcam, use the camera area above the original wide gameplay;
+    without one, keep the source entirely visible over a blurred backdrop.
+    """
+    width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720'))
+    width=1080 if width>=1080 else 720
+    height=width*16//9
+    def scaled(v):return v*width//720
+    top_h=scaled(530);bottom_h=height-top_h
     if box:
-        side,fx,fy=box
-        # Webcam overlay usually occupies a corner; crop around the detected face.
-        x='0' if side=='left' else 'iw*0.66'
-        top=f'[0:v]crop=iw*0.34:ih*0.53:{x}:0,scale=540:420:force_original_aspect_ratio=increase,crop=540:420,setsar=1[top]'
-        bottom='[0:v]crop=iw*0.75:ih*0.82:iw*0.125:ih*0.18,scale=540:540:force_original_aspect_ratio=increase,crop=540:540,setsar=1[bottom]'
-        return top+';'+bottom+';[top][bottom]vstack=inputs=2,format=yuv420p[out]'
-    return '[0:v]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,setsar=1,format=yuv420p[out]'
+        side,_,_=box
+        xpos='0' if side=='left' else 'iw*0.64'
+        # top captures an overlay area, not the game's center
+        top=f'[base]crop=iw*0.36:ih*0.50:{xpos}:0,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
+        graph=(f'[0:v]split=3[base][bg][wide];{top};'
+               f'[bg]scale={width}:{bottom_h}:force_original_aspect_ratio=increase,crop={width}:{bottom_h},boxblur=12:1[blur];'
+               f'[wide]scale={width}:{bottom_h}:force_original_aspect_ratio=decrease,setsar=1[clear];'
+               f'[blur][clear]overlay=(W-w)/2:(H-h)/2[bottom];'
+               f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+    else:
+        graph=(f'[0:v]split=2[bg][wide];'
+               f'[bg]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=14:1[blur];'
+               f'[wide]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1[clear];'
+               f'[blur][clear]overlay=(W-w)/2:(H-h)/2,format=yuv420p[pre]')
+    return graph+((';[pre]ass=subtitles.ass[out]') if with_subtitles else ';[pre]null[out]')
 
 
 def transcribe(src):
-    if os.environ.get('CORTALIVE_TRANSCRIBE','0')!='1': return []
+    if os.environ.get('CORTALIVE_TRANSCRIBE','1')!='1': return []
     try:
         from faster_whisper import WhisperModel
-        model=WhisperModel(os.environ.get('CORTALIVE_WHISPER_MODEL','tiny'),device='cpu',compute_type='int8',cpu_threads=2)
-        segs,info=model.transcribe(str(src),language='pt',vad_filter=True,beam_size=1)
-        return [(round(x.start,2),round(x.end,2),x.text.strip()) for x in segs if x.text.strip()]
-    except Exception: return []
+        with TRANSCRIBE_LOCK:
+            name=os.environ.get('CORTALIVE_WHISPER_MODEL','tiny')
+            if name not in MODEL_CACHE:
+                MODEL_CACHE[name]=WhisperModel(name,device='cpu',compute_type='int8',cpu_threads=2)
+            segs,_=MODEL_CACHE[name].transcribe(str(src),language='pt',vad_filter=True,beam_size=2,
+                                                  condition_on_previous_text=False)
+            return [(round(x.start,2),round(x.end,2),x.text.strip()) for x in segs if x.text.strip()]
+    except Exception as e:
+        print('Transcrição indisponível:',str(e)[:140],file=sys.stderr)
+        return []
+
+
+def smart_title(lines,manual=False):
+    sentences=[]
+    for _,_,s in lines:
+        for part in re.split(r'(?<=[!?.])\s+',s):
+            part=re.sub(r'\s+',' ',part).strip(' -,.')
+            if 14<=len(part)<=100:
+                quality=(min(60,len(part))*.25)+(6 if '?' in part or '!' in part else 0)
+                quality+=min(12,len(set(part.lower().split())))
+                sentences.append((quality,part))
+    if sentences:
+        title=max(sentences,key=lambda x:x[0])[1][:84].strip()
+        if len(title)>72:title=title[:72].rsplit(' ',1)[0]
+        return title[0].upper()+title[1:]
+    return 'Momento marcado por você' if manual else 'Destaque de áudio da transmissão'
 
 
 def make_ass(lines,path):
@@ -177,50 +286,54 @@ def make_ass(lines,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=50):
+def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
     if not files:return None
-    cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
-    scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
-    listfile=scratch/'concat.txt'
-    def escfile(x):return str(x.resolve()).replace('\\','/').replace("'","'\\''")
-    listfile.write_text(''.join("file '"+escfile(p)+"'\n" for p in files),encoding='utf-8')
-    output=dest/(cid+'.mp4')
-    intermediate=scratch/'joined.mkv'
-    try:
-        r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-f','concat','-safe','0','-i',str(listfile),'-c','copy',str(intermediate)],capture_output=True,text=True,timeout=120)
-        if r.returncode: raise RuntimeError('Não foi possível unir os blocos: '+r.stderr[-260:])
-        available=check_media(intermediate)
-        if available<5:raise RuntimeError('Material insuficiente para corte')
-        start=min(max(0,offset),max(0,available-5));duration=min(seconds,available-start)
-        box=face_box(intermediate)
-        cut=scratch/'cut.mp4'
-        r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),
-                          '-filter_complex',ffmpeg_filter(intermediate,box),'-map','[out]','-map','0:a:0?',
-                          '-r','25','-c:v','libx264','-preset','ultrafast','-crf','28','-c:a','aac','-b:a','96k','-movflags','+faststart',str(cut)],capture_output=True,text=True,timeout=240)
-        if r.returncode:raise RuntimeError('Falha ao editar vídeo: '+r.stderr[-280:])
-        lines=transcribe(cut)
-        if lines:
-            ass=scratch/'subtitle.ass';make_ass(lines,ass)
-            # ASS path is simple and has no spaces on the worker by default.
-            r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(cut),'-vf','ass='+str(ass).replace('\\','/').replace(':','\\:'),'-c:v','libx264','-preset','ultrafast','-crf','28','-c:a','copy',str(output)],capture_output=True,text=True,timeout=240)
-            if r.returncode:shutil.copy2(cut,output)
-        else:shutil.copy2(cut,output)
-        text=' '.join(x[2] for x in lines).strip()
-        title=(text[:70].rsplit(' ',1)[0].strip() if text else f'Melhor momento da live • {time.strftime("%H:%M")}')
-        if not title:title='Destaque da transmissão'
-        true_duration=check_media(output)
-        if true_duration<2:raise RuntimeError('Arquivo de clipe inválido')
-        exe('INSERT INTO clips VALUES (?,?,?,?,?,?,?,?)',(cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000]))
-        return cid
-    finally:shutil.rmtree(scratch,ignore_errors=True)
+    # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
+    with RENDER_LOCK:
+        cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
+        scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
+        listfile=scratch/'concat.txt'
+        def escfile(x):return str(x.resolve()).replace('\\','/').replace("'","'\\''")
+        listfile.write_text(''.join("file '"+escfile(p)+"'\n" for p in files),encoding='utf-8')
+        output=dest/(cid+'.mp4'); intermediate=scratch/'joined.mkv'
+        try:
+            r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-f','concat','-safe','0','-i',str(listfile),'-c','copy',str(intermediate)],capture_output=True,text=True,timeout=120)
+            if r.returncode:raise RuntimeError('Não foi possível unir blocos: '+r.stderr[-220:])
+            available=check_media(intermediate)
+            if available<5:raise RuntimeError('Material insuficiente para corte')
+            start=min(max(0,offset),max(0,available-5));duration=min(seconds,available-start)
+            # Speech is transcribed from a temporary audio-only WAV, before encoding
+            # so adding subtitles does not unnecessarily re-encode the MP4 twice.
+            wav=scratch/'speech.wav'
+            has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
+            lines=transcribe(wav) if has_audio and wav.exists() else []
+            if lines:make_ass(lines,scratch/'subtitles.ass')
+            layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
+            mode=(layout or {}).get('camera','auto')
+            box= None if mode=='full' else (('left',.16,.16) if mode=='left' else ('right',.84,.16) if mode=='right' else face_box(intermediate))
+            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines))
+            r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
+                   '-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-filter_complex',filters,
+                   '-map','[out]','-map','0:a:0?','-r','30','-c:v','libx264','-preset','veryfast',
+                   '-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k',
+                   '-movflags','+faststart',str(output)],cwd=scratch,capture_output=True,text=True,timeout=360)
+            if r.returncode:raise RuntimeError('Falha ao editar vídeo: '+r.stderr[-350:])
+            text=' '.join(x[2] for x in lines).strip()
+            title=smart_title(lines,manual)
+            true_duration=check_media(output)
+            if true_duration<2:raise RuntimeError('Arquivo inválido')
+            exe('INSERT INTO clips VALUES (?,?,?,?,?,?,?,?)',
+                (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000]))
+            return cid
+        finally:shutil.rmtree(scratch,ignore_errors=True)
 
 
 def find_source(url):
     """Prefer streamlink for live continuity, fall back to yt-dlp for platform changes."""
-    if __import__('importlib.util',fromlist=['find_spec']).find_spec('streamlink'):
+    if importlib.util.find_spec('streamlink') is not None:
         return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'720p,480p,best'], True
-    if __import__('importlib.util',fromlist=['find_spec']).find_spec('yt_dlp') or shutil.which('yt-dlp'):
-        runner=[sys.executable,'-m','yt_dlp'] if __import__('importlib.util',fromlist=['find_spec']).find_spec('yt_dlp') else ['yt-dlp']
+    if importlib.util.find_spec('yt_dlp') is not None or shutil.which('yt-dlp'):
+        runner=[sys.executable,'-m','yt_dlp'] if importlib.util.find_spec('yt_dlp') is not None else ['yt-dlp']
         r=subprocess.run(runner+['--no-playlist','-g','-f','b',url],capture_output=True,text=True,timeout=55)
         if r.returncode:raise RuntimeError('Fonte indisponível: '+r.stderr.strip()[-250:])
         stream=next((x.strip() for x in r.stdout.splitlines() if x.startswith('https://')),None)
@@ -228,6 +341,32 @@ def find_source(url):
         return stream,False
     raise RuntimeError('Instale streamlink ou yt-dlp para capturar lives')
 
+
+def render_pending_marks(jid,completed,final=False):
+    """Manual marks are always preferred; preserve pre/post context where possible."""
+    total=sum(x['dur'] for x in completed)
+    for m in qry('SELECT * FROM marks WHERE job_id=? AND status="pending" ORDER BY created',(jid,)):
+        if total<m['offset']+16 and not final:continue
+        desired_a=max(0,m['offset']-25);desired_b=min(total,m['offset']+30)
+        if desired_b-desired_a<5:continue
+        current=0;chosen=[];first=0
+        for x in completed:
+            right=current+x['dur']
+            if right>desired_a and current<desired_b:
+                if not chosen:first=current
+                chosen.append(Path(x['path']))
+            current=right
+        if not chosen:continue
+        try:
+            logjob(jid,'ANALYZING','Editando momento marcado com contexto')
+            clipid=render_clip(jid,chosen,99,offset=max(0,desired_a-first),
+                               seconds=min(60,desired_b-desired_a),manual=True)
+            if clipid:exe('UPDATE marks SET status="done",clip_id=? WHERE id=?',(clipid,m['id']))
+        except Exception as exc:
+            exe('UPDATE marks SET status="error",note=? WHERE id=?',
+                (str(exc)[:110],m['id']))
+            print('Falha na marcação:',exc,file=sys.stderr)
+    return total
 
 def work(jid):
     job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
@@ -262,11 +401,13 @@ def work(jid):
                 last_progress=time.monotonic()
                 secs=sum(x['dur'] for x in completed)
                 logjob(jid,'CAPTURING',f'Vídeo recebido • {int(secs)}s gravados',len(completed),round(secs,1))
-                # Center candidate on completed[-2], leave following segment for context.
+                # Process manually marked moments as soon as following context exists.
+                render_pending_marks(jid,completed)
+                # Automatic candidates still use context before and after.
                 if len(completed)>=3:
                     center=len(completed)-2
                     central=completed[center]
-                    if center not in cutcenters and secs-lastclipat>=95 and (central['score']>=43 or (lastclipat<0 and secs>=65)):
+                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=68:
                         cutcenters.add(center)
                         try:
                             logjob(jid,'ANALYZING','Selecionando contexto e editando corte')
@@ -295,16 +436,21 @@ def work(jid):
             if p.stat().st_size<5000:continue
             sc,dur=score_segment(p,history)
             if dur>3:completed.append({'path':str(p),'score':sc,'dur':dur})
-        secs=sum(x['dur'] for x in completed)
-        # Even a short stream should yield one real clip when at least 12s were captured.
-        if secs>=12 and not qry('SELECT * FROM clips WHERE job_id=?',(jid,)):
-            try:
-                logjob(jid,'ANALYZING','Editando último momento com contexto')
-                chosen=completed[-3:]
-                render_clip(jid,[Path(x['path']) for x in chosen],max(x['score'] for x in chosen),offset=0,seconds=min(48,secs))
-            except Exception as ex:
-                (folder/'render.log').open('a',encoding='utf-8').write(str(ex)+'\n')
-        logjob(jid,'DONE' if completed else 'STOPPED','Monitoramento finalizado',len(completed),round(secs,1))
+        secs=render_pending_marks(jid,completed,final=True)
+        # Only auto-select on real signal; do not invent a generic "best moment".
+        if secs>=12 and not qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
+            strong=sorted(enumerate(completed),key=lambda x:x[1]['score'],reverse=True)
+            if strong and strong[0][1]['score']>=62:
+                ix,strongest=strong[0]
+                try:
+                    logjob(jid,'ANALYZING','Analisando melhor momento com contexto')
+                    chosen=completed[max(0,ix-1):min(len(completed),ix+2)]
+                    render_clip(jid,[Path(x['path']) for x in chosen],strongest['score'],offset=0,seconds=50)
+                except Exception as ex:
+                    (folder/'render.log').open('a',encoding='utf-8').write(str(ex)+'\n')
+        saved=qry('SELECT id FROM clips WHERE job_id=?',(jid,))
+        msg='Monitoramento concluído • '+str(len(saved))+' corte(s) salvo(s)' if saved else 'Monitoramento concluído, sem destaque confiável'
+        logjob(jid,'DONE' if completed else 'STOPPED',msg,len(completed),round(secs,1))
     except Exception as e:
         logjob(jid,'FAILED',str(e)[:280]);(folder/'error.txt').write_text(str(e),encoding='utf-8')
     finally:
@@ -318,7 +464,9 @@ def worker_loop():
     # Resume only queued jobs. Interrupted jobs are marked FAILED rather than falsely CAPTURING.
     while True:
         try:
-            jobs=qry('SELECT * FROM jobs WHERE state="QUEUED" ORDER BY created LIMIT 1')
+            with LOCK:
+                jobs=qry('SELECT * FROM jobs WHERE state="QUEUED" ORDER BY created LIMIT 1')
+                if jobs:logjob(jobs[0]['id'],'CONNECTING','Conectando à transmissão')
             if jobs:work(jobs[0]['id'])
             else:time.sleep(2)
         except Exception as e:print('Worker:',e,file=sys.stderr);time.sleep(4)
@@ -346,9 +494,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def servefile(self,path,mime='text/html; charset=utf-8'):
         if not path.is_file():return self.send_error(404)
         sz=path.stat().st_size
-        self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Cache-Control','no-store')
-        self.send_header('Content-Length',str(sz));self.send_header('Content-Disposition','inline; filename="'+path.name+'"');self.end_headers()
-        with path.open('rb') as f:shutil.copyfileobj(f,self.wfile)
+        seek=mime=='video/mp4';begin=0;end=sz-1;status=200
+        if seek and self.headers.get('Range'):
+            match=re.fullmatch(r'bytes=(\d+)-(\d*)',self.headers['Range'].strip())
+            if not match:return self.send_error(416)
+            begin=int(match.group(1));end=min(sz-1,int(match.group(2))) if match.group(2) else sz-1
+            if begin>=sz or end<begin:return self.send_error(416)
+            status=206
+        self.send_response(status);self.send_header('Content-Type',mime)
+        self.send_header('Cache-Control','no-store')
+        if seek:
+            self.send_header('Accept-Ranges','bytes')
+            if status==206:self.send_header('Content-Range',f'bytes {begin}-{end}/{sz}')
+        self.send_header('Content-Length',str(end-begin+1))
+        self.send_header('Content-Disposition','inline; filename="'+path.name+'"')
+        self.end_headers()
+        try:
+            with path.open('rb') as f:
+                f.seek(begin);remaining=end-begin+1
+                while remaining>0:
+                    block=f.read(min(256*1024,remaining))
+                    if not block:break
+                    self.wfile.write(block);remaining-=len(block)
+        except (BrokenPipeError,ConnectionResetError):pass
+
     def do_GET(self):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
@@ -357,7 +526,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.auth():return self.out(401,{'error':'Faça login com a chave do computador'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
-            return self.out(200,{'jobs':jobs,'clips':clips,'total_clips':len(clips)})
+            layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
+            for job in jobs:job['camera']=layout.get(job['id'],'auto')
+            marks=qry('SELECT * FROM marks WHERE status IN ("pending","done","error") ORDER BY created DESC LIMIT 120')
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'total_clips':len(clips),'max_streams':MAX_STREAMS})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/video',path):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if not c:return self.out(404,{'error':'Clipe não encontrado'})
@@ -377,6 +549,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/api/jobs':
             try:return self.out(201,create(b.get('url')))
             except ValueError as e:return self.out(400,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/camera',path):
+            try:return self.out(200,set_camera(path.split('/')[3],b.get('camera')))
+            except ValueError as e:return self.out(409,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/mark',path):
+            try:return self.out(201,mark_moment(path.split('/')[3],b.get('note','')))
+            except ValueError as e:return self.out(409,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/delete',path):
+            try:return self.out(200,delete_job(path.split('/')[3]))
+            except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/stop',path):
             jid=path.split('/')[3];exe('UPDATE jobs SET stop=1 WHERE id=?',(jid,));return self.out(200,{'ok':True})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/delete',path):
@@ -401,7 +582,8 @@ def main():
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
     # A restart must not display stale 'capturing' statuses.
     exe('UPDATE jobs SET state="FAILED",message="Processo interrompido; inicie outra captura" WHERE state IN ("CONNECTING","CAPTURING","ANALYZING","RENDERING")')
-    threading.Thread(target=worker_loop,daemon=True,name='cortalive-monitor').start()
+    for i in range(MAX_STREAMS):
+        threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     print('CORTALIVE-READY',o.host,o.port,flush=True)
     print('CHAVE_DE_PAREAMENTO:',KEY,flush=True)
     server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)

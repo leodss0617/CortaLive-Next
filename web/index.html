@@ -1,11 +1,55 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1120"><title>CortaLive Next</title><link rel="stylesheet" href="/style.css"></head><body><main class="shell">
-<header><div class="symbol">▶</div><div><strong>Corta<span>Live</span></strong><small>NEXT · STUDIO</small></div><div class="pulse" id="server">Conectando…</div></header>
-<section id="login" class="panel login hidden"><div class="emoji">🔐</div><h1>Conectar ao sistema</h1><p>Insira uma vez a chave de pareamento exibida no computador.</p><form id="loginform"><input id="password" type="password" placeholder="Chave de pareamento" autocomplete="off" required><button class="primary">Conectar</button></form><p id="loginerror" class="error"></p></section>
-<div id="main" class="hidden">
-<section class="hero"><div class="kicker">PAINEL DE CONTROLE</div><h1>Transforme momentos<br><em>em clipes.</em></h1><p>Uma live, monitoramento contínuo e cortes automáticos com contexto.</p>
-<form id="startform" class="urlbox"><input type="url" id="url" required autocomplete="url" placeholder="Cole o link da live aqui…"><button id="start" class="primary" type="submit">▶ Iniciar</button></form><div class="hint">YouTube · Twitch · Kick · TikTok Live</div><p id="formerror" class="error"></p></section>
-<section class="metrics"><div><span id="countRunning">0</span><small>Monitorando</small></div><div><span id="countClips">0</span><small>Clipes prontos</small></div><div><span id="seconds">0m</span><small>Vídeo recebido</small></div></section>
-<div class="heading"><h2><i class="dot"></i> Monitoramento</h2><button class="ghost" id="refresh">Atualizar ↻</button></div><section id="jobs" class="stack"><div class="placeholder">Nenhum monitoramento iniciado.</div></section>
-<div class="heading"><h2>🎬 Cortes prontos</h2><small id="total">0 vídeos</small></div><section id="clips" class="clipgrid"><div class="placeholder">Os cortes aparecerão aqui automaticamente, assim que forem gerados.</div></section>
-<footer>Os estados do painel refletem capturas reais. A detecção por áudio seleciona candidatos; transcrição e localização da câmera dependem dos módulos disponíveis. Use apenas transmissões que você tenha autorização para gravar.</footer></div>
-</main><script src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080e19">
+  <title>CortaLive Next — Studio</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="brand-icon">▶</div><div><strong>Corta<span>Live</span></strong><small>NEXT · STUDIO</small></div></div>
+    <div class="server-status" id="server">● Conectando…</div>
+  </header>
+  <section id="login" class="login-card hidden">
+    <div class="login-symbol">🔐</div><h1>Conectar ao CortaLive</h1>
+    <p>Digite a chave de pareamento uma única vez. O motor continua trabalhando no computador.</p>
+    <form id="loginform"><input id="password" type="password" placeholder="Chave de pareamento" autocomplete="off" required><button class="primary" type="submit">Conectar</button></form>
+    <div id="loginerror" class="error" role="alert"></div>
+  </section>
+  <main id="main" class="hidden">
+    <nav class="tabs" aria-label="Navegação do CortaLive">
+      <button data-tab="monitor" class="selected" type="button">◉ Monitorar</button>
+      <button data-tab="live" type="button">▣ Ao vivo <span id="liveCount">0</span></button>
+      <button data-tab="clips" type="button">▸ Cortes <span id="clipsCount">0</span></button>
+    </nav>
+    <section id="tab-monitor" class="tabpage">
+      <div class="intro"><div class="eyebrow">MONITORAMENTO INTELIGENTE</div><h1>Capture o momento.<br><em>Não perca a reação.</em></h1><p>Monitore até 3 transmissões. Marque cenas importantes e o corte será preparado com contexto antes e depois.</p></div>
+      <form id="startform" class="new-live">
+        <label for="url">LINK DA TRANSMISSÃO</label>
+        <div class="url-form"><input type="url" id="url" required placeholder="https://kick.com/canal" autocomplete="url"><button class="primary" id="start" type="submit">▶ Iniciar</button></div>
+        <div class="help">YouTube · Kick · Twitch · TikTok Live</div>
+      </form>
+      <p id="formerror" class="error" role="alert"></p>
+      <div class="metrics"><article><strong id="countRunning">0/3</strong><span>Lives ativas</span></article><article><strong id="countClips">0</strong><span>Cortes salvos</span></article><article><strong id="seconds">0m</strong><span>Vídeo capturado</span></article></div>
+      <div class="section-title"><h2><span class="dot"></span>Monitoramentos</h2><button class="subtle" id="refresh" type="button">↻ Atualizar</button></div>
+      <div id="jobs" class="joblist"><div class="empty">Nenhuma transmissão monitorada.</div></div>
+    </section>
+    <section id="tab-live" class="tabpage hidden">
+      <div class="section-title"><div><h2>Central ao vivo</h2><p>Assista a até 3 lives e marque o momento com um toque.</p></div><span class="limit">3 telas</span></div>
+      <p class="tip">O botão <b>★ Marcar momento</b> avisa ao motor que o trecho merece um corte, com aproximadamente 25s anteriores e 30s posteriores. A gravação continua no computador.</p>
+      <div id="livegrid" class="livegrid"><div class="empty">Inicie uma live na aba Monitorar para assistir aqui.</div></div>
+    </section>
+    <section id="tab-clips" class="tabpage hidden">
+      <div class="section-title"><div><h2>Seus cortes</h2><p>Assista, baixe, compartilhe ou exclua os clipes.</p></div><span id="total">0 vídeos</span></div>
+      <div id="clips" class="clipgrid"><div class="empty">Os primeiros cortes aparecerão aqui quando forem gerados.</div></div>
+    </section>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <footer>Monitoramento real: somente declare uma live ativa após receber blocos de vídeo. Preview pode depender da plataforma. Grave apenas conteúdo que tenha autorização para usar.</footer>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
