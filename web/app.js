@@ -32,12 +32,38 @@ select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/cam
 layout.append(lbl,select);card.append(layout);root.append(card)}
 }
 function liveEmbed(j){try{const u=new URL(j.url),host=u.hostname.toLowerCase();const segs=u.pathname.split('/').filter(Boolean), first=segs[0]||'';
-if(j.platform==='kick'&&first&&/^[\w-]+$/.test(first))return 'https://player.kick.com/'+encodeURIComponent(first);
-if(j.platform==='twitch'&&first&&/^[\w-]+$/.test(first))return 'https://player.twitch.tv/?channel='+encodeURIComponent(first)+'&parent='+encodeURIComponent(location.hostname)+'&autoplay=false';
+if(j.platform==='kick'&&first&&/^[\w-]+$/.test(first))return 'https://player.kick.com/'+encodeURIComponent(first)+'?muted=false';
+if(j.platform==='twitch'&&first&&/^[\w-]+$/.test(first))return 'https://player.twitch.tv/?channel='+encodeURIComponent(first)+'&parent='+encodeURIComponent(location.hostname)+'&autoplay=false&muted=false';
 if(j.platform==='youtube'){
  let vid=u.searchParams.get('v')||((host==='youtu.be')?first:'');if(!vid&&['live','embed','shorts'].includes(first))vid=segs[1];
- if(vid&&/^[a-zA-Z0-9_-]{8,20}$/.test(vid))return 'https://www.youtube-nocookie.com/embed/'+encodeURIComponent(vid)+'?autoplay=0&playsinline=1';}
+ if(vid&&/^[a-zA-Z0-9_-]{8,20}$/.test(vid))return 'https://www.youtube-nocookie.com/embed/'+encodeURIComponent(vid)+'?autoplay=0&playsinline=1&vq=hd1080';}
 return null}catch(e){return null}}
+
+async function openLandscape(holder, embed){
+ if(!embed){notify('O player desta plataforma não permite visualização incorporada. Abra na plataforma.',true);return;}
+ if(!holder.querySelector('iframe')){
+   holder.replaceChildren();
+   const iframe=el('iframe');
+   iframe.setAttribute('title','Live em paisagem');
+   iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');
+   iframe.setAttribute('allowfullscreen','true');
+   iframe.referrerPolicy='strict-origin-when-cross-origin';
+   iframe.src=embed;
+   holder.append(iframe);
+ }
+ const card=holder.closest('.livecard')||holder;
+ document.body.classList.add('landscape-mode');
+ try{if(window.CortaLiveAndroid?.setLandscape)window.CortaLiveAndroid.setLandscape(true);}catch(e){}
+ try{if(card.requestFullscreen)await card.requestFullscreen();}catch(e){}
+ try{if(screen.orientation?.lock)await screen.orientation.lock('landscape');}catch(e){}
+}
+function exitLandscape(){
+ document.body.classList.remove('landscape-mode');
+ try{if(window.CortaLiveAndroid?.setLandscape)window.CortaLiveAndroid.setLandscape(false);}catch(e){}
+ try{if(screen.orientation?.unlock)screen.orientation.unlock();}catch(e){}
+}
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)exitLandscape();});
+
 function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
 // Keep iframes alive across 5-second status polling. Mutate only the labels and buttons.
 const root=by('livegrid');const existing=Array.from(root.querySelectorAll('[data-live-job]')).map(x=>x.dataset.liveJob);const ids=jobs.map(j=>j.id);
@@ -45,7 +71,7 @@ if(existing.join('|')!==ids.join('|')){root.replaceChildren();if(!jobs.length){r
 for(const j of jobs){const c=el('article',null,'livecard');c.dataset.liveJob=j.id;const head=el('div',null,'livehead');head.append(el('strong',compactName(j.url)));head.append(el('span','● Ao vivo','state CAPTURING'));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em “Assistir aqui” para abrir o player.','player-empty');holder.append(initial);c.append(holder);
 const actions=el('div',null,'player-actions'),embed=liveEmbed(j);
 const play=btn('▶ Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
-play.disabled=!embed;actions.append(play);
+play.disabled=!embed;actions.append(play);actions.append(btn('⤢ Paisagem / HD','btn',()=>openLandscape(holder,embed)));
 const external=el('a','↗ Abrir na plataforma','btn');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
 const markbtn=btn('★ Marcar momento','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);c.append(actions);
 const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c)

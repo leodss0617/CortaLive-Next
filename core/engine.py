@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parent.parent
+ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
 DB=DATA/'next.sqlite3'
@@ -214,7 +215,7 @@ def face_box(src):
     except Exception:return None
 
 
-def ffmpeg_filter(src,box=None,with_subtitles=False):
+def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
     """Never enlarge landscape gameplay to a portrait center-crop.
 
     With a stable webcam, use the camera area above the original wide gameplay;
@@ -227,9 +228,9 @@ def ffmpeg_filter(src,box=None,with_subtitles=False):
     top_h=scaled(530);bottom_h=height-top_h
     if box:
         side,_,_=box
-        xpos='0' if side=='left' else 'iw*0.755'
+        xpos='0' if side=='left' else 'iw*0.77'
         # Crop the webcam itself instead of the gameplay around it.
-        top=f'[base]crop=iw*0.245:ih*0.33:{xpos}:ih*0.08,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
+        top=f'[base]crop=iw*0.23:ih*0.31:{xpos}:ih*0.075,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
         graph=(f'[0:v]split=3[base][bg][wide];{top};'
                f'[bg]scale={width}:{bottom_h}:force_original_aspect_ratio=increase,crop={width}:{bottom_h},boxblur=12:1[blur];'
                f'[wide]scale={width}:{bottom_h}:force_original_aspect_ratio=decrease,setsar=1[clear];'
@@ -240,7 +241,13 @@ def ffmpeg_filter(src,box=None,with_subtitles=False):
                f'[bg]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=14:1[blur];'
                f'[wide]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1[clear];'
                f'[blur][clear]overlay=(W-w)/2:(H-h)/2,format=yuv420p[pre]')
-    return graph+((';[pre]ass=subtitles.ass[out]') if with_subtitles else ';[pre]null[out]')
+    current='pre'
+    if with_logo:
+        logo_width=round(width*.18)
+        margin=round(width*.028)
+        graph+=f';movie=logo.png,scale={logo_width}:-1[logo];[pre][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]'
+        current='branded'
+    return graph+(f';[{current}]ass=subtitles.ass[out]' if with_subtitles else f';[{current}]null[out]')
 
 
 def transcribe(src):
@@ -267,7 +274,9 @@ def transcribe(src):
 
 def smart_title(lines,manual=False):
     sentences=[]
-    for _,_,s in lines:
+    original=[x for x in lines if len(x)>3 and x[3]=='streamer'] or lines
+    for item in original:
+        _,_,s=item[:3]
         for part in re.split(r'(?<=[!?.])\s+',s):
             part=re.sub(r'\s+',' ',part).strip(' -,.')
             if 14<=len(part)<=100:
@@ -282,6 +291,8 @@ def smart_title(lines,manual=False):
 
 
 def make_ass(lines,path):
+    from .speaker import make_ass as render_speaker_captions
+    return render_speaker_captions(lines,path)
     def esc(s):return s.replace('\\','').replace('{','(').replace('}',')').replace('\n',' ')
     s='''[Script Info]\nScriptType: v4.00+\nPlayResX: 540\nPlayResY: 960\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Words,Arial,38,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,35,35,85,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
     def t(v):
@@ -318,11 +329,16 @@ def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
             wav=scratch/'speech.wav'
             has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
             lines=transcribe(wav) if has_audio and wav.exists() else []
-            if lines:make_ass(lines,scratch/'subtitles.ass')
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
             box= None if mode=='full' else (('left',.16,.16) if mode=='left' else ('right',.84,.16) if mode=='right' else face_box(intermediate))
-            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines))
+            if lines:
+                from .speaker import classify
+                lines=classify(intermediate,lines,box,start=start)
+                make_ass(lines,scratch/'subtitles.ass')
+            logo=ASSETS/'clipesdss_logo.png'
+            if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
+            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),with_logo=(scratch/'logo.png').is_file())
             r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
                    '-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-filter_complex',filters,
                    '-map','[out]','-map','0:a:0?','-r','30','-c:v','libx264','-preset','veryfast',
