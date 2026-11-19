@@ -217,10 +217,11 @@ def render_clip(jid,files,score,offset=0,seconds=50):
 
 def find_source(url):
     """Prefer streamlink for live continuity, fall back to yt-dlp for platform changes."""
-    if shutil.which('streamlink'):
-        return ['streamlink','--stdout','--retry-open','2',url,'720p,480p,best'], True
-    if shutil.which('yt-dlp'):
-        r=subprocess.run(['yt-dlp','--no-playlist','-g','-f','best',url],capture_output=True,text=True,timeout=55)
+    if __import__('importlib.util',fromlist=['find_spec']).find_spec('streamlink'):
+        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'720p,480p,best'], True
+    if __import__('importlib.util',fromlist=['find_spec']).find_spec('yt_dlp') or shutil.which('yt-dlp'):
+        runner=[sys.executable,'-m','yt_dlp'] if __import__('importlib.util',fromlist=['find_spec']).find_spec('yt_dlp') else ['yt-dlp']
+        r=subprocess.run(runner+['--no-playlist','-g','-f','b',url],capture_output=True,text=True,timeout=55)
         if r.returncode:raise RuntimeError('Fonte indisponível: '+r.stderr.strip()[-250:])
         stream=next((x.strip() for x in r.stdout.splitlines() if x.startswith('https://')),None)
         if not stream:raise RuntimeError('Nenhuma mídia acessível nesta transmissão')
