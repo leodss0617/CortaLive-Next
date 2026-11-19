@@ -1,0 +1,11 @@
+services:
+  cortalive:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:8766:8766"]
+    environment:
+      - CORTALIVE_DATA=/data
+      - CORTALIVE_TRANSCRIBE=0
+    volumes: ["cortalive_data:/data"]
+volumes:
+  cortalive_data: {}

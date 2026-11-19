@@ -1,0 +1,17 @@
+.gradle/
+**/.gradle/
+**/build/
+**/local.properties
+data/
+__pycache__/
+*.pyc
+*.apk
+*.aab
+.env
+*.env
+*.base64
+*.zip
+*.exe
+*.log
+.idea/
+.vscode/
