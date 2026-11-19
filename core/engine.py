@@ -246,7 +246,13 @@ def transcribe(src):
             name=os.environ.get('CORTALIVE_WHISPER_MODEL','tiny')
             if name not in MODEL_CACHE:
                 MODEL_CACHE[name]=WhisperModel(name,device='cpu',compute_type='int8',cpu_threads=2)
-            segs,_=MODEL_CACHE[name].transcribe(str(src),language='pt',vad_filter=True,beam_size=2,
+            # Decode the PCM16 mono WAV directly to avoid PyAV 19 incompatibility.
+            import wave,numpy as np
+            with wave.open(str(src),'rb') as wav:
+                if (wav.getnchannels(),wav.getsampwidth(),wav.getframerate())!=(1,2,16000):
+                    raise ValueError('Áudio precisa ser WAV PCM16 mono 16 kHz')
+                samples=np.frombuffer(wav.readframes(wav.getnframes()),dtype=np.int16).astype(np.float32)/32768.0
+            segs,_=MODEL_CACHE[name].transcribe(samples,language='pt',vad_filter=True,beam_size=2,
                                                   condition_on_previous_text=False)
             return [(round(x.start,2),round(x.end,2),x.text.strip()) for x in segs if x.text.strip()]
     except Exception as e:
@@ -401,13 +407,16 @@ def work(jid):
                 last_progress=time.monotonic()
                 secs=sum(x['dur'] for x in completed)
                 logjob(jid,'CAPTURING',f'Vídeo recebido • {int(secs)}s gravados',len(completed),round(secs,1))
-                # Process manually marked moments as soon as following context exists.
+                # Prioritize marks and avoid an automatic duplicate of the same moment.
+                before=len(qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
                 render_pending_marks(jid,completed)
+                after=len(qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
+                if after>before:lastclipat=secs
                 # Automatic candidates still use context before and after.
                 if len(completed)>=3:
                     center=len(completed)-2
                     central=completed[center]
-                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=68:
+                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=78 and not qry('SELECT id FROM marks WHERE job_id=? AND status="pending"',(jid,)):
                         cutcenters.add(center)
                         try:
                             logjob(jid,'ANALYZING','Selecionando contexto e editando corte')
