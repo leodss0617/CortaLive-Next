@@ -169,6 +169,11 @@ def score_segment(path,history):
 
 
 def face_box(src):
+    try:
+        from .webcam import detect
+        detected=detect(src)
+        if detected:return detected
+    except Exception:pass
     """Require stable face in a likely *top webcam overlay* across time.
 
     A face inside the gameplay is not evidence of a webcam; if detection is
@@ -222,9 +227,9 @@ def ffmpeg_filter(src,box=None,with_subtitles=False):
     top_h=scaled(530);bottom_h=height-top_h
     if box:
         side,_,_=box
-        xpos='0' if side=='left' else 'iw*0.64'
-        # top captures an overlay area, not the game's center
-        top=f'[base]crop=iw*0.36:ih*0.50:{xpos}:0,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
+        xpos='0' if side=='left' else 'iw*0.755'
+        # Crop the webcam itself instead of the gameplay around it.
+        top=f'[base]crop=iw*0.245:ih*0.33:{xpos}:ih*0.08,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
         graph=(f'[0:v]split=3[base][bg][wide];{top};'
                f'[bg]scale={width}:{bottom_h}:force_original_aspect_ratio=increase,crop={width}:{bottom_h},boxblur=12:1[blur];'
                f'[wide]scale={width}:{bottom_h}:force_original_aspect_ratio=decrease,setsar=1[clear];'
@@ -569,6 +574,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/stop',path):
             jid=path.split('/')[3];exe('UPDATE jobs SET stop=1 WHERE id=?',(jid,));return self.out(200,{'ok':True})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/rename',path):
+            cid=path.split('/')[3]
+            title=b.get('title','')
+            if not isinstance(title,str) or not 3<=len(title.strip())<=90:
+                return self.out(400,{'error':'Título deve ter entre 3 e 90 caracteres'})
+            if not qry('SELECT id FROM clips WHERE id=?',(cid,),True):
+                return self.out(404,{'error':'Clipe não encontrado'})
+            exe('UPDATE clips SET title=? WHERE id=?',(title.strip(),cid))
+            return self.out(200,{'ok':True,'title':title.strip()})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/delete',path):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if c:
