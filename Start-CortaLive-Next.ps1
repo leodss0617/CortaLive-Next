@@ -4,6 +4,8 @@ $root=Split-Path -Parent $MyInvocation.MyCommand.Path
 $pythonw=(Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
 if (-not $pythonw) { $pythonw='C:\Users\farma\AppData\Local\Programs\Python\Python312\pythonw.exe' }
 if ((Test-Path $pythonw) -and -not (Get-NetTCPConnection -LocalPort 8766 -State Listen -ErrorAction SilentlyContinue)) {
+    $env:CORTALIVE_TRANSCRIBE='1'
+    $env:CORTALIVE_WHISPER_MODEL='tiny'
     Start-Process -FilePath $pythonw -ArgumentList @('-m','core.engine','--host','127.0.0.1','--port','8766') -WorkingDirectory $root -WindowStyle Hidden
 }
 $tunnel=Join-Path $root 'cloudflared.exe'
