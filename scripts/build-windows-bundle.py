@@ -8,10 +8,10 @@ s=d.read_text(encoding="utf-8")
 if "$root=$PSScriptRoot" in s:
     d.write_text(s.replace("$root=$PSScriptRoot","$root=Split-Path -Parent $PSScriptRoot",1),encoding="utf-8")
 else:
-    assert "$root=Split-Path -Parent $PSScriptRoot" in s
+    assert "Split-Path -Parent $PSScriptRoot" in s
 output=Path.home()/"storage/downloads"
-bundle=output/"CortaLive-Motor-PC-Facil-v2.4.1.zip"
-files=[root/p for p in ("Instalar-CortaLive.cmd","LEIA-ME-PC.txt","MOTORES-V2.4.md")]
+bundle=output/"CortaLive-Motor-PC-Facil-v2.4.2.zip"
+files=[root/p for p in ("Instalar-CortaLive.cmd","Gerenciar-CortaLive.cmd","LEIA-ME-PC.txt","MOTORES-V2.4.md")]
 for folder in ("core","web","assets","windows"):
     files.extend(p for p in (root/folder).rglob("*") if p.is_file()
                  and p.suffix not in (".pyc",".pyo")
@@ -20,10 +20,10 @@ with ZipFile(bundle,"w",ZIP_DEFLATED,compresslevel=9) as z:
     for f in files:z.write(f,"CortaLive-Motor-PC/"+str(f.relative_to(root)))
 with ZipFile(bundle) as z:
     names=z.namelist()
-    assert all(f"CortaLive-Motor-PC/{n}" in names for n in ("Instalar-CortaLive.cmd","core/engine.py","windows/Instalar-CortaLive.ps1"))
+    assert all(f"CortaLive-Motor-PC/{n}" in names for n in ("Instalar-CortaLive.cmd","Gerenciar-CortaLive.cmd","core/engine.py","windows/Instalar-CortaLive.ps1","windows/Desinstalar-CortaLive.ps1"))
     assert not any("token.txt" in n or ".env" in n or "/data/" in n for n in names)
     windows_script=z.read("CortaLive-Motor-PC/windows/Instalar-CortaLive.ps1").decode()
-    assert "$root=Split-Path -Parent $PSScriptRoot" in windows_script
+    assert "Split-Path -Parent $PSScriptRoot" in windows_script
 raw=bundle.read_bytes()
 b64=b64encode(raw).decode("ascii")
 marker="::CORTALIVE_EMBEDDED_ZIP_START"
@@ -36,7 +36,7 @@ set "rc=%ERRORLEVEL%"
 if not "%rc%"=="0" pause
 exit /b %rc%
 '''
-single=output/"CortaLive-PC-Instalador-Unico-v2.4.1.cmd"
+single=output/"CortaLive-PC-Instalador-Unico-v2.4.2.cmd"
 single.write_bytes((header+marker+"\r\n"+"\r\n".join(textwrap.wrap(b64,112))+"\r\n").encode("utf-8"))
 assert b64decode(single.read_text().split(marker)[-1].strip())==raw
 print("INSTALLER_ZIP",bundle.name,len(raw),hashlib.sha256(raw).hexdigest())

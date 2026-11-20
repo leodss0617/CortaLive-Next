@@ -1,16 +1,30 @@
-CORTALIVE NEXT — MOTOR DE CORTES PARA WINDOWS
-===========================================
-1. Extraia este arquivo ZIP por completo.
-2. Clique duas vezes em Instalar-CortaLive.cmd.
-3. Confirme a instalacao e aguarde as dependencias.
-4. O instalador mostra o endereco do computador e a chave de pareamento.
-5. No aplicativo CortaLive, toque em Motores > Usar um computador > Configurar enderecos.
-6. Informe o endereco de rede do computador e a chave exibida.
-7. Para usar fora da mesma rede, configure uma VPN privada como Tailscale.
-O computador precisa ficar ligado durante a captura e edicao.
-Compatibilidade: Windows 10/11 com winget, internet e memoria disponivel.
-O instalador baixa Python, FFmpeg e bibliotecas. Nao vem com dados da sua conta GitHub.
-A primeira instalacao exige aprovacao do usuario.
-Nada sera instalado como administrador automaticamente.
+CORTALIVE NEXT - MOTOR AUXILIAR PARA WINDOWS 2.4.2
+==========================================================
+1. Em um PC Windows 10 ou 11, execute CortaLive-PC-Instalador-Unico-v2.4.2.cmd.
+2. Confirme a instalacao uma unica vez.
+3. O instalador permite colar uma chave de pareamento que voce ja possui,
+   de forma oculta, ou gerar uma chave nova.
+4. O instalador baixa e configura Python, FFmpeg e os modulos de corte/IA,
+   se ainda nao estiverem instalados.
+5. O motor inicia em segundo plano sem abrir pagina, janela, icone de
+   bandeja ou aplicativo minimizado.
+6. No proximo login no mesmo usuario do Windows o motor inicia
+   automaticamente, sem janela na barra de tarefas.
+7. No aplicativo do celular: Motores > PC auxiliar > Configurar enderecos.
+   Informe o endereco LAN mostrado pelo instalador e a chave escolhida.
+8. Para consultar, parar ou desativar, execute Gerenciar-CortaLive.cmd,
+   localizado em %LOCALAPPDATA%\CortaLive-Worker.
+9. Desinstalar-CortaLive.ps1 desliga o processo e remove a inicializacao
+   automatica; preserva clipes e a chave para nao haver perda de dados.
 
-Se voce recebeu CortaLive-PC-Instalador-Unico-v2.4.1.cmd, basta executar esse arquivo: nao precisa extrair ZIP.
+IMPORTANTE:
+* O motor continua visivel no Gerenciador de Tarefas.
+* O primeiro instalador exige interacao e autorizacao; nao roda sem consentimento.
+* Inicia APOS login do usuario (nao antes da tela de login).
+* O PC deve permanecer ligado para capturar e processar cortes.
+* A porta 8766 nao deve ser exposta diretamente a internet.
+  Fora da mesma rede use VPN privada ou tunel HTTPS autenticado.
+* O instalador nao contem nenhuma senha pessoal nem credencial do GitHub.
+* Compatibilidade depende de Windows 10/11, winget e acesso a internet.
+* A versao Windows atual foi empacotada, mas nao executada em novo computador,
+  porque nenhum Windows remoto estava conectado durante a preparacao.
