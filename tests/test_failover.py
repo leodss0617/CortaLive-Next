@@ -12,8 +12,9 @@ class FailoverTests(unittest.TestCase):
   self.assertIn('setup-codespace.sh',c['postCreateCommand'])
  def test_android_prefers_pc_then_codespace_then_termux(self):
   java=(ROOT/'android/app/src/main/java/br/com/cortalive/next/MainActivity.java').read_text()
-  self.assertLess(java.index('if(health(primary))'),java.index('else if(health(cloud))'))
-  self.assertLess(java.index('else if(health(cloud))'),java.index('else if(health(TERMUX))'))
+  self.assertIn('new String[]{"termux","codespaces","pc"}',java)
+  self.assertIn('new String[]{"codespaces","termux","pc"}',java)
+  self.assertIn('new String[]{"pc","termux","codespaces"}',java)
  def test_local_server_keeps_key(self):
   bash=(ROOT/'scripts/termux-server.sh').read_text()
   self.assertIn('127.0.0.1',bash)

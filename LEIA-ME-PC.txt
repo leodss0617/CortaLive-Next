@@ -1,0 +1,14 @@
+CORTALIVE NEXT — MOTOR DE CORTES PARA WINDOWS
+===========================================
+1. Extraia este arquivo ZIP por completo.
+2. Clique duas vezes em Instalar-CortaLive.cmd.
+3. Confirme a instalacao e aguarde as dependencias.
+4. O instalador mostra o endereco do computador e a chave de pareamento.
+5. No aplicativo CortaLive, toque em Motores > Usar um computador > Configurar enderecos.
+6. Informe o endereco de rede do computador e a chave exibida.
+7. Para usar fora da mesma rede, configure uma VPN privada como Tailscale.
+O computador precisa ficar ligado durante a captura e edicao.
+Compatibilidade: Windows 10/11 com winget, internet e memoria disponivel.
+O instalador baixa Python, FFmpeg e bibliotecas. Nao vem com dados da sua conta GitHub.
+A primeira instalacao exige aprovacao do usuario.
+Nada sera instalado como administrador automaticamente.

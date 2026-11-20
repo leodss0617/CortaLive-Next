@@ -118,3 +118,5 @@ by('refresh').addEventListener('click',refresh);refresh();setInterval(()=>{if(st
 by('showAllClips').addEventListener('click',()=>{st.showOldClips=!st.showOldClips;by('showAllClips').textContent=st.showOldClips?'Só 86+':'Ver antigos';st.clipFingerprint='';if(st.snapshot)update(st.snapshot)});
 
 by('openSettings').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openSettings)window.CortaLiveAndroid.openSettings();else notify('Abra as configurações pelo aplicativo Android.')});
+
+by('openEngineMenu').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openEngineMenu)window.CortaLiveAndroid.openEngineMenu();else notify('Controle de motores disponível no aplicativo Android.');});

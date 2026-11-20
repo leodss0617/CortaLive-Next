@@ -69,3 +69,5 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
 }
 
 .settings-gear{border:1px solid var(--edge);border-radius:9px;background:#203047;color:#cfe6ed;font-size:16px;width:32px;height:32px;padding:0;flex-shrink:0}
+
+@media(max-width:620px){.topbar .settings-gear{width:29px;height:29px;font-size:15px}.server-status{max-width:33vw;overflow:hidden;text-overflow:ellipsis}}

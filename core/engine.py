@@ -94,7 +94,7 @@ def create(url):
     with LOCK:
         if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","ANALYZING","RENDERING")'))>=MAX_STREAMS:
             raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
-        exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando computador',now,now,0,0,0))
+        exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
 
@@ -573,11 +573,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for job in jobs:job['camera']=layout.get(job['id'],'auto')
             marks=qry('SELECT * FROM marks WHERE status IN ("pending","done","error") ORDER BY created DESC LIMIT 120')
             return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'total_clips':len(clips),'max_streams':MAX_STREAMS})
+        if path=='/api/codespaces/status':
+            from . import codespaces_control as cs
+            if not self.local_controller_request(cs):
+                return self.out(403,{'error':'Controle do Codespaces permitido apenas no Termux local'})
+            return self.out(200,cs.state())
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/video',path):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if not c:return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})
+    def local_controller_request(self,cs):
+        return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
     def do_POST(self):
         path=urlsplit(self.path).path
         try:b=self.body()
@@ -589,6 +596,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if path in ('/api/codespaces/activate','/api/codespaces/stop'):
+            from . import codespaces_control as cs
+            if not self.local_controller_request(cs):
+                return self.out(403,{'error':'Ação permitida somente no Termux local'})
+            try:
+                if path.endswith('/stop'):
+                    if b.get('confirm') is not True:return self.out(400,{'error':'Confirmação necessária'})
+                    return self.out(200,cs.stop())
+                if b.get('confirm') is not True:
+                    return self.out(400,{'error':'Você precisa confirmar o uso de Codespaces'})
+                return self.out(202,cs.activate(create=b.get('create') is True))
+            except Exception as ex:return self.out(409,{'error':str(ex)[:220]})
         if path=='/api/jobs':
             try:return self.out(201,create(b.get('url')))
             except ValueError as e:return self.out(400,{'error':str(e)})
