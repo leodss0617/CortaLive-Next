@@ -90,8 +90,10 @@ def run_capture(jid,engine):
                 stdin=src.stdout
             else:
                 # Refresh source URL at *every* attempt, important for expiring Kick HLS URLs.
-                inp=['-rw_timeout','45000000','-reconnect','1','-reconnect_streamed','1',
-                     '-reconnect_at_eof','1','-reconnect_delay_max','6','-i',ref]
+                network_opts=(['-rw_timeout','45000000','-reconnect','1',
+                               '-reconnect_streamed','1','-reconnect_at_eof','1',
+                               '-reconnect_delay_max','6'] if ref.startswith(('http://','https://')) else [])
+                inp=network_opts+['-i',ref]
                 stdin=None
             command=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y']+inp+[
                      '-map','0:v:0','-map','0:a:0?','-c','copy',
