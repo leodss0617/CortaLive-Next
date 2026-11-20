@@ -37,3 +37,18 @@ Os endpoints autenticados adicionais são `POST /api/jobs/{id}/mark`, `/camera` 
 
 ### Motor 2.5.0 — correção dos cortes do Termux
 A câmera superior agora é detectada pelo próprio FFmpeg (sem OpenCV nem numpy), inclusive no Termux. Se existe webcam em um canto, ela ocupa o painel superior; a parte inferior mostra gameplay nítido preenchendo o quadro. Sem webcam, não finge que o gameplay é o streamer. O logotipo oficial continua no canto direito. Fonte Streamlink prefere 1080p e fallback 720p. Corrigido com teste real da Kick e exemplo enviado pelo usuário. Whisper permanece opcional conforme o motor e sua capacidade.
+
+
+## Versão 2.6 — Termux, Codespaces e PC auxiliar
+
+**Termux principal:** motor no próprio celular (http://127.0.0.1:8766). Depois de instalar Python, FFmpeg e yt-dlp, configure o Termux:Boot com o script scripts/setup-termux-boot.sh. O supervisor verifica se o motor está respondendo e tenta reiniciá-lo se parar. O Android pode encerrar processos de segundo plano em situações de bateria ou pouca memória.
+
+**GitHub Codespaces:** motor na nuvem, ativado somente por escolha do usuário. Sua chave de pareamento é diferente da chave do Termux e deve ser salva separadamente. Uma instância desligada não deve ser mostrada como disponível. O uso pode consumir franquia ou gerar cobrança.
+
+**PC auxiliar:** motor Windows acessível na rede autorizada. A sincronização automática de clipes para o celular ainda exige configurar o receptor do telefone; não remova arquivos do PC antes de confirmar a entrega. O backup de clipes existentes deve permanecer intacto.
+
+No aplicativo 2.6, cada motor possui seu próprio endereço e pareamento. O app não muda o motor selecionado silenciosamente. Se a chave não coincidir, verifique o motor exibido no topo antes de tentar novamente.
+
+O monitoramento agora verifica crescimento dos arquivos de gravação, mesmo antes do fechamento de um segmento, e tenta conectar novamente à fonte após quedas de rede ou expiração de URL. Exibe o estado Reconectando e só apresenta falha final depois de várias tentativas. Lives realmente encerradas ou bloqueadas ainda não podem ser capturadas.
+
+APK: CortaLive-Next-2.6.0.apk na página Releases. A instalação pode exigir remoção da versão antiga se ela estiver assinada com outro certificado; faça backup das configurações do app antes disso. Os vídeos fora da pasta privada do aplicativo permanecem preservados.
