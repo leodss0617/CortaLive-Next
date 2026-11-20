@@ -36,13 +36,11 @@ class Features(unittest.TestCase):
   mark=engine.mark_moment(jid)
   complete=[{'dur':20,'path':str(Path(self.tmp.name)/f'{i}.ts')} for i in range(6)]
   for item in complete:Path(item['path']).write_bytes(b'fake segment')
-  with mock.patch.object(engine,'render_clip',return_value='fakeid') as mocked:
+  with mock.patch('core.render_queue_v28.schedule') as mocked:
    engine.render_pending_marks(jid,complete)
    self.assertTrue(mocked.called)
-   self.assertTrue(mocked.call_args.kwargs['manual'])
   m=engine.qry('SELECT * FROM marks WHERE id=?',(mark['id'],),True)
-  self.assertEqual(m['status'],'done')
-  self.assertEqual(m['clip_id'],'fakeid')
+  self.assertEqual(m['status'],'pending')
  def test_vertical_maintains_landscape(self):
   with mock.patch('core.layout_v3.video_size',return_value=(1920,1080)):
    normal=engine.ffmpeg_filter('source.mp4',None)

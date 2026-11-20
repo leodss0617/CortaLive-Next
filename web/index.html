@@ -26,6 +26,7 @@
       <button data-tab="monitor" class="selected" type="button">◉ Monitorar</button>
       <button data-tab="live" type="button">▣ Ao vivo <span id="liveCount">0</span></button>
       <button data-tab="clips" type="button">▸ Cortes <span id="clipsCount">0</span></button>
+      <button data-tab="cloud" type="button">☁ Nuvem</button>
     </nav>
     <section id="tab-monitor" class="tabpage">
       <div class="intro"><h1>Monitorar lives</h1><p>Até 3 transmissões ao mesmo tempo.</p></div>
@@ -37,6 +38,7 @@
       <p id="formerror" class="error" role="alert"></p>
       <div class="metrics"><article><strong id="countRunning">0/3</strong><span>Lives ativas</span></article><article><strong id="countClips">0</strong><span>Cortes salvos</span></article><article><strong id="seconds">0m</strong><span>Vídeo capturado</span></article></div>
       <div class="section-title"><h2><span class="dot"></span>Monitoramentos</h2><button class="subtle" id="refresh" type="button">↻ Atualizar</button></div>
+      <div id="renderProgress" class="render-progress hidden" role="status"></div>
       <div id="jobs" class="joblist"><div class="empty">Nenhuma transmissão monitorada.</div></div>
     </section>
     <section id="tab-live" class="tabpage hidden">
@@ -47,6 +49,15 @@
     <section id="tab-clips" class="tabpage hidden">
       <div class="section-title"><div><h2>Seus cortes</h2><p>Assista, baixe, compartilhe ou exclua os clipes.</p></div><span id="total">0 vídeos</span><button id="showAllClips" type="button" class="subtle old-clips">Ver antigos</button></div>
       <div id="clips" class="clipgrid"><div class="empty">Os primeiros cortes aparecerão aqui quando forem gerados.</div></div>
+    </section>
+    <section id="tab-cloud" class="tabpage hidden">
+      <div class="intro"><h1>GitHub Codespaces</h1><p>Abra o motor na nuvem sem procurar nas configurações.</p></div>
+      <article class="cloud-panel">
+        <strong>☁ Meu Codespace</strong>
+        <p>Veja suas instâncias, abra o editor ou reinicie uma sessão travada pelo GitHub.</p>
+        <button id="openCloudBrowser" class="primary" type="button">Abrir meus Codespaces</button>
+        <p class="help">Se o editor permanecer em “Configurando espaço de código”, abra a lista do GitHub e verifique se a instância está em execução.</p>
+      </article>
     </section>
     <div id="toast" class="toast hidden" role="status"></div>
     <footer>Monitoramento real: somente declare uma live ativa após receber blocos de vídeo. Preview pode depender da plataforma. Grave apenas conteúdo que tenha autorização para usar.</footer>

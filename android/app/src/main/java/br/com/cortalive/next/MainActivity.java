@@ -115,18 +115,18 @@ public class MainActivity extends Activity {
  }
  private GradientDrawable surface(int color,int border,int radius){
    GradientDrawable d=new GradientDrawable();
-   d.setColor(color);d.setCornerRadius(radius);d.setStroke(1,border);return d;
+   d.setColor(color);d.setCornerRadius(dp(radius));d.setStroke(dp(1),border);return d;
  }
  private TextView line(String value,int size,int color){
    TextView t=new TextView(this);t.setText(value);t.setTextColor(color);t.setTextSize(size);
-   t.setPadding(0,8,0,8);return t;
+   t.setPadding(0,dp(5),0,dp(5));return t;
  }
  private EditText addressInput(String value,String hint){
    EditText field=new EditText(this);
    field.setSingleLine(true);field.setHorizontallyScrolling(true);
    field.setText(value);field.setHint(hint);field.setTextSize(15);
    field.setTextColor(Color.WHITE);field.setHintTextColor(0xff8193ad);
-   field.setPadding(18,16,18,16);
+   field.setPadding(dp(12),dp(12),dp(12),dp(12));
    field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
    field.setBackground(surface(0xff081423,0xff36465c,14));
    return field;
@@ -135,48 +135,102 @@ public class MainActivity extends Activity {
    Button b=new Button(this);
    b.setText(label);b.setTextSize(14);b.setAllCaps(false);
    b.setTextColor(primary?0xff031421:Color.WHITE);
-   b.setBackground(surface(primary?accent:0xff1e3048,primary?accent:0xff35475c,16));
+   b.setBackground(surface(primary?accent:0xff1e3048,primary?accent:0xff35475c,16));b.setMinHeight(dp(46));
    return b;
  }
- private void config(){
-   setup();ScrollView scroll=new ScrollView(this);root.addView(scroll,
-       new LinearLayout.LayoutParams(-1,0,1));
-   LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setPadding(24,22,24,26);
-   scroll.addView(panel);
-   panel.addView(line("CortaLive  ·  Motores",25,Color.WHITE));
-   panel.addView(line("Escolha onde a captura será executada. Cada motor tem conexão e chave próprias.",14,0xffa6b5c7));
-   String choice=preferred();
-   panel.addView(line("MOTOR SELECIONADO",12,accent));
-   panel.addView(line(modeName(choice)+"  •  "+("termux".equals(choice)?"No celular":"codespaces".equals(choice)?"Na nuvem":"No computador"),18,Color.WHITE));
-   Button select=styledButton("Trocar motor",false);
-   panel.addView(select,new LinearLayout.LayoutParams(-1,54));select.setOnClickListener(v->engineMenu());
-   panel.addView(line("TERMUX  ·  PRINCIPAL",13,accent));
-   panel.addView(line("Motor local do celular. Inicia pelo Termux:Boot e não consome horas do GitHub.",13,0xffa6b5c7));
-   panel.addView(addressInput(TERMUX,"Termux local (fixo)"));
-   panel.addView(line("GITHUB CODESPACES  ·  NUVEM",13,accent));
-   panel.addView(line("Só será usado quando selecionado. Pode consumir sua franquia GitHub.",13,0xffa6b5c7));
-   EditText cloud=addressInput(prefs().getString("codespaces",""),"https://meu-codespace-8766.app.github.dev");
-   panel.addView(cloud,new LinearLayout.LayoutParams(-1,54));
-   panel.addView(line("COMPUTADOR  ·  AUXILIAR",13,accent));
-   panel.addView(line("Informe o IP do PC acessível na mesma rede, com o motor ligado.",13,0xffa6b5c7));
-   EditText pc=addressInput(prefs().getString("pc_address",""),"http://192.168.x.x:8766");
-   panel.addView(pc,new LinearLayout.LayoutParams(-1,54));
-   Button save=styledButton("Salvar e conectar ao motor selecionado",true);
-   LinearLayout.LayoutParams padding=new LinearLayout.LayoutParams(-1,54);
-   padding.topMargin=22;panel.addView(save,padding);
-   save.setOnClickListener(v->{
-      String cp=cloud.getText().toString().trim().replaceAll("/+$","");
-      String pp=pc.getText().toString().trim().replaceAll("/+$","");
-      if(!cp.isEmpty() && !(cp.startsWith("https://")&&cp.endsWith(".app.github.dev"))){
-         Toast.makeText(this,"Codespaces precisa de endereço HTTPS app.github.dev",Toast.LENGTH_LONG).show();return;
+ private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density+0.5f);}
+ private void openWebCodespaces(){
+   try{
+     Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/codespaces"));
+     startActivity(open);
+   }catch(Exception ex){Toast.makeText(this,"Não foi possível abrir o GitHub",Toast.LENGTH_LONG).show();}
+ }
+ private void editMotorAddress(String which){
+   final boolean cloud="codespaces".equals(which);
+   final String key=cloud?"codespaces":"pc_address";
+   final EditText field=addressInput(prefs().getString(key,""),
+        cloud?"https://meu-motor-8766.app.github.dev":"http://192.168.1.5:8766");
+   LinearLayout holder=new LinearLayout(this);
+   holder.setOrientation(1);holder.setPadding(dp(16),dp(8),dp(16),dp(8));
+   holder.addView(field,new LinearLayout.LayoutParams(-1,dp(56)));
+   new AlertDialog.Builder(this).setTitle(cloud?"Endereço do Codespaces":"Endereço do PC")
+      .setView(holder).setNegativeButton("Cancelar",null)
+      .setPositiveButton("Salvar",(d,w)->{
+          String value=field.getText().toString().trim().replaceAll("/+$","");
+          if(cloud&&!value.isEmpty()&&!(value.startsWith("https://")&&value.endsWith(".app.github.dev"))){
+             Toast.makeText(this,"Use endereço HTTPS do Codespaces",Toast.LENGTH_LONG).show();return;
+          }
+          if(!cloud&&!value.isEmpty()&&!value.matches("https?://[^/]+(:[0-9]+)?")){
+             Toast.makeText(this,"Digite um endereço de PC válido",Toast.LENGTH_LONG).show();return;
+          }
+          prefs().edit().putString(key,value).apply();
+          config();
+      }).show();
+ }
+ private void motorCard(LinearLayout target,String title,String subtitle,String kind){
+   boolean selected=preferred().equals(kind);
+   LinearLayout card=new LinearLayout(this);card.setOrientation(1);
+   card.setPadding(dp(16),dp(11),dp(16),dp(11));
+   card.setBackground(surface(selected?0xff143b3b:0xff142339,
+        selected?accent:0xff31445a,14));
+   TextView label=line((selected?"✓  ":"")+title,16,selected?accent:Color.WHITE);
+   label.setTypeface(null,android.graphics.Typeface.BOLD);card.addView(label);
+   TextView desc=line(subtitle,12,0xffb3c4d5);desc.setMaxLines(2);card.addView(desc);
+   LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2);
+   size.bottomMargin=dp(10);target.addView(card,size);
+   card.setOnClickListener(v->{
+      String address=endpoint(kind);
+      if(address==null||address.isEmpty()){
+          editMotorAddress(kind);return;
       }
-      if(!pp.isEmpty()&&!pp.matches("https?://[^/]+(:[0-9]+)?")){
-         Toast.makeText(this,"Endereço do PC inválido",Toast.LENGTH_LONG).show();return;
-      }
-      prefs().edit().putString("codespaces",cp).putString("pc_address",pp).apply();
+      prefs().edit().putString("preferred",kind).apply();
       routeBackend();
    });
-   panel.addView(line("A chave de cada motor é guardada separadamente neste celular após o primeiro login.",12,0xff869bb1));
+ }
+ private void config(){
+   setup();
+   ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+   root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+   LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);
+   panel.setPadding(dp(18),dp(14),dp(18),dp(22));scroll.addView(panel);
+   TextView heading=line("Motores e conexão",21,Color.WHITE);
+   heading.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(heading);
+   panel.addView(line("Escolha onde processar seus cortes.",13,0xffa6bad0));
+   TextView active=line("EM USO  ·  "+modeName(preferred()),12,accent);
+   active.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(active);
+   Button back=styledButton("← Voltar ao painel",false);
+   LinearLayout.LayoutParams backBox=new LinearLayout.LayoutParams(-1,dp(48));
+   backBox.bottomMargin=dp(14);panel.addView(back,backBox);
+   back.setOnClickListener(v->routeBackend());
+   motorCard(panel,"Termux local","Principal · funciona neste celular","termux");
+   motorCard(panel,"GitHub Codespaces","Nuvem · uso sob demanda","codespaces");
+   motorCard(panel,"PC auxiliar","Computador autorizado · rede privada","pc");
+   TextView quick=line("ACESSO RÁPIDO",12,accent);
+   quick.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(quick);
+   Button open=styledButton("☁ Abrir meus Codespaces",true);
+   LinearLayout.LayoutParams action=new LinearLayout.LayoutParams(-1,dp(50));
+   action.bottomMargin=dp(9);panel.addView(open,action);
+   open.setOnClickListener(v->openWebCodespaces());
+   Button editCloud=styledButton("Editar endereço do Codespaces",false);
+   LinearLayout.LayoutParams small=new LinearLayout.LayoutParams(-1,dp(48));
+   small.bottomMargin=dp(8);panel.addView(editCloud,small);
+   editCloud.setOnClickListener(v->editMotorAddress("codespaces"));
+   Button editPc=styledButton("Editar endereço do PC",false);
+   LinearLayout.LayoutParams small2=new LinearLayout.LayoutParams(-1,dp(48));
+   small2.bottomMargin=dp(8);panel.addView(editPc,small2);
+   editPc.setOnClickListener(v->editMotorAddress("pc"));
+   Button test=styledButton("Testar conexão selecionada",false);
+   LinearLayout.LayoutParams small3=new LinearLayout.LayoutParams(-1,dp(48));
+   small3.bottomMargin=dp(8);panel.addView(test,small3);
+   test.setOnClickListener(v->{
+      test.setEnabled(false);test.setText("Verificando...");
+      new Thread(()->{
+        boolean ok=health(endpoint(preferred()));
+        runOnUiThread(()->{test.setEnabled(true);test.setText(
+          ok?"✓ Motor responde normalmente":"Motor indisponível — conferir endereço");});
+      },"cortalive-test-connection").start();
+   });
+   panel.addView(line("Cada motor tem chave e endereço próprios. O app preserva o pareamento de cada um.",12,0xff8397ac));
  }
  private void dashboard(){setup();
  web=new WebView(this);web.setBackgroundColor(bg);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -223,6 +277,7 @@ public class MainActivity extends Activity {
   @JavascriptInterface public void backendUnavailable(){runOnUiThread(()->routeBackend());}
   @JavascriptInterface public void openEngineMenu(){runOnUiThread(()->engineMenu());}
   @JavascriptInterface public void openSettings(){runOnUiThread(()->config());}
+  @JavascriptInterface public void openCodespaceBrowser(){runOnUiThread(()->openWebCodespaces());}
   @JavascriptInterface public void setLandscape(boolean enabled){
     runOnUiThread(()->setRequestedOrientation(enabled?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
   }
@@ -270,6 +325,7 @@ public class MainActivity extends Activity {
    addEngineOption(choices,"🖥️ Computador auxiliar",
       "Processamento no PC configurado",()->switchPreference("pc"),popup);
    choices.addView(line("CONTROLE DA NUVEM",12,accent));
+   addEngineOption(choices,"☁ Abrir Codespaces no navegador","Acesso rápido ao editor e às instâncias",()->openWebCodespaces(),popup);
    addEngineOption(choices,"Ligar Codespaces",
       "Pode consumir horas do GitHub",()->askCodespace("activate",false),popup);
    addEngineOption(choices,"Desligar Codespaces",
@@ -387,7 +443,7 @@ public class MainActivity extends Activity {
     int length=con.getContentLength();if(length>200000000)throw new Exception("Clipe ultrapassa 200 MB");File file=new File(getCacheDir(),id+".mp4");long copied=0;
     try(InputStream in=con.getInputStream();OutputStream out=new java.io.FileOutputStream(file)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1){copied+=n;if(copied>200000000)throw new Exception("Clipe muito grande");out.write(buf,0,n);}}
     if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
-    else{Uri content=Uri.parse("content://br.com.cortalive.next.studio27.clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
+    else{Uri content=Uri.parse("content://br.com.cortalive.next.studio271.clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
   }catch(Exception ex){runOnUiThread(()->Toast.makeText(this,"Erro: "+ex.getMessage(),Toast.LENGTH_LONG).show());}finally{if(con!=null)con.disconnect();}}).start();
  }
  @Override public void onBackPressed(){

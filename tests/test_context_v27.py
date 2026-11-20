@@ -44,14 +44,12 @@ class ContextV27Tests(unittest.TestCase):
                 for i in range(11):
                     p=Path(td)/f"{i:02d}.ts";p.write_bytes(b"x"*4096)
                     segments.append({'path':str(p),'dur':20,'score':70})
-                with mock.patch('core.context_v27.appears_unfinished',return_value=False),\
-                     mock.patch.object(engine,'render_clip',return_value='clipid') as rendered:
+                with mock.patch('core.render_queue_v28.schedule') as schedule:
                     engine.render_pending_marks(jid,segments[:8])
-                    self.assertEqual(engine.qry('SELECT status FROM marks WHERE id=?',(mark['id'],),True)['status'],'pending')
                     engine.render_pending_marks(jid,segments)
-                    self.assertAlmostEqual(rendered.call_args.kwargs['seconds'],90,places=2)
-                    self.assertTrue(rendered.call_args.kwargs['manual'])
-                    self.assertEqual(engine.qry('SELECT status FROM marks WHERE id=?',(mark['id'],),True)['status'],'done')
+                    self.assertEqual(schedule.call_count,2)
+                    self.assertEqual(schedule.call_args.args[0],jid)
+                    self.assertEqual(engine.qry('SELECT status FROM marks WHERE id=?',(mark['id'],),True)['status'],'pending')
             finally:
                 engine.DATA,engine.DB=old_data,old_db
     def test_automatic_high_confidence_90s(self):
@@ -64,12 +62,10 @@ class ContextV27Tests(unittest.TestCase):
                 for i in range(10):
                     p=Path(td)/f"{i:02d}.ts";p.write_bytes(b"x"*8192)
                     segs.append({'path':str(p),'dur':20.,'score':90.})
-                with mock.patch('core.context_v27.appears_unfinished',return_value=False),\
-                     mock.patch.object(engine,'render_clip',return_value='autoid') as rendered:
+                with mock.patch('core.render_queue_v28.schedule',return_value=110) as schedule:
                     anchor=engine.render_automatic_candidates(jid,segs,set(),-999)
-                    self.assertGreaterEqual(anchor,45)
-                    self.assertAlmostEqual(rendered.call_args.kwargs['seconds'],90,places=2)
-                    self.assertFalse(rendered.call_args.kwargs['manual'])
+                    self.assertEqual(anchor,110)
+                    self.assertEqual(schedule.call_args.args[0],jid)
             finally:
                 engine.DATA,engine.DB=old_data,old_db
 

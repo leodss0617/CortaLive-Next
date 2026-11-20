@@ -111,7 +111,7 @@ def mark_moment(jid,note=''):
     with LOCK:
         job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
         if not job:raise ValueError('Monitoramento não encontrado')
-        if job['state'] not in ('CAPTURING','RECONNECTING','ANALYZING','RENDERING') or job['seconds']<3:
+        if job['stop'] or job['state'] not in ('CAPTURING','RECONNECTING','ANALYZING','RENDERING') or job['seconds']<3:
             raise ValueError('Espere o primeiro bloco de vídeo antes de marcar')
         # mark a moment within the current not-yet-closed ~20s segment
         anchor=max(0,float(job['seconds'])+min(16,max(0,time.time()-job['updated'])))
@@ -307,7 +307,7 @@ def make_ass(lines,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with RENDER_LOCK:
@@ -338,12 +338,63 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False):
             logo=ASSETS/'clipesdss_logo.png'
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),with_logo=(scratch/'logo.png').is_file())
-            r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
-                   '-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-filter_complex',filters,
-                   '-map','[out]','-map','0:a:0?','-r','30','-c:v','libx264','-preset','veryfast',
-                   '-crf','19','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k',
-                   '-movflags','+faststart',str(output)],cwd=scratch,capture_output=True,text=True,timeout=360)
-            if r.returncode:raise RuntimeError('Falha ao editar vídeo: '+r.stderr[-350:])
+            from . import render_queue_v28 as queue
+            mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
+            staged=scratch/'fast-render.mp4'
+            progress=scratch/'ffmpeg-progress.txt'
+            errorlog=scratch/'ffmpeg-error.log'
+            def encode(hardware=False):
+                staged.unlink(missing_ok=True)
+                progress.unlink(missing_ok=True)
+                cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
+                     '-stats_period','2','-progress',str(progress),
+                     '-ss',str(start),'-i',str(intermediate),'-t',str(duration),
+                     '-filter_complex',filters,'-map','[out]','-map','0:a:0?',
+                     '-r','24']
+                if hardware:
+                    cmd+=['-c:v','h264_mediacodec','-pix_fmt','nv12','-b:v','1900k']
+                else:
+                    cmd+=['-c:v','libx264','-preset','ultrafast','-crf','24',
+                          '-threads','3','-pix_fmt','yuv420p']
+                cmd+=['-c:a','aac','-b:a','128k','-movflags','+faststart',str(staged)]
+                with errorlog.open('ab') as log:
+                    proc=subprocess.Popen(cmd,cwd=scratch,stdout=subprocess.DEVNULL,stderr=log)
+                    deadline=time.monotonic()+max(160,duration*2.5)
+                    while proc.poll() is None:
+                        if priority=='auto' and queue.manual_pending():
+                            proc.terminate()
+                            try:proc.wait(timeout=6)
+                            except subprocess.TimeoutExpired:proc.kill()
+                            return 'interrupted'
+                        if time.monotonic()>deadline:
+                            proc.terminate()
+                            try:proc.wait(timeout=6)
+                            except subprocess.TimeoutExpired:proc.kill()
+                            return 'timeout'
+                        if progress.exists():
+                            try:
+                                lines_p=re.findall(r'out_time_us=(\d+)',progress.read_text(errors='ignore'))
+                                if lines_p:
+                                    percent=round(100*int(lines_p[-1])/max(1,duration*1000000))
+                                    queue.update_progress(min(99,percent))
+                            except OSError:pass
+                        time.sleep(2)
+                    return proc.returncode
+            result=encode(mobile)
+            if result=='interrupted':return None
+            if result!=0 and mobile:result=encode(False)
+            if result=='interrupted':return None
+            if result==0 and check_media(staged)>=2:
+                staged.replace(output)
+            else:
+                # Preserve useful content when the advanced editor is unavailable.
+                emergency=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error',
+                    '-nostdin','-y','-ss',str(start),'-i',str(intermediate),
+                    '-t',str(duration),'-map','0:v:0','-map','0:a:0?','-c','copy',
+                    '-movflags','+faststart',str(staged)],capture_output=True,text=True,timeout=120)
+                if emergency.returncode or check_media(staged)<2:
+                    raise RuntimeError('Falha ao finalizar o clipe; verifique o render.log')
+                staged.replace(output)
             text=' '.join(x[2] for x in lines).strip()
             title=smart_title(lines,manual)
             true_duration=check_media(output)
@@ -369,63 +420,13 @@ def find_source(url):
 
 
 def render_pending_marks(jid,completed,final=False):
-    """90s centered manually marked moments; up to 150s if audio still continues."""
-    from . import context_v27 as context
-    total=sum(float(x['dur']) for x in completed)
-    for mark in qry('SELECT * FROM marks WHERE job_id=? AND status="pending" ORDER BY created',(jid,)):
-        anchor=float(mark['offset'])
-        half=context.planned_half(anchor,total,completed,final=final)
-        if half is None:continue  # Buffer the second half before rendering.
-        plan=context.clip_slice(completed,anchor,total,half)
-        if not plan:
-            if final:exe('UPDATE marks SET status="error",note=? WHERE id=?',
-                         ('Não há vídeo suficiente no buffer',mark['id']))
-            continue
-        paths,offset,duration=plan
-        if not final and duration<90-0.5:continue
-        try:
-            logjob(jid,'ANALYZING',
-                   f'Editando marcação • {int(round(duration))}s • contexto completo')
-            clipid=render_clip(jid,paths,99,offset=offset,seconds=duration,manual=True)
-            if clipid:exe('UPDATE marks SET status="done",clip_id=? WHERE id=?',
-                           (clipid,mark['id']))
-        except Exception as exc:
-            exe('UPDATE marks SET status="error",note=? WHERE id=?',
-                (str(exc)[:110],mark['id']))
-            print('Falha na marcação:',exc,file=sys.stderr)
-    return total
+    from . import render_queue_v28 as queue
+    queue.schedule(jid,completed,final=final)
+    return sum(float(x['dur']) for x in completed)
 
 def render_automatic_candidates(jid,completed,centers,lastclip,final=False):
-    """Score 86+, center the highlight, and wait for 90–150s of real footage."""
-    from . import context_v27 as context
-    total=sum(float(x['dur']) for x in completed)
-    cursor=0.
-    marked=qry('SELECT offset FROM marks WHERE job_id=? AND status IN ("pending","done")',(jid,))
-    for i,item in enumerate(completed):
-        anchor=cursor+float(item['dur'])/2.
-        cursor+=float(item['dur'])
-        if i in centers or item['score']<MIN_AUTO_SCORE:continue
-        if anchor<45 or anchor-lastclip<120:continue
-        if any(abs(anchor-float(m['offset']))<90 for m in marked):
-            centers.add(i);continue
-        half=context.planned_half(anchor,total,completed,final=final)
-        if half is None:continue
-        plan=context.clip_slice(completed,anchor,total,half)
-        if not plan:continue
-        files,offset,duration=plan
-        if not final and duration<90-0.5:continue
-        centers.add(i)
-        try:
-            logjob(jid,'ANALYZING',f'Editando melhor momento • {int(duration)}s')
-            cid=render_clip(jid,files,item['score'],offset=offset,
-                             seconds=duration,manual=False)
-            if cid:return anchor
-        except Exception as exc:
-            (DATA/'sessions'/jid/'render.log').open('a',encoding='utf-8').write(str(exc)+'\n')
-        finally:
-            logjob(jid,'CAPTURING','Monitoramento ativo e capturando',len(completed),round(total,1))
-        return lastclip
-    return lastclip
+    from . import render_queue_v28 as queue
+    return queue.schedule(jid,completed,centers,lastclip,final=final)
 
 
 def work(jid):
@@ -495,14 +496,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.0','renderer':'whole-webcam-context-v27'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.1','renderer':'background-manual-first'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:job['camera']=layout.get(job['id'],'auto')
-            marks=qry('SELECT * FROM marks WHERE status IN ("pending","done","error") ORDER BY created DESC LIMIT 120')
-            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'total_clips':len(clips),'max_streams':MAX_STREAMS})
+            marks=qry('SELECT * FROM marks WHERE status IN ("pending","rendering","done","error") ORDER BY created DESC LIMIT 120')
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'total_clips':len(clips),'max_streams':MAX_STREAMS,'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
         if path=='/api/codespaces/status':
             from . import codespaces_control as cs
             if not self.local_controller_request(cs):
@@ -584,6 +585,15 @@ def main():
     # Recover interrupted live sessions after Termux:Boot or an engine restart.
     exe('UPDATE jobs SET state="STOPPED",message="Parado antes de reiniciar" WHERE stop=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
     exe('UPDATE jobs SET state="QUEUED",message="Retomando captura após reinício" WHERE stop=0 AND state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
+    from . import render_queue_v28 as queue
+    queue.start(sys.modules[__name__])
+    def restore_marks():
+        for job in qry('SELECT DISTINCT job_id FROM marks WHERE status IN ("pending","rendering","error")'):
+            try:
+                exe('UPDATE marks SET status="pending" WHERE job_id=? AND status="rendering"',(job['job_id'],))
+                print('RESTORE_MARKS',job['job_id'],queue.recover(job['job_id'],include_errors=True),flush=True)
+            except Exception as err:print('RESTORE_ERROR',str(err)[:130],flush=True)
+    threading.Thread(target=restore_marks,daemon=True,name='recover-marks').start()
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     print('CORTALIVE-READY',o.host,o.port,flush=True)

@@ -15,10 +15,29 @@ document.querySelectorAll('.tabs button').forEach(t=>t.addEventListener('click',
 function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
 async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcação salva! 45s antes + 45s depois; até 2min30s se continuar.');await refresh()}catch(e){notify(e.message,true)}}
 function compactName(url){try{const u=new URL(url);return u.hostname.replace('www.','')+' / '+decodeURIComponent(u.pathname.slice(1,25))}catch(e){return url}}
-function renderJobs(data){const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
+function renderJobs(data){const progress=by('renderProgress');
+if(progress){
+ const info=data.render||{},task=info.current||{};
+ if(task.kind){
+   const kind=task.kind==='manual'?'Sua marcação':'Corte automático';
+   progress.textContent='🎬 '+kind+' em edição · '+Math.round(task.progress||0)+'%'+
+      (info.queued?' · '+info.queued+' na fila':'');
+   progress.classList.remove('hidden');
+ }else if((info.queued||0)>0){
+   progress.textContent='🎬 '+info.queued+' edição(ões) aguardando processamento';
+   progress.classList.remove('hidden');
+ }else progress.classList.add('hidden');
+}
+const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
 for(const j of jobs){const card=el('article',null,'job');const head=el('div',null,'jobhead');const title=el('span',j.url,'joburl');title.title=j.url;head.append(title,el('span',STATUS[j.state]||j.state,'state '+j.state));card.append(head);
 card.append(el('p',j.message,'jobdesc'));const foot=el('div',null,'jobfoot');foot.append(el('span',j.segments+' blocos · '+fmt(j.seconds),'stats'));
-const marks=(data.marks||[]).filter(m=>m.job_id===j.id);if(marks.length)foot.append(el('span','★ '+marks.length+' marcação(ões)','tag'));
+const marks=(data.marks||[]).filter(m=>m.job_id===j.id);
+if(marks.length){
+ const waiting=marks.filter(m=>m.status==='pending').length;
+ const processing=marks.filter(m=>m.status==='rendering').length;
+ const done=marks.filter(m=>m.status==='done').length;
+ foot.append(el('span','★ '+done+' pronta(s) · '+(waiting+processing)+' na fila','tag'));
+}
 if(ACTIVE.includes(j.state)){
  const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b);
  foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
@@ -142,3 +161,7 @@ if(by('changeEngine'))by('changeEngine').addEventListener('click',()=>{
 by('openSettings').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openSettings)window.CortaLiveAndroid.openSettings();else notify('Abra as configurações pelo aplicativo Android.')});
 
 by('openEngineMenu').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openEngineMenu)window.CortaLiveAndroid.openEngineMenu();else notify('Controle de motores disponível no aplicativo Android.');});
+
+const openCloud=()=>{if(window.CortaLiveAndroid?.openCodespaceBrowser)window.CortaLiveAndroid.openCodespaceBrowser();
+else window.open('https://github.com/codespaces','_blank','noopener,noreferrer')};
+if(by('openCloudBrowser'))by('openCloudBrowser').addEventListener('click',openCloud);

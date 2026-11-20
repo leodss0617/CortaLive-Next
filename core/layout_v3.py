@@ -1,6 +1,6 @@
 """CortaLive 2.7: complete streamer window on top; uncropped gameplay below."""
 from __future__ import annotations
-import json, subprocess, statistics
+import json, subprocess, statistics, os
 
 def video_size(source):
     p=subprocess.run(['ffprobe','-v','error','-select_streams','v:0',
@@ -51,8 +51,9 @@ def _panel(src,name,w,h,ambient=True):
             f'[{name}bg][{name}fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[{name}]')
 
 def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False):
+    fast=os.environ.get("CORTALIVE_RENDER_FAST","0")=="1"
     w,h=video_size(source)
-    width=1080 if int(width)>=1080 else 720
+    width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
     upper=(round(height*.40)//2)*2
     lower=height-upper
@@ -64,8 +65,8 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
             graph=(f'[0:v]split=2[camraw][gameraw];'
                    f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
                    f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
-                   f'{_panel("cam","top",width,upper)};'
-                   f'{_panel("game","bottom",width,lower)};'
+                   f'{_panel("cam","top",width,upper,ambient=not fast)};'
+                   f'{_panel("game","bottom",width,lower,ambient=not fast)};'
                    f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
         else:
             graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
@@ -82,8 +83,8 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         graph=(f'[0:v]split=2[camraw][game];'
                f'[camraw]crop=trunc(iw*{cw:.5f}/2)*2:trunc(ih*{ch:.5f}/2)*2:'
                f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
-               f'{_panel("cam","top",width,upper)};'
-               f'{_panel("game","bottom",width,lower)};'
+               f'{_panel("cam","top",width,upper,ambient=not fast)};'
+               f'{_panel("game","bottom",width,lower,ambient=not fast)};'
                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
     else:
         graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'

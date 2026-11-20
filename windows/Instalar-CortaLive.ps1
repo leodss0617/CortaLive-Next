@@ -7,7 +7,7 @@ $data = Join-Path $dest 'data'
 $tokenFile = Join-Path $data 'token.txt'
 
 Write-Host ''
-Write-Host 'CORTALIVE NEXT | INSTALADOR WINDOWS 2.7.0' -ForegroundColor Cyan
+Write-Host 'CORTALIVE NEXT | INSTALADOR WINDOWS 2.7.1' -ForegroundColor Cyan
 Write-Host 'Este programa instala o motor de cortes, sem navegador ou icone na bandeja.'
 Write-Host 'Depois da instalacao ele inicia discretamente a cada login no Windows.'
 Write-Host 'O motor continua visivel no Gerenciador de Tarefas e pode ser interrompido.'
@@ -97,8 +97,8 @@ function Require-WinGet {
 
 $python = Find-Python
 if (-not $python) {
-    Write-Host 'Instalando Python 3.12...' -ForegroundColor Cyan
-    & (Require-WinGet) install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements
+    Write-Host 'Baixando Python 3.12 pelo gerenciador Windows (a velocidade depende da internet)...' -ForegroundColor Cyan
+    & (Require-WinGet) install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar Python. Reinicie o PC e tente novamente.' }
     Refresh-Path; $python = Find-Python
 }
@@ -106,7 +106,7 @@ if (-not $python) { throw 'Python nao encontrado. Reinicie o Windows e execute n
 $ff = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
 if (-not $ff) {
     Write-Host 'Instalando FFmpeg...' -ForegroundColor Cyan
-    & (Require-WinGet) install -e --id Gyan.FFmpeg --silent --accept-package-agreements --accept-source-agreements
+    & (Require-WinGet) install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar FFmpeg.' }
     Refresh-Path
 }
@@ -116,8 +116,9 @@ if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
     if (-not $ffBinary) { throw 'FFmpeg nao encontrado. Reinicie o Windows e execute novamente.' }
     $env:Path += ';' + (Split-Path $ffBinary)
 }
-Write-Host 'Instalando ferramentas de corte e transcricao...' -ForegroundColor Cyan
-& $python -m pip install --user --disable-pip-version-check streamlink yt-dlp faster-whisper opencv-python-headless
+Write-Host 'Instalando capturadores basicos (modo rapido); transcricao IA opcional...' -ForegroundColor Cyan
+# Install lightweight core first. Heavy transcription models are optional.
+& $python -m pip install --user --disable-pip-version-check --prefer-binary streamlink yt-dlp
 if ($LASTEXITCODE -ne 0) { throw 'Falha nas bibliotecas. Confira a internet.' }
 & $python -m py_compile (Join-Path $dest 'core\engine.py')
 if ($LASTEXITCODE -ne 0) { throw 'Motor nao passou na validacao Python.' }

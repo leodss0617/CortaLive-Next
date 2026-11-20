@@ -90,3 +90,12 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
  .engine-strip button{font-size:11px;padding:8px}
  .server-status{max-width:38vw}
 }
+
+.render-progress,.cloud-panel{border:1px solid #286267;background:linear-gradient(110deg,#122738,#132036);
+ padding:14px;border-radius:13px;margin:12px 0;color:#d5fff3;font-weight:700}
+.cloud-panel{display:grid;gap:12px;font-weight:400}
+.cloud-panel strong{font-weight:850;font-size:18px}
+.cloud-panel p{font-size:13px;color:#9fb3c9;line-height:1.5}
+.cloud-panel button{padding:13px 10px}
+.tabs button{min-width:0;white-space:nowrap}
+@media(max-width:430px){.tabs button{font-size:11px;padding:9px 5px}}

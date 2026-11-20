@@ -32,3 +32,9 @@ IMPORTANTE:
 AVISO ATUALIZACAO 2.7.0: se o motor Windows ja estiver rodando, pare-o
 pelo gerenciador antes de instalar. Os videos e a chave nao serao apagados.
 A transferencia automatica de videos para o telefone requer o receptor configurado.
+
+V2.7.1: o instalador configura primeiro o motor rapido; nao baixa o modelo de
+transcricao na primeira instalacao. Para adicionar as ferramentas IA opcionalmente,
+abra a pasta do motor e execute windows/Instalar-IA-CortaLive.ps1.
+Se estiver em 'Instalando Python 3.12', o gerenciador do Windows ainda pode estar
+baixando a instalacao. Acompanhe a saida do winget. Nao apague os clipes antigos.

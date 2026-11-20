@@ -50,7 +50,7 @@ def run_capture(jid,engine):
         if after>before:lastclip=all_seconds
         if len(completed)>=3:
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip)
-        for item in completed[:-34]:
+        for item in completed[:-90]:
             old=Path(item['path'])
             if old.exists():old.unlink(missing_ok=True)
         return True
