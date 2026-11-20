@@ -43,12 +43,14 @@ class Features(unittest.TestCase):
   self.assertEqual(m['status'],'done')
   self.assertEqual(m['clip_id'],'fakeid')
  def test_vertical_maintains_landscape(self):
-  normal=engine.ffmpeg_filter('source.mp4',None)
-  # No-facecam clips stay single-panel without artificial blurred bands.
-  self.assertIn('crop=ih*0.562500',normal)
+  with mock.patch('core.layout_v3.video_size',return_value=(1920,1080)):
+   normal=engine.ffmpeg_filter('source.mp4',None)
+   streamer=engine.ffmpeg_filter('source.mp4',('right',.90,.2),True)
+  # Unconfirmed webcam: one full-height gameplay panel, no duplicate background.
+  self.assertIn('crop=720:1280',normal)
   self.assertNotIn('boxblur',normal)
   self.assertNotIn('vstack',normal)
-  streamer=engine.ffmpeg_filter('source.mp4',('right',.90,.2),True)
-  self.assertIn('vstack',streamer)
+  self.assertIn('vstack=inputs=2',streamer)
   self.assertIn('ass=subtitles.ass',streamer)
+
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,7 @@
 import os,tempfile,unittest
 from pathlib import Path
 from core import engine,speaker
+from unittest.mock import patch
 
 class Revision222(unittest.TestCase):
  def test_minimum_score_above_85(self):
@@ -8,11 +9,12 @@ class Revision222(unittest.TestCase):
   self.assertFalse(85>=engine.MIN_AUTO_SCORE)
   self.assertTrue(86>=engine.MIN_AUTO_SCORE)
  def test_lower_video_layout_intact_and_camera_crop_fills_top(self):
-  filter_expression=engine.ffmpeg_filter("demo",("right",.87,.18),with_subtitles=False,with_logo=True)
-  self.assertIn("crop=iw*0.246:ih*0.260",filter_expression)
+  with patch("core.layout_v3.video_size",return_value=(1920,1080)):
+   filter_expression=engine.ffmpeg_filter("demo",("right",.87,.18),with_subtitles=False,with_logo=True)
+  self.assertIn("crop=trunc(iw*0.274/2)*2:trunc(ih*0.335/2)*2",filter_expression)
   self.assertIn("overlay=W-w-",filter_expression)
   self.assertIn("vstack=inputs=2",filter_expression)
-  self.assertIn("crop=ih*0.960000",filter_expression)
+  self.assertIn("crop=trunc(ih*0.937500/2)*2:ih:",filter_expression)
   self.assertNotIn("boxblur",filter_expression)
  def test_uncertain_voice_not_mislabeled(self):
   lines=speaker.classify("/missing-source.mp4",[(0.1,1.2,"teste de legenda")],None)

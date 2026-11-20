@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from core import engine
+from unittest.mock import patch
 from core.webcam_ffmpeg import detect
 
 class FFmpegWebcamTests(unittest.TestCase):
@@ -26,16 +27,18 @@ class FFmpegWebcamTests(unittest.TestCase):
             self.make_source(p,False)
             self.assertIsNone(detect(p))
     def test_new_compositor_has_two_clean_panels(self):
-        graph=engine.ffmpeg_filter("test",("left",.12,.16),True,True)
+        with patch("core.layout_v3.video_size",return_value=(1920,1080)):
+            graph=engine.ffmpeg_filter("test",("left",.12,.16),True,True)
         self.assertIn("vstack=inputs=2",graph)
-        self.assertIn("crop=iw*0.246:ih*0.260",graph)
+        self.assertIn("crop=trunc(iw*0.274/2)*2:trunc(ih*0.335/2)*2",graph)
         self.assertIn("[bottom]",graph)
         self.assertNotIn("boxblur",graph)
     def test_quality_prefers_1080(self):
         import inspect
         self.assertIn("1080p,720p,best",inspect.getsource(engine.find_source))
     def test_no_webcam_no_fake_top_panel(self):
-        graph=engine.ffmpeg_filter("test",None,False,False)
+        with patch("core.layout_v3.video_size",return_value=(1920,1080)):
+            graph=engine.ffmpeg_filter("test",None,False,False)
         self.assertNotIn("vstack",graph)
         self.assertNotIn("boxblur",graph)
 
