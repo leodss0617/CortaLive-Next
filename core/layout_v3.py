@@ -55,13 +55,16 @@ def filter_graph(source, camera=None, width=720, with_logo=False, with_subtitles
         bands=stacked_bands(source)
         if bands:
             a,b=bands
+            # Some old exports contain a black separator beneath the webcam.
+            # Skip that narrow band so no black strip survives in the gameplay.
+            game_begin=min(.90,b+.035)
             cam_h=b-a
-            rest=1-b
+            rest=1-game_begin
             graph=(f'[0:v]split=2[cam][game];'
                 f'[cam]crop=iw:trunc(ih*{cam_h:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2,'
                 f'scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
                 f'crop={width}:{upper},setsar=1[top];'
-                f'[game]crop=iw:trunc(ih*{rest:.6f}/2)*2:0:trunc(ih*{b:.6f}/2)*2,'
+                f'[game]crop=iw:trunc(ih*{rest:.6f}/2)*2:0:trunc(ih*{game_begin:.6f}/2)*2,'
                 f'scale={width}:{lower}:force_original_aspect_ratio=increase:flags=lanczos,'
                 f'crop={width}:{lower},setsar=1[bottom];'
                 f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
