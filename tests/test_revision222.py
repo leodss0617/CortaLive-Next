@@ -9,10 +9,11 @@ class Revision222(unittest.TestCase):
   self.assertTrue(86>=engine.MIN_AUTO_SCORE)
  def test_lower_video_layout_intact_and_camera_crop_fills_top(self):
   filter_expression=engine.ffmpeg_filter("demo",("right",.87,.18),with_subtitles=False,with_logo=True)
-  self.assertIn("crop=iw*0.246:ih*0.285",filter_expression)
+  self.assertIn("crop=iw*0.246:ih*0.260",filter_expression)
   self.assertIn("overlay=W-w-",filter_expression)
   self.assertIn("vstack=inputs=2",filter_expression)
-  self.assertIn("force_original_aspect_ratio=decrease,setsar=1[clear]",filter_expression)
+  self.assertIn("crop=ih*0.960000",filter_expression)
+  self.assertNotIn("boxblur",filter_expression)
  def test_uncertain_voice_not_mislabeled(self):
   lines=speaker.classify("/missing-source.mp4",[(0.1,1.2,"teste de legenda")],None)
   self.assertEqual(lines[0][3],"unknown")

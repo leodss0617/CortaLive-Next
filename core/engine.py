@@ -171,6 +171,14 @@ def score_segment(path,history):
 
 
 def face_box(src):
+    # FFmpeg-based overlay detector works without cv2 on Termux.
+    # It has first priority to avoid mistaking in-game faces for the streamer.
+    try:
+        from .webcam_ffmpeg import detect as detect_with_ffmpeg
+        found=detect_with_ffmpeg(src)
+        if found:return found
+    except Exception as exc:
+        print('Aviso detector FFmpeg:',str(exc)[:120],file=sys.stderr)
     try:
         from .webcam import detect
         detected=detect(src)
@@ -220,39 +228,45 @@ def face_box(src):
 
 
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
-    """Never enlarge landscape gameplay to a portrait center-crop.
+    """9:16 reaction edit: one tight webcam panel, one sharp gameplay panel.
 
-    With a stable webcam, use the camera area above the original wide gameplay;
-    without one, keep the source entirely visible over a blurred backdrop.
+    No blurred duplicate gameplay. The chosen camera corner never reappears
+    inside the game panel. For sources without a webcam, show only gameplay.
     """
     width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720'))
     width=1080 if width>=1080 else 720
     height=width*16//9
-    def scaled(v):return v*width//720
-    top_h=scaled(530);bottom_h=height-top_h
+    top_h=round(height*530/1280)
+    bottom_h=height-top_h
     if box:
-        side,_,_=box
-        xpos='0' if side=='left' else 'iw*0.752'
-        ypos='0' if side=='left' else 'ih*0.055'
-        # Crop the webcam itself instead of the gameplay around it.
-        top=f'[base]crop=iw*0.246:ih*0.285:{xpos}:{ypos},scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
-        graph=(f'[0:v]split=3[base][bg][wide];{top};'
-               f'[bg]scale={width}:{bottom_h}:force_original_aspect_ratio=increase,crop={width}:{bottom_h},boxblur=12:1[blur];'
-               f'[wide]scale={width}:{bottom_h}:force_original_aspect_ratio=decrease,setsar=1[clear];'
-               f'[blur][clear]overlay=(W-w)/2:(H-h)/2[bottom];'
-               f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+        side=box[0]
+        webcam_w=.246; webcam_h=.260
+        xpos='0' if side=='left' else f'iw*{1-webcam_w:.3f}'
+        ypos='0' if side=='left' else 'ih*0.04'
+        top=(f'[cam]crop=iw*{webcam_w:.3f}:ih*{webcam_h:.3f}:{xpos}:{ypos},'
+             f'scale={width}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,'
+             f'crop={width}:{top_h},setsar=1[top]')
+        gameplay_ratio=width/bottom_h
+        shift='.55' if side=='left' else '.45'
+        bottom=(f'[game]crop=ih*{gameplay_ratio:.6f}:ih:'
+                f'(iw-ih*{gameplay_ratio:.6f})*{shift}:0,'
+                f'scale={width}:{bottom_h}:flags=lanczos,setsar=1[bottom]')
+        graph=f'[0:v]split=2[cam][game];{top};{bottom};[top][bottom]vstack=inputs=2,format=yuv420p[pre]'
     else:
-        graph=(f'[0:v]split=2[bg][wide];'
-               f'[bg]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=14:1[blur];'
-               f'[wide]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1[clear];'
-               f'[blur][clear]overlay=(W-w)/2:(H-h)/2,format=yuv420p[pre]')
+        # No webcam: never claim the gameplay is a facecam.
+        ratio=width/height
+        graph=(f'[0:v]crop=ih*{ratio:.6f}:ih:(iw-ih*{ratio:.6f})/2:0,'
+               f'scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[pre]')
     current='pre'
     if with_logo:
-        logo_width=round(width*.20)
-        margin=round(width*.020)
-        graph+=f';movie=logo.png,scale={logo_width}:-1,format=rgba,colorkey=0x000000:0.18:0.08[logo];[pre][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]'
+        logo_width=round(width*.205)
+        margin=round(width*.02)
+        graph+=(f';movie=logo.png,scale={logo_width}:-1,format=rgba,'
+                f'colorkey=0x000000:0.18:0.08[logo];'
+                f'[{current}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
         current='branded'
-    return graph+(f';[{current}]ass=subtitles.ass[out]' if with_subtitles else f';[{current}]null[out]')
+    return graph+(f';[{current}]ass=subtitles.ass[out]' if with_subtitles
+                  else f';[{current}]null[out]')
 
 
 def transcribe(src):
@@ -355,7 +369,7 @@ def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
             r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
                    '-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-filter_complex',filters,
                    '-map','[out]','-map','0:a:0?','-r','30','-c:v','libx264','-preset','veryfast',
-                   '-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k',
+                   '-crf','19','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k',
                    '-movflags','+faststart',str(output)],cwd=scratch,capture_output=True,text=True,timeout=360)
             if r.returncode:raise RuntimeError('Falha ao editar vídeo: '+r.stderr[-350:])
             text=' '.join(x[2] for x in lines).strip()
@@ -371,7 +385,7 @@ def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
 def find_source(url):
     """Prefer streamlink for live continuity, fall back to yt-dlp for platform changes."""
     if importlib.util.find_spec('streamlink') is not None:
-        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'720p,480p,best'], True
+        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'1080p,720p,best'], True
     if importlib.util.find_spec('yt_dlp') is not None or shutil.which('yt-dlp'):
         runner=[sys.executable,'-m','yt_dlp'] if importlib.util.find_spec('yt_dlp') is not None else ['yt-dlp']
         r=subprocess.run(runner+['--no-playlist','-g','-f','b',url],capture_output=True,text=True,timeout=55)
@@ -565,7 +579,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'1.0'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.5.0','renderer':'ffmpeg-webcam-detector'})
         if not self.auth():return self.out(401,{'error':'Faça login com a chave do computador'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')

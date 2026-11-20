@@ -34,3 +34,6 @@
 `python -m unittest discover -s tests -v` valida URLs, segurança, marcações, até 3 lives, exclusão e filtros. No Android/Termux, a construção é via Gradle wrapper e Android SDK já configurado.
 
 Os endpoints autenticados adicionais são `POST /api/jobs/{id}/mark`, `/camera` e `/delete`; `GET /api/status` retorna `marks` e `camera`. A API é destinada ao aplicativo privado, não deve ficar aberta sem autenticação.
+
+### Motor 2.5.0 — correção dos cortes do Termux
+A câmera superior agora é detectada pelo próprio FFmpeg (sem OpenCV nem numpy), inclusive no Termux. Se existe webcam em um canto, ela ocupa o painel superior; a parte inferior mostra gameplay nítido preenchendo o quadro. Sem webcam, não finge que o gameplay é o streamer. O logotipo oficial continua no canto direito. Fonte Streamlink prefere 1080p e fallback 720p. Corrigido com teste real da Kick e exemplo enviado pelo usuário. Whisper permanece opcional conforme o motor e sua capacidade.

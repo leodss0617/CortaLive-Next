@@ -10,7 +10,7 @@ if "$root=$PSScriptRoot" in s:
 else:
     assert "Split-Path -Parent $PSScriptRoot" in s
 output=Path.home()/"storage/downloads"
-bundle=output/"CortaLive-Motor-PC-Facil-v2.4.2.zip"
+bundle=output/"CortaLive-Motor-PC-Facil-v2.5.0.zip"
 files=[root/p for p in ("Instalar-CortaLive.cmd","Gerenciar-CortaLive.cmd","LEIA-ME-PC.txt","MOTORES-V2.4.md")]
 for folder in ("core","web","assets","windows"):
     files.extend(p for p in (root/folder).rglob("*") if p.is_file()
@@ -36,7 +36,7 @@ set "rc=%ERRORLEVEL%"
 if not "%rc%"=="0" pause
 exit /b %rc%
 '''
-single=output/"CortaLive-PC-Instalador-Unico-v2.4.2.cmd"
+single=output/"CortaLive-PC-Instalador-Unico-v2.5.0.cmd"
 single.write_bytes((header+marker+"\r\n"+"\r\n".join(textwrap.wrap(b64,112))+"\r\n").encode("utf-8"))
 assert b64decode(single.read_text().split(marker)[-1].strip())==raw
 print("INSTALLER_ZIP",bundle.name,len(raw),hashlib.sha256(raw).hexdigest())

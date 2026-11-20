@@ -44,8 +44,9 @@ class Features(unittest.TestCase):
   self.assertEqual(m['clip_id'],'fakeid')
  def test_vertical_maintains_landscape(self):
   normal=engine.ffmpeg_filter('source.mp4',None)
-  self.assertIn('force_original_aspect_ratio=decrease',normal)
-  self.assertIn('overlay=(W-w)/2:(H-h)/2',normal)
+  # No-facecam clips stay single-panel without artificial blurred bands.
+  self.assertIn('crop=ih*0.562500',normal)
+  self.assertNotIn('boxblur',normal)
   self.assertNotIn('vstack',normal)
   streamer=engine.ffmpeg_filter('source.mp4',('right',.90,.2),True)
   self.assertIn('vstack',streamer)
