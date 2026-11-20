@@ -1,7 +1,7 @@
 param()
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$root=$PSScriptRoot
+$root=Split-Path -Parent $PSScriptRoot
 $dest=Join-Path $env:LOCALAPPDATA 'CortaLive-Worker'
 Write-Host 'CortaLive — instalar motor de cortes neste PC Windows' -ForegroundColor Cyan
 Write-Host 'Vai instalar Python, FFmpeg e bibliotecas, se necessario. A internet e necessaria.'

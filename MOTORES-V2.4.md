@@ -10,10 +10,9 @@
 
 O Codespaces nao fica ligado 24h: ha limites de inatividade, tempo maximo por sessao e cota de uso/billing. O computador nao e obrigatorio.
 
-## Como transformar qualquer Windows em outro motor
-1. Baixe o arquivo `CortaLive-Motor-PC-Facil-v2.4.0.zip`.
-2. Extraia o ZIP (nao execute dentro do visualizador de arquivos compactados).
-3. Abra `Instalar-CortaLive.cmd`.
+## Como transformar um Windows em motor auxiliar
+1. Baixe `CortaLive-PC-Instalador-Unico-v2.4.1.cmd` e execute diretamente no Windows. Esse arquivo ja inclui o codigo do motor.
+2. Alternativamente, baixe `CortaLive-Motor-PC-Facil-v2.4.1.zip`, extraia completamente e abra `Instalar-CortaLive.cmd`.
 4. Autorize explicitamente a instalacao no terminal do Windows. O instalador configura Python, FFmpeg, Streamlink, yt-dlp, faster-whisper e OpenCV.
 5. Ao terminar, copie o endereco de rede do PC mostrado na tela e sua **chave de pareamento**.
 6. No APK: ⚡ Motores > Configurar enderecos. Preencha o endereco do PC auxiliar. Depois, no ⚡ Motores, selecione Usar um computador. Pareie com a chave exibida naquele PC.
@@ -26,3 +25,5 @@ Requisitos: Windows 10/11 com acesso a internet e winget. Em maquinas sem winget
 - Ao mudar de motor a captura ativa continua no motor anterior enquanto estiver ligado. Nao ha migracao de buffers sem interrupcao.
 - A ativacao Codespaces requer a conta GitHub ja conectada no Termux e que o Termux esteja ativo.
 - Se o Codespaces estiver desligado e o Termux fechar, use o GitHub diretamente para ligar o Codespaces ou abra o Termux.
+
+O controle Codespaces do Termux tambem escuta apenas em `127.0.0.1:8788` e pode ser iniciado com `bash scripts/start-codespaces-control.sh`, mesmo com a live atual em andamento. Nunca envie a chave de pareamento a outras pessoas.

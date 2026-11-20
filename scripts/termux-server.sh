@@ -6,6 +6,7 @@ PIDFILE="$DATA/server.pid"
 LOG="$DATA/server.log"
 mkdir -p "$DATA"
 start(){
+ bash "$BASE/scripts/start-codespaces-control.sh" >/dev/null 2>&1 || true
  if curl -fsS --max-time 2 http://127.0.0.1:8766/health | grep -q '"ok": true'; then echo "TERMUX_ONLINE"; return; fi
  termux-wake-lock 2>/dev/null || true
  cd "$BASE"

@@ -12,3 +12,5 @@ Compatibilidade: Windows 10/11 com winget, internet e memoria disponivel.
 O instalador baixa Python, FFmpeg e bibliotecas. Nao vem com dados da sua conta GitHub.
 A primeira instalacao exige aprovacao do usuario.
 Nada sera instalado como administrador automaticamente.
+
+Se voce recebeu CortaLive-PC-Instalador-Unico-v2.4.1.cmd, basta executar esse arquivo: nao precisa extrair ZIP.

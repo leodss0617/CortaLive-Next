@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
    if(fullScreenCallback!=null)fullScreenCallback.onCustomViewHidden();
    fullScreenCallback=null;
   }
- });web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
+ });web.setWebViewClient(new WebViewClient(){@Override public void onPageFinished(WebView view,String url){super.onPageFinished(view,url);view.evaluateJavascript("(function(){if(document.getElementById('openEngineMenu'))return;var h=document.querySelector('.topbar');if(!h)return;var b=document.createElement('button');b.textContent='⚡';b.title='Motores CortaLive';b.className='settings-gear';b.onclick=function(){CortaLiveAndroid.openEngineMenu()};h.appendChild(b)})();",null);} @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
  root.addView(web,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));web.loadUrl(server+"/"); }
  class Bridge {
   @JavascriptInterface public String backendName(){return backendName;}
@@ -204,8 +204,8 @@ public class MainActivity extends Activity {
  private void codespaceRequest(String action,boolean create){
    new Thread(()->{
       try {
-        String local=TERMUX;
-        String cookie=CookieManager.getInstance().getCookie(local);
+        String local="http://127.0.0.1:8788";
+        String cookie=CookieManager.getInstance().getCookie(TERMUX);
         if(cookie==null||!cookie.contains("cortalive_session")){
           runOnUiThread(()->new AlertDialog.Builder(this)
            .setTitle("Parear o Termux")
@@ -250,7 +250,7 @@ public class MainActivity extends Activity {
          Thread.sleep(4000);
          String cookie=CookieManager.getInstance().getCookie(TERMUX);
          if(cookie==null)return;
-         HttpURLConnection c=(HttpURLConnection)new URL(TERMUX+"/api/codespaces/status").openConnection();
+         HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:8788/api/codespaces/status").openConnection();
          c.setConnectTimeout(1500);c.setReadTimeout(3000);c.setRequestProperty("Cookie",cookie);
          if(c.getResponseCode()!=200){c.disconnect();return;}
          ByteArrayOutputStream buf=new ByteArrayOutputStream();
