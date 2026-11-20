@@ -228,45 +228,10 @@ def face_box(src):
 
 
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
-    """9:16 reaction edit: one tight webcam panel, one sharp gameplay panel.
-
-    No blurred duplicate gameplay. The chosen camera corner never reappears
-    inside the game panel. For sources without a webcam, show only gameplay.
-    """
-    width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720'))
-    width=1080 if width>=1080 else 720
-    height=width*16//9
-    top_h=round(height*530/1280)
-    bottom_h=height-top_h
-    if box:
-        side=box[0]
-        webcam_w=.246; webcam_h=.260
-        xpos='0' if side=='left' else f'iw*{1-webcam_w:.3f}'
-        ypos='0' if side=='left' else 'ih*0.04'
-        top=(f'[cam]crop=iw*{webcam_w:.3f}:ih*{webcam_h:.3f}:{xpos}:{ypos},'
-             f'scale={width}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,'
-             f'crop={width}:{top_h},setsar=1[top]')
-        gameplay_ratio=width/bottom_h
-        shift='.55' if side=='left' else '.45'
-        bottom=(f'[game]crop=ih*{gameplay_ratio:.6f}:ih:'
-                f'(iw-ih*{gameplay_ratio:.6f})*{shift}:0,'
-                f'scale={width}:{bottom_h}:flags=lanczos,setsar=1[bottom]')
-        graph=f'[0:v]split=2[cam][game];{top};{bottom};[top][bottom]vstack=inputs=2,format=yuv420p[pre]'
-    else:
-        # No webcam: never claim the gameplay is a facecam.
-        ratio=width/height
-        graph=(f'[0:v]crop=ih*{ratio:.6f}:ih:(iw-ih*{ratio:.6f})/2:0,'
-               f'scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[pre]')
-    current='pre'
-    if with_logo:
-        logo_width=round(width*.205)
-        margin=round(width*.02)
-        graph+=(f';movie=logo.png,scale={logo_width}:-1,format=rgba,'
-                f'colorkey=0x000000:0.18:0.08[logo];'
-                f'[{current}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
-        current='branded'
-    return graph+(f';[{current}]ass=subtitles.ass[out]' if with_subtitles
-                  else f';[{current}]null[out]')
+    from .layout_v3 import filter_graph
+    return filter_graph(src,camera=box,
+                        width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
+                        with_logo=with_logo,with_subtitles=with_subtitles)
 
 
 def transcribe(src):

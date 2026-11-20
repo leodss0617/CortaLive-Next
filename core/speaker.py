@@ -63,35 +63,60 @@ def classify(src, lines, camera, start=0.0):
         return [(a,b,s,"unknown") for a,b,s in lines]
 
 def make_ass(lines,path):
-    """Captions with distinct colors; ambiguous segments receive no fake label."""
-    def clean(s):
-        return str(s).replace("\\","").replace("{","(").replace("}",")").replace("\n"," ")
-    header = """[Script Info]
+    """Short readable captions: 2 lines max, safe margins, no bars."""
+    import math
+    def clean(value):
+        return (str(value).replace("\\","").replace("{","(").replace("}",")")
+                .replace("\n"," ").replace("\r"," "))
+    def split_words(words):
+        output=[];chunk=[]
+        for word in words:
+            if len(word)>19:
+                pieces=[word[k:k+19] for k in range(0,len(word),19)]
+            else:pieces=[word]
+            for piece in pieces:
+                text=" ".join(chunk+[piece])
+                if chunk and (len(text)>32 or len(chunk)>=4):
+                    output.append(chunk);chunk=[piece]
+                else:chunk.append(piece)
+        if chunk:output.append(chunk)
+        return output
+    def wrap(text):
+        words=text.split()
+        lines=[];part=[]
+        for word in words:
+            if part and len(" ".join(part+[word]))>19:
+                lines.append(" ".join(part));part=[word]
+            else:part.append(word)
+        if part:lines.append(" ".join(part))
+        return r"\N".join(lines[:2])
+    def stamp(sec):
+        h=int(sec//3600);m=int(sec%3600//60);s=sec%60
+        return f"{h}:{m:02d}:{s:05.2f}"
+    ass="""[Script Info]
 ScriptType: v4.00+
 PlayResX: 720
 PlayResY: 1280
+WrapStyle: 2
+ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Streamer,Arial,39,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,32,32,110,1
-Style: Conteudo,Arial,38,&H006CEBFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,32,32,145,1
-Style: Fala,Arial,39,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,32,32,110,1
+Style: Streamer,DejaVu Sans,42,&H00FFFFFF,&H0000FFFF,&H00101515,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,64,64,135,1
+Style: Conteudo,DejaVu Sans,41,&H0059DBFF,&H0000FFFF,&H00101515,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,64,64,135,1
+Style: Fala,DejaVu Sans,42,&H00FFFFFF,&H0000FFFF,&H00101515,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,64,64,135,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    def timestamp(seconds):
-        h=int(seconds//3600); m=int((seconds%3600)//60);s=seconds%60
-        return f"{h}:{m:02d}:{s:05.2f}"
-    blocks=[header]
     for item in lines:
         a,b,text=item[:3]
+        if b<=a:continue
         who=item[3] if len(item)>3 else "unknown"
         style={"streamer":"Streamer","content":"Conteudo"}.get(who,"Fala")
-        prefix={"streamer":"Streamer: ","content":"Vídeo: "}.get(who,"")
-        words=(prefix+str(text)).strip().split()
-        if not words:continue
-        chunks=max(1,math.ceil(len(words)/4))
-        for n in range(chunks):
-            begin=a+(b-a)*n/chunks; end=a+(b-a)*(n+1)/chunks
-            chunk=clean(" ".join(words[n*4:(n+1)*4]))
-            blocks.append(f"Dialogue: 0,{timestamp(begin)},{timestamp(end)},{style},,0,0,0,,{chunk}\n")
-    path.write_text("".join(blocks),encoding="utf-8-sig")
+        chunks=split_words(clean(text).split())
+        for i,words in enumerate(chunks):
+            begin=a+(b-a)*i/len(chunks)
+            end=a+(b-a)*(i+1)/len(chunks)
+            if end-begin<.07:continue
+            caption=wrap(" ".join(words))
+            ass+=f"Dialogue: 0,{stamp(begin)},{stamp(end)},{style},,0,0,0,,{caption}\n"
+    path.write_text(ass,encoding="utf-8-sig")
