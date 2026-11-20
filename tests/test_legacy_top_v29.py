@@ -8,7 +8,9 @@ class LegacyTopOnly(unittest.TestCase):
   with patch('core.layout_v3.video_size',return_value=(540,960)),patch(
        'core.legacy_top_v29.detect_existing_top',return_value=(0,94,386,243,520)),patch.dict(os.environ,{'CORTALIVE_RENDER_FAST':'1'}):
    graph=filter_graph('legacy.mp4',camera=None,width=540,with_logo=True)
-  self.assertIn('[camraw]crop=386:243:0:94[cam]',graph)
+  self.assertIn('[camraw]crop=386:243:0:94,split=2[bgsrc][fgsrc]',graph)
+  self.assertIn('geq=lum=',graph)
+  self.assertIn('[topbg][soft]overlay=',graph)
   self.assertIn('[keep]scale=540:960:flags=lanczos,setsar=1[base]',graph)
   self.assertIn('[base][top]overlay=0:0',graph)
   self.assertNotIn('[gameraw]',graph)

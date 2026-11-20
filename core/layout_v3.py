@@ -66,10 +66,26 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         if legacy:
             x,y,cw,ch,cut=legacy
             top_h=max(2,round((cut/h*height)/2)*2)
+            # Camera remains completely visible. Fill the top background from
+            # its own scene, then softly blend the sharp complete camera on it.
+            # The original lower pixels remain on [base] and are never cropped.
+            sharp_h=min(top_h, max(2,round((width*ch/cw)/2)*2))
+            gap=(top_h-sharp_h)//2
+            fade_x=max(4,round(width*.022))
+            fade_y=max(10,round(sharp_h*.125))
+            mask_expr=('255*min(1,min(min(X,W-X)/'
+                       f'{fade_x},min(Y,H-Y)/{fade_y}))')
             graph=(f'[0:v]split=2[keep][camraw];'
                    f'[keep]scale={width}:{height}:flags=lanczos,setsar=1[base];'
-                   f'[camraw]crop={cw}:{ch}:{x}:{y}[cam];'
-                   f'{_panel("cam","top",width,top_h,ambient=True)};'
+                   f'[camraw]crop={cw}:{ch}:{x}:{y},split=2[bgsrc][fgsrc];'
+                   f'[bgsrc]scale={width}:{top_h}:flags=bilinear,'
+                   f'boxblur=12:1,eq=brightness=-0.05[topbg];'
+                   f'[fgsrc]scale={width}:{sharp_h}:flags=lanczos,format=rgba[topfg];'
+                   f'color=c=white:size={width}x{sharp_h}:rate=1,format=gray,'
+                   f"geq=lum='{mask_expr}',loop=loop=-1:size=1:start=0,"
+                   f'setpts=N/(24*TB)[mask];'
+                   f'[topfg][mask]alphamerge[soft];'
+                   f'[topbg][soft]overlay=0:{gap}:format=auto[top];'
                    f'[base][top]overlay=0:0:format=auto,format=yuv420p[pre]')
         else:
             bounds=stacked_bands(source)
