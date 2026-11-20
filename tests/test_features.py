@@ -35,6 +35,7 @@ class Features(unittest.TestCase):
   engine.logjob(jid,'CAPTURING','gravando',4,70)
   mark=engine.mark_moment(jid)
   complete=[{'dur':20,'path':str(Path(self.tmp.name)/f'{i}.ts')} for i in range(6)]
+  for item in complete:Path(item['path']).write_bytes(b'fake segment')
   with mock.patch.object(engine,'render_clip',return_value='fakeid') as mocked:
    engine.render_pending_marks(jid,complete)
    self.assertTrue(mocked.called)

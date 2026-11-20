@@ -11,13 +11,14 @@ class LayoutV3Tests(unittest.TestCase):
         self.assertIn('ass=subtitles.ass[out]',graph)
         self.assertIn('format=rgba',graph)
         self.assertNotIn('colorkey',graph)
-        self.assertNotIn('boxblur',graph)
+        self.assertIn('boxblur',graph)
+        self.assertIn('force_original_aspect_ratio=decrease',graph)
     def test_vertical_composed_repositions_camera_above_game(self):
         with patch('core.layout_v3.video_size',return_value=(720,1280)),\
              patch('core.layout_v3.stacked_bands',return_value=(.18125,.41563)):
             graph=filter_graph('sample.mp4',None,720)
-        self.assertIn('[cam]crop=iw:',graph)
-        self.assertIn('[game]crop=iw:',graph)
+        self.assertIn('[camraw]crop=iw:',graph)
+        self.assertIn('[gameraw]crop=iw:',graph)
         self.assertIn('[top][bottom]vstack=inputs=2',graph)
     def test_vertical_without_detected_panels_is_not_double_composed(self):
         with patch('core.layout_v3.video_size',return_value=(720,1280)),\

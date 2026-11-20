@@ -2,6 +2,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# A previously created Codespace gets the current motor on manual startup.
+# Never override local edits, switch branches, or start billable resources.
+if command -v git >/dev/null 2>&1 && git diff --quiet && git diff --cached --quiet && [ "$(git branch --show-current 2>/dev/null)" = main ];then
+ git fetch -q origin main && git merge -q --ff-only origin/main || echo 'CORTALIVE_CODESPACE_UPDATE_SKIPPED'
+fi
 export CORTALIVE_DATA="${CORTALIVE_DATA:-$HOME/.cortalive-codespace}"
 export CORTALIVE_TRANSCRIBE="${CORTALIVE_TRANSCRIBE:-1}"
 export CORTALIVE_WHISPER_MODEL="${CORTALIVE_WHISPER_MODEL:-base}"

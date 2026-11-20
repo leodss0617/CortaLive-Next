@@ -49,23 +49,7 @@ def run_capture(jid,engine):
         after=len(e.qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
         if after>before:lastclip=all_seconds
         if len(completed)>=3:
-            center=len(completed)-2
-            item=completed[center]
-            if (center not in centers and all_seconds-lastclip>=95 and
-                item['score']>=e.MIN_AUTO_SCORE and not e.qry(
-                    'SELECT id FROM marks WHERE job_id=? AND status="pending"',(jid,))):
-                centers.add(center)
-                try:
-                    e.logjob(jid,'ANALYZING','Editando momento contextualizado')
-                    group=completed[center-1:center+2]
-                    out=e.render_clip(jid,[Path(x['path']) for x in group],
-                                      item['score'],offset=5,seconds=48)
-                    if out:lastclip=all_seconds
-                except Exception as exc:
-                    (folder/'render.log').open('a',encoding='utf-8').write(str(exc)+'\n')
-                finally:
-                    e.logjob(jid,'CAPTURING',f'Gravando live • {len(completed)} blocos',
-                             len(completed),round(all_seconds,1))
+            lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip)
         for item in completed[:-34]:
             old=Path(item['path'])
             if old.exists():old.unlink(missing_ok=True)
@@ -157,15 +141,8 @@ def run_capture(jid,engine):
     if completed:
         try:e.render_pending_marks(jid,completed,final=True)
         except Exception as exc:(folder/'render.log').open('a').write(str(exc)+'\n')
-        if (all_seconds>=12 and not e.qry('SELECT id FROM clips WHERE job_id=?',(jid,))):
-            choice=max(enumerate(completed),key=lambda v:v[1]['score'])
-            index,strongest=choice
-            if strongest['score']>=e.MIN_AUTO_SCORE:
-                try:
-                    chunk=completed[max(0,index-1):min(len(completed),index+2)]
-                    e.render_clip(jid,[Path(x['path']) for x in chunk],
-                                  strongest['score'],offset=0,seconds=50)
-                except Exception as exc:(folder/'render.log').open('a').write(str(exc)+'\n')
+        if all_seconds>=90 and not e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
+            lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip,final=True)
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
     if stopped:
         state='STOPPED';message=f'Parado por você • {count} cortes salvos'

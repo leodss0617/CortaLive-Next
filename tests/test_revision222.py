@@ -11,11 +11,11 @@ class Revision222(unittest.TestCase):
  def test_lower_video_layout_intact_and_camera_crop_fills_top(self):
   with patch("core.layout_v3.video_size",return_value=(1920,1080)):
    filter_expression=engine.ffmpeg_filter("demo",("right",.87,.18),with_subtitles=False,with_logo=True)
-  self.assertIn("crop=trunc(iw*0.274/2)*2:trunc(ih*0.335/2)*2",filter_expression)
+  self.assertIn("crop=trunc(iw*0.34000/2)*2:trunc(ih*0.39000/2)*2",filter_expression)
   self.assertIn("overlay=W-w-",filter_expression)
   self.assertIn("vstack=inputs=2",filter_expression)
-  self.assertIn("crop=trunc(ih*0.937500/2)*2:ih:",filter_expression)
-  self.assertNotIn("boxblur",filter_expression)
+  self.assertIn("force_original_aspect_ratio=decrease",filter_expression)
+  self.assertNotIn("crop=trunc(ih*0.937500/2)*2",filter_expression)
  def test_uncertain_voice_not_mislabeled(self):
   lines=speaker.classify("/missing-source.mp4",[(0.1,1.2,"teste de legenda")],None)
   self.assertEqual(lines[0][3],"unknown")

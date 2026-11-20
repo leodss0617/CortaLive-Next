@@ -1,29 +1,23 @@
-"""Stable vertical 9:16 reaction layout for source lives and already stacked clips."""
+"""CortaLive 2.7: complete streamer window on top; uncropped gameplay below."""
 from __future__ import annotations
-import json
-import statistics
-import subprocess
-from pathlib import Path
+import json, subprocess, statistics
 
 def video_size(source):
-    p=subprocess.run(
-        ['ffprobe','-v','error','-select_streams','v:0',
-         '-show_entries','stream=width,height','-of','json',str(source)],
+    p=subprocess.run(['ffprobe','-v','error','-select_streams','v:0',
+        '-show_entries','stream=width,height','-of','json',str(source)],
         capture_output=True,text=True,timeout=15,check=True)
-    streams=json.loads(p.stdout).get('streams') or []
-    if not streams:raise ValueError('Vídeo sem trilha de imagem')
-    return int(streams[0]['width']),int(streams[0]['height'])
+    stream=json.loads(p.stdout).get('streams') or []
+    if not stream:raise ValueError('Vídeo não possui faixa de imagem')
+    return int(stream[0]['width']),int(stream[0]['height'])
 
 def stacked_bands(source):
-    """Detect persistent, full-width top/bottom boundaries of a middle camera band."""
+    """Locate an already-edited vertical video with a central streamer window."""
     w,h=video_size(source)
-    if h <= w*1.32:return None
+    if h<=w*1.32:return None
     rw,rh=180,320
-    p=subprocess.run(
-        ['ffmpeg','-hide_banner','-loglevel','error','-nostdin',
-         '-i',str(source),'-t','14','-vf',f'fps=1/3,scale={rw}:{rh},format=gray',
-         '-frames:v','5','-f','rawvideo','pipe:1'],
-        capture_output=True,timeout=35)
+    p=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin',
+      '-i',str(source),'-t','14','-vf',f'fps=1/3,scale={rw}:{rh},format=gray',
+      '-frames:v','5','-f','rawvideo','pipe:1'],capture_output=True,timeout=35)
     if p.returncode:return None
     n=rw*rh
     frames=[p.stdout[i:i+n] for i in range(0,len(p.stdout),n)
@@ -31,75 +25,74 @@ def stacked_bands(source):
     if len(frames)<3:return None
     scores={}
     for y in range(1,rh):
-        edges=[]
+        values=[]
         for f in frames:
-            above=(y-1)*rw;below=y*rw
-            edges.append(sum(abs(f[below+x]-f[above+x]) for x in range(9,rw-9))/(rw-18))
-        scores[y]=statistics.median(edges)
-    def peak(low,high):
-        return max(range(round(low*rh),round(high*rh)),
-                   key=lambda y:scores[y])
-    a=peak(.105,.32)
-    b=peak(.33,.60)
+            before=(y-1)*rw;after=y*rw
+            values.append(sum(abs(f[after+x]-f[before+x]) for x in range(9,rw-9))/(rw-18))
+        scores[y]=statistics.median(values)
+    def peak(lo,hi):
+        return max(range(round(lo*rh),round(hi*rh)),key=lambda y:scores[y])
+    a=peak(.105,.32);b=peak(.33,.60)
     if scores[a]<36 or scores[b]<23 or not .12<(b-a)/rh<.38:return None
     return round(a/rh,5),round(b/rh,5)
 
-def filter_graph(source, camera=None, width=720, with_logo=False, with_subtitles=False):
-    """Top webcam and bottom gameplay, never duplicate footage above the camera."""
+def _panel(src,name,w,h,ambient=True):
+    """The foreground is always fully contained: never zoom or crop the user content.
+    Blurred background fills unused space for a seamless 9:16 composition.
+    """
+    if not ambient:
+        return (f'[{src}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,'
+                f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x102233,setsar=1[{name}]')
+    return (f'[{src}]split=2[{name}bgsource][{name}fgsource];'
+            f'[{name}bgsource]scale={w}:{h}:force_original_aspect_ratio=increase:flags=bilinear,'
+            f'crop={w}:{h},boxblur=6:1[{name}bg];'
+            f'[{name}fgsource]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,'
+            f'setsar=1[{name}fg];'
+            f'[{name}bg][{name}fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[{name}]')
+
+def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False):
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720
     height=width*16//9
-    upper=round(height*.40/2)*2
+    upper=(round(height*.40)//2)*2
     lower=height-upper
     if h>w*1.32:
-        bands=stacked_bands(source)
-        if bands:
-            a,b=bands
-            # Some old exports contain a black separator beneath the webcam.
-            # Skip that narrow band so no black strip survives in the gameplay.
-            game_begin=min(.90,b+.035)
-            cam_h=b-a
-            rest=1-game_begin
-            graph=(f'[0:v]split=2[cam][game];'
-                f'[cam]crop=iw:trunc(ih*{cam_h:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2,'
-                f'scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
-                f'crop={width}:{upper},setsar=1[top];'
-                f'[game]crop=iw:trunc(ih*{rest:.6f}/2)*2:0:trunc(ih*{game_begin:.6f}/2)*2,'
-                f'scale={width}:{lower}:force_original_aspect_ratio=increase:flags=lanczos,'
-                f'crop={width}:{lower},setsar=1[bottom];'
-                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+        bounds=stacked_bands(source)
+        if bounds:
+            a,b=bounds
+            start=min(.90,b+.02)
+            graph=(f'[0:v]split=2[camraw][gameraw];'
+                   f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
+                   f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
+                   f'{_panel("cam","top",width,upper)};'
+                   f'{_panel("game","bottom",width,lower)};'
+                   f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
         else:
-            # Preserve already vertical material; never crop again or duplicate it.
             graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                    f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
     elif camera and camera[0] in ('left','right'):
         side=camera[0]
-        # Include webcam's complete vertical field, not the old 26% cut that hid the chin.
-        cw=.274;ch=.335
-        x='0' if side=='left' else f'iw*{1-cw:.3f}'
-        y='0'
-        # Bias gameplay slightly away from webcam to reduce webcam reappearing below.
-        shift=.57 if side=='left' else .43
-        ratio=width/lower
-        graph=(f'[0:v]split=2[cam][game];'
-               f'[cam]crop=trunc(iw*{cw:.3f}/2)*2:trunc(ih*{ch:.3f}/2)*2:{x}:{y},'
-               f'scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
-               f'crop={width}:{upper},setsar=1[top];'
-               f'[game]crop=trunc(ih*{ratio:.6f}/2)*2:ih:'
-               f'(iw-ih*{ratio:.6f})*{shift:.3f}:0,'
-               f'scale={width}:{lower}:flags=lanczos,setsar=1[bottom];'
+        if len(camera)>=7:
+            x,y,cw,ch=[float(v) for v in camera[3:7]]
+        else:
+            # Wide safety frame is intentionally larger than the old cropped-face box.
+            cw=.34;ch=.39;x=0. if side=='left' else 1.-cw;y=0.
+        cw=max(.17,min(.50,cw));ch=max(.17,min(.62,ch))
+        x=max(0.,min(1.-cw,x));y=max(0.,min(1.-ch,y))
+        graph=(f'[0:v]split=2[camraw][game];'
+               f'[camraw]crop=trunc(iw*{cw:.5f}/2)*2:trunc(ih*{ch:.5f}/2)*2:'
+               f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
+               f'{_panel("cam","top",width,upper)};'
+               f'{_panel("game","bottom",width,lower)};'
                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
     else:
-        # Full-screen content with no confirmed streamer camera.
         graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
-    current='pre'
+    label='pre'
     if with_logo:
-        logo_width=round(width*.20)
-        margin=round(width*.024)
-        graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-1[cllogo];'
-                f'[{current}][cllogo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
-        current='branded'
-    graph+=(f';[{current}]ass=subtitles.ass[out]' if with_subtitles
-            else f';[{current}]null[out]')
-    return graph
+        logo_width=round(width*.195);margin=round(width*.024)
+        graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
+                f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
+        label='branded'
+    return graph+(f';[{label}]ass=subtitles.ass[out]' if with_subtitles
+                  else f';[{label}]null[out]')

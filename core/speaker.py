@@ -12,7 +12,7 @@ def classify(src, lines, camera, start=0.0):
         return [(a,b,t,"unknown") for a,b,t in lines]
     try:
         import cv2
-        _,cx,cy=camera
+        _,cx,cy=camera[:3]
         cap=cv2.VideoCapture(str(src))
         if not cap.isOpened():
             return [(a,b,t,"unknown") for a,b,t in lines]

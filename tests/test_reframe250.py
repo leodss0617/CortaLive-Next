@@ -30,9 +30,10 @@ class FFmpegWebcamTests(unittest.TestCase):
         with patch("core.layout_v3.video_size",return_value=(1920,1080)):
             graph=engine.ffmpeg_filter("test",("left",.12,.16),True,True)
         self.assertIn("vstack=inputs=2",graph)
-        self.assertIn("crop=trunc(iw*0.274/2)*2:trunc(ih*0.335/2)*2",graph)
+        self.assertIn("crop=trunc(iw*0.34000/2)*2:trunc(ih*0.39000/2)*2",graph)
         self.assertIn("[bottom]",graph)
-        self.assertNotIn("boxblur",graph)
+        self.assertIn("force_original_aspect_ratio=decrease",graph)
+        self.assertIn("boxblur",graph)
     def test_quality_prefers_1080(self):
         import inspect
         self.assertIn("1080p,720p,best",inspect.getsource(engine.find_source))

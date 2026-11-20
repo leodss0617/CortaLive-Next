@@ -176,7 +176,14 @@ def face_box(src):
     try:
         from .webcam_ffmpeg import detect as detect_with_ffmpeg
         found=detect_with_ffmpeg(src)
-        if found:return found
+        if found:
+            try:
+                from .webcam_rect_v27 import rectangle
+                area=rectangle(src,found[0])
+                if area:return (*found,*area)
+            except Exception as exc:
+                print('Aviso moldura webcam:',str(exc)[:80],file=sys.stderr)
+            return found
     except Exception as exc:
         print('Aviso detector FFmpeg:',str(exc)[:120],file=sys.stderr)
     try:
@@ -300,7 +307,7 @@ def make_ass(lines,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with RENDER_LOCK:
@@ -315,7 +322,7 @@ def render_clip(jid,files,score,offset=0,seconds=50,manual=False):
             if r.returncode:raise RuntimeError('Não foi possível unir blocos: '+r.stderr[-220:])
             available=check_media(intermediate)
             if available<5:raise RuntimeError('Material insuficiente para corte')
-            start=min(max(0,offset),max(0,available-5));duration=min(seconds,available-start)
+            start=min(max(0,offset),max(0,available-5));duration=min(150,seconds,available-start)
             # Speech is transcribed from a temporary audio-only WAV, before encoding
             # so adding subtitles does not unnecessarily re-encode the MP4 twice.
             wav=scratch/'speech.wav'
@@ -362,30 +369,64 @@ def find_source(url):
 
 
 def render_pending_marks(jid,completed,final=False):
-    """Manual marks are always preferred; preserve pre/post context where possible."""
-    total=sum(x['dur'] for x in completed)
-    for m in qry('SELECT * FROM marks WHERE job_id=? AND status="pending" ORDER BY created',(jid,)):
-        if total<m['offset']+16 and not final:continue
-        desired_a=max(0,m['offset']-25);desired_b=min(total,m['offset']+30)
-        if desired_b-desired_a<5:continue
-        current=0;chosen=[];first=0
-        for x in completed:
-            right=current+x['dur']
-            if right>desired_a and current<desired_b:
-                if not chosen:first=current
-                chosen.append(Path(x['path']))
-            current=right
-        if not chosen:continue
+    """90s centered manually marked moments; up to 150s if audio still continues."""
+    from . import context_v27 as context
+    total=sum(float(x['dur']) for x in completed)
+    for mark in qry('SELECT * FROM marks WHERE job_id=? AND status="pending" ORDER BY created',(jid,)):
+        anchor=float(mark['offset'])
+        half=context.planned_half(anchor,total,completed,final=final)
+        if half is None:continue  # Buffer the second half before rendering.
+        plan=context.clip_slice(completed,anchor,total,half)
+        if not plan:
+            if final:exe('UPDATE marks SET status="error",note=? WHERE id=?',
+                         ('Não há vídeo suficiente no buffer',mark['id']))
+            continue
+        paths,offset,duration=plan
+        if not final and duration<90-0.5:continue
         try:
-            logjob(jid,'ANALYZING','Editando momento marcado com contexto')
-            clipid=render_clip(jid,chosen,99,offset=max(0,desired_a-first),
-                               seconds=min(60,desired_b-desired_a),manual=True)
-            if clipid:exe('UPDATE marks SET status="done",clip_id=? WHERE id=?',(clipid,m['id']))
+            logjob(jid,'ANALYZING',
+                   f'Editando marcação • {int(round(duration))}s • contexto completo')
+            clipid=render_clip(jid,paths,99,offset=offset,seconds=duration,manual=True)
+            if clipid:exe('UPDATE marks SET status="done",clip_id=? WHERE id=?',
+                           (clipid,mark['id']))
         except Exception as exc:
             exe('UPDATE marks SET status="error",note=? WHERE id=?',
-                (str(exc)[:110],m['id']))
+                (str(exc)[:110],mark['id']))
             print('Falha na marcação:',exc,file=sys.stderr)
     return total
+
+def render_automatic_candidates(jid,completed,centers,lastclip,final=False):
+    """Score 86+, center the highlight, and wait for 90–150s of real footage."""
+    from . import context_v27 as context
+    total=sum(float(x['dur']) for x in completed)
+    cursor=0.
+    marked=qry('SELECT offset FROM marks WHERE job_id=? AND status IN ("pending","done")',(jid,))
+    for i,item in enumerate(completed):
+        anchor=cursor+float(item['dur'])/2.
+        cursor+=float(item['dur'])
+        if i in centers or item['score']<MIN_AUTO_SCORE:continue
+        if anchor<45 or anchor-lastclip<120:continue
+        if any(abs(anchor-float(m['offset']))<90 for m in marked):
+            centers.add(i);continue
+        half=context.planned_half(anchor,total,completed,final=final)
+        if half is None:continue
+        plan=context.clip_slice(completed,anchor,total,half)
+        if not plan:continue
+        files,offset,duration=plan
+        if not final and duration<90-0.5:continue
+        centers.add(i)
+        try:
+            logjob(jid,'ANALYZING',f'Editando melhor momento • {int(duration)}s')
+            cid=render_clip(jid,files,item['score'],offset=offset,
+                             seconds=duration,manual=False)
+            if cid:return anchor
+        except Exception as exc:
+            (DATA/'sessions'/jid/'render.log').open('a',encoding='utf-8').write(str(exc)+'\n')
+        finally:
+            logjob(jid,'CAPTURING','Monitoramento ativo e capturando',len(completed),round(total,1))
+        return lastclip
+    return lastclip
+
 
 def work(jid):
     from . import capture_v26
@@ -454,7 +495,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.6.0','renderer':'resilient-capture-v26'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.0','renderer':'whole-webcam-context-v27'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')

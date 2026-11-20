@@ -13,19 +13,19 @@ function ready(){st.authed=true;by('login').classList.add('hidden');by('main').c
 function tab(name){st.tab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('selected',b.dataset.tab===name));document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});}
 document.querySelectorAll('.tabs button').forEach(t=>t.addEventListener('click',()=>tab(t.dataset.tab)));
 function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
-async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcado! Corte com contexto entrou na fila.');await refresh()}catch(e){notify(e.message,true)}}
+async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcação salva! 45s antes + 45s depois; até 2min30s se continuar.');await refresh()}catch(e){notify(e.message,true)}}
 function compactName(url){try{const u=new URL(url);return u.hostname.replace('www.','')+' / '+decodeURIComponent(u.pathname.slice(1,25))}catch(e){return url}}
 function renderJobs(data){const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
 for(const j of jobs){const card=el('article',null,'job');const head=el('div',null,'jobhead');const title=el('span',j.url,'joburl');title.title=j.url;head.append(title,el('span',STATUS[j.state]||j.state,'state '+j.state));card.append(head);
 card.append(el('p',j.message,'jobdesc'));const foot=el('div',null,'jobfoot');foot.append(el('span',j.segments+' blocos · '+fmt(j.seconds),'stats'));
 const marks=(data.marks||[]).filter(m=>m.job_id===j.id);if(marks.length)foot.append(el('span','★ '+marks.length+' marcação(ões)','tag'));
 if(ACTIVE.includes(j.state)){
- const b=btn('★ Marcar','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b);
+ const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b);
  foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
 }else foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
 card.append(foot);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
-const modes=[['auto','Automático'],['left','Câmera esquerda'],['right','Câmera direita'],['full','Vídeo completo']];
+const modes=[['auto','Automático'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
 for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
 select.value=j.camera||'auto';select.disabled=!ACTIVE.includes(j.state);
 select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/camera','POST',{camera:select.value});notify('Enquadramento atualizado para os próximos cortes.')}catch(e){notify(e.message,true)}});
@@ -73,7 +73,7 @@ const actions=el('div',null,'player-actions'),embed=liveEmbed(j);
 const play=btn('▶ Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
 play.disabled=!embed;actions.append(play);actions.append(btn('⤢ Paisagem / HD','btn',()=>openLandscape(holder,embed)));
 const external=el('a','↗ Abrir na plataforma','btn');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
-const markbtn=btn('★ Marcar momento','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);c.append(actions);
+const markbtn=btn('★ Marcar 1:30','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);c.append(actions);
 const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c)
 }}
 for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados';const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j)}
