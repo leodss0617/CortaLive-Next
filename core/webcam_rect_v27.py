@@ -42,9 +42,10 @@ def rectangle(src,side):
                 candidates.append((score,xnorm,ynorm,xscore,yscore))
         _,cw,ch,vs,hs=max(candidates)
         if vs<15 or hs<13:return None
-        # Include frame and camera border plus a generous 2% safety margin.
-        cw=min(.49,max(.19,cw+.025))
-        ch=min(.58,max(.20,ch+.035))
+        # Keep the whole webcam window within the upper panel with extra edge margins.
+        # Full-webcam safety margin: never zoom into only the face.
+        cw=min(.49,max(.33,cw+.055))
+        ch=min(.60,max(.36,ch+.065))
         x0=0. if side=='left' else 1.-cw
         return (round(x0,4),0.,round(cw,4),round(ch,4))
     except (OSError,subprocess.TimeoutExpired,IndexError,ValueError,ZeroDivisionError):

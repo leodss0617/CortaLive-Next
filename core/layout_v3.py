@@ -65,7 +65,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
             graph=(f'[0:v]split=2[camraw][gameraw];'
                    f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
                    f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
-                   f'{_panel("cam","top",width,upper,ambient=not fast)};'
+                   f'{_panel("cam","top",width,upper,ambient=True)};'
                    f'{_panel("game","bottom",width,lower,ambient=not fast)};'
                    f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
         else:
@@ -83,7 +83,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         graph=(f'[0:v]split=2[camraw][game];'
                f'[camraw]crop=trunc(iw*{cw:.5f}/2)*2:trunc(ih*{ch:.5f}/2)*2:'
                f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
-               f'{_panel("cam","top",width,upper,ambient=not fast)};'
+               f'{_panel("cam","top",width,upper,ambient=True)};'
                f'{_panel("game","bottom",width,lower,ambient=not fast)};'
                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
     else:
