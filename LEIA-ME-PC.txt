@@ -1,6 +1,6 @@
-CORTALIVE NEXT - MOTOR AUXILIAR PARA WINDOWS 2.4.2
+CORTALIVE NEXT - MOTOR AUXILIAR PARA WINDOWS 2.7.0
 ==========================================================
-1. Em um PC Windows 10 ou 11, execute CortaLive-PC-Instalador-Unico-v2.4.2.cmd.
+1. Em um PC Windows 10 ou 11, execute CortaLive-PC-Instalador-Unico-v2.7.0.cmd.
 2. Confirme a instalacao uma unica vez.
 3. O instalador permite colar uma chave de pareamento que voce ja possui,
    de forma oculta, ou gerar uma chave nova.
@@ -28,3 +28,7 @@ IMPORTANTE:
 * Compatibilidade depende de Windows 10/11, winget e acesso a internet.
 * A versao Windows atual foi empacotada, mas nao executada em novo computador,
   porque nenhum Windows remoto estava conectado durante a preparacao.
+
+AVISO ATUALIZACAO 2.7.0: se o motor Windows ja estiver rodando, pare-o
+pelo gerenciador antes de instalar. Os videos e a chave nao serao apagados.
+A transferencia automatica de videos para o telefone requer o receptor configurado.

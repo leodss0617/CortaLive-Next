@@ -7,7 +7,7 @@ $data = Join-Path $dest 'data'
 $tokenFile = Join-Path $data 'token.txt'
 
 Write-Host ''
-Write-Host 'CORTALIVE NEXT | INSTALADOR WINDOWS 2.4.2' -ForegroundColor Cyan
+Write-Host 'CORTALIVE NEXT | INSTALADOR WINDOWS 2.7.0' -ForegroundColor Cyan
 Write-Host 'Este programa instala o motor de cortes, sem navegador ou icone na bandeja.'
 Write-Host 'Depois da instalacao ele inicia discretamente a cada login no Windows.'
 Write-Host 'O motor continua visivel no Gerenciador de Tarefas e pode ser interrompido.'
@@ -16,6 +16,7 @@ Write-Host ''
 $consent = Read-Host 'Deseja configurar este computador como motor auxiliar CortaLive? [S/N]'
 if ($consent -notin @('S','s','SIM','Sim','sim')) { Write-Host 'Instalacao cancelada.'; exit 1 }
 if (-not (Test-Path (Join-Path $root 'core\engine.py'))) { throw 'Pacote incompleto. Use o instalador completo do CortaLive.' }
+if (Get-NetTCPConnection -LocalPort 8766 -State Listen -ErrorAction SilentlyContinue) { throw 'Ja existe um motor na porta 8766. Para atualizar, pare-o pelo Gerenciar-CortaLive.cmd e execute o instalador novamente. Os clipes serao preservados.' }
 
 # Store only locally. Never include the secret in the GitHub repository or command line.
 New-Item -ItemType Directory -Path $data -Force | Out-Null
