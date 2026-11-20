@@ -1,8 +1,8 @@
 'use strict';
 const by=id=>document.getElementById(id);
 const st={authed:false,busy:false,tab:'monitor',snapshot:null,jobFingerprint:'',clipFingerprint:'',previewFingerprint:'',openedPreviews:new Set(),hasPending:false,showOldClips:false,failedRefresh:0,resumedLocal:false};
-const ACTIVE=['QUEUED','CONNECTING','CAPTURING','ANALYZING','RENDERING'];
-const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
+const ACTIVE=['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'];
+const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',RECONNECTING:'Reconectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
 const fmt=x=>Math.floor((x||0)/60)+'m '+Math.round((x||0)%60)+'s';
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined&&text!==null)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(title,cls,handler)=>{const e=el('button',title,cls);e.type='button';e.addEventListener('click',handler);return e};
@@ -87,7 +87,7 @@ act.append(btn('Renomear','btn',async()=>{const title=prompt('Novo título do cl
 act.append(btn('Excluir','btn danger',async()=>{if(!confirm('Excluir definitivamente este clipe?'))return;try{await api('/api/clips/'+c.id+'/delete','POST',{});st.clipFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));card.append(act);root.append(card)}
 }
 async function resumeIfFallback(data){
- if(st.resumedLocal || !window.CortaLiveAndroid?.isFallback?.())return;
+ if(true)return;
  st.resumedLocal=true;
  const active=(data.jobs||[]).filter(j=>ACTIVE.includes(j.state));
  if(active.length)return;
@@ -106,17 +106,39 @@ function update(data){st.snapshot=data;
     window.CortaLiveAndroid.rememberActive(JSON.stringify((data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).map(j=>j.url).slice(0,3)));
   }
  }catch(e){}
- resumeIfFallback(data);const jobs=data.jobs||[],clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);by('countRunning').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length+'/3';by('countClips').textContent=clips.length;by('clipsCount').textContent=clips.length;by('liveCount').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length;by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data)}
-async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);st.failedRefresh=0;by('server').textContent='● '+(window.CortaLiveAndroid?.backendName?.()||'Conectado');by('server').classList.add('online')}catch(e){by('server').textContent='● Desconectado';by('server').classList.remove('online');
+ /* Never start the same stream on two motors without confirmation. */ const jobs=data.jobs||[],clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);by('countRunning').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length+'/3';by('countClips').textContent=clips.length;by('clipsCount').textContent=clips.length;by('liveCount').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length;by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data)}
+function engineLabel(){
+ const raw=window.CortaLiveAndroid?.backendName?.()||'Servidor remoto';
+ return raw==='Termux'?'Termux local':raw==='Codespaces'?'Codespaces · nuvem':raw==='PC auxiliar'?'PC auxiliar':raw;
+}
+function updateEngineLabels(){
+ const label=engineLabel();
+ if(by('engineLabel'))by('engineLabel').textContent=label;
+ if(by('loginEngine'))by('loginEngine').textContent=label;
+}
+async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online')}catch(e){by('server').textContent='● Sem conexão';by('server').classList.remove('online');
  if(st.authed){by('formerror').textContent=e.message;st.failedRefresh++;if(st.failedRefresh>=3){
    st.failedRefresh=0;window.CortaLiveAndroid?.backendUnavailable?.();
  }}}finally{st.hasPending=false}}
-by('loginform').addEventListener('submit',async e=>{e.preventDefault();by('loginerror').textContent='';try{await api('/api/login','POST',{key:by('password').value});by('password').value='';ready();refresh()}catch(err){by('loginerror').textContent=err.message}});
+updateEngineLabels();
+by('loginform').addEventListener('submit',async e=>{
+ e.preventDefault();by('loginerror').textContent='';
+ const password=by('password').value.trim();
+ try{
+   await api('/api/login','POST',{key:password});
+   try{window.CortaLiveAndroid?.rememberPairing?.(password)}catch(ignored){}
+   by('password').value='';ready();refresh();
+ }catch(err){by('loginerror').textContent=err.message}
+});
 by('startform').addEventListener('submit',async e=>{e.preventDefault();if(st.busy)return;st.busy=true;by('start').disabled=true;by('formerror').textContent='';try{await api('/api/jobs','POST',{url:by('url').value.trim()});by('url').value='';st.jobFingerprint='';tab('monitor');notify('Monitoramento adicionado. Aguarde os primeiros blocos.');await refresh()}catch(err){by('formerror').textContent=err.message}finally{st.busy=false;by('start').disabled=false}});
 by('refresh').addEventListener('click',refresh);refresh();setInterval(()=>{if(st.authed && !document.hidden)refresh()},5000);
 
 by('showAllClips').addEventListener('click',()=>{st.showOldClips=!st.showOldClips;by('showAllClips').textContent=st.showOldClips?'Só 86+':'Ver antigos';st.clipFingerprint='';if(st.snapshot)update(st.snapshot)});
 
+if(by('changeEngine'))by('changeEngine').addEventListener('click',()=>{
+ if(window.CortaLiveAndroid?.openEngineMenu)window.CortaLiveAndroid.openEngineMenu();
+ else notify('A seleção de motores está no aplicativo Android.');
+});
 by('openSettings').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openSettings)window.CortaLiveAndroid.openSettings();else notify('Abra as configurações pelo aplicativo Android.')});
 
 by('openEngineMenu').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openEngineMenu)window.CortaLiveAndroid.openEngineMenu();else notify('Controle de motores disponível no aplicativo Android.');});

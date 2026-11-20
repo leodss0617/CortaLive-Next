@@ -19,7 +19,7 @@ if not KEYFILE.exists():
     except OSError: pass
 KEY=KEYFILE.read_text(encoding='utf-8').strip()
 HOSTS={'youtube.com':'youtube','youtu.be':'youtube','twitch.tv':'twitch','kick.com':'kick','tiktok.com':'tiktok'}
-STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','ANALYZING','RENDERING')
+STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 STATES=STATE_ACTIVE+('STOPPED','FAILED','DONE')
 LOCK=threading.RLock()
 RENDER_LOCK=threading.Lock()  # low-memory PC: one video render at a time
@@ -92,7 +92,7 @@ def normalize_url(url):
 def create(url):
     platform=normalize_url(url);j=uuid.uuid4().hex;now=time.time()
     with LOCK:
-        if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","ANALYZING","RENDERING")'))>=MAX_STREAMS:
+        if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))>=MAX_STREAMS:
             raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
         exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
@@ -111,7 +111,7 @@ def mark_moment(jid,note=''):
     with LOCK:
         job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
         if not job:raise ValueError('Monitoramento não encontrado')
-        if job['state'] not in ('CAPTURING','ANALYZING','RENDERING') or job['seconds']<3:
+        if job['state'] not in ('CAPTURING','RECONNECTING','ANALYZING','RENDERING') or job['seconds']<3:
             raise ValueError('Espere o primeiro bloco de vídeo antes de marcar')
         # mark a moment within the current not-yet-closed ~20s segment
         anchor=max(0,float(job['seconds'])+min(16,max(0,time.time()-job['updated'])))
@@ -388,98 +388,8 @@ def render_pending_marks(jid,completed,final=False):
     return total
 
 def work(jid):
-    job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
-    folder=DATA/'sessions'/jid;folder.mkdir(parents=True,exist_ok=True)
-    logjob(jid,'CONNECTING','Verificando transmissão')
-    source=encoder=None;history=[];completed=[];cutcenters=set();lastclipat=-999
-    try:
-        ref,piped=find_source(job['url'])
-        streamlog=(folder/'capture.log').open('ab')
-        if piped:
-            source=subprocess.Popen(ref,stdout=subprocess.PIPE,stderr=streamlog)
-            inp=['-i','pipe:0'];stdin=source.stdout
-        else:
-            inp=['-i',ref];stdin=None
-        cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y']+inp+[
-              '-map','0:v:0','-map','0:a:0?','-c','copy','-f','segment','-segment_time','20',
-              '-segment_list',str(folder/'segments.csv'),'-segment_list_type','csv','-reset_timestamps','1',str(folder/'seg_%06d.ts')]
-        encoder=subprocess.Popen(cmd,stdin=stdin,stdout=subprocess.DEVNULL,stderr=streamlog)
-        if source and source.stdout:source.stdout.close()
-        last_progress=time.monotonic();begin=last_progress
-        while True:
-            job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
-            if job['stop']:break
-            # All but the latest file are closed; ingest with real media checks.
-            segments=sorted(folder.glob('seg_*.ts'))
-            for path in segments[:-1]:
-                if str(path) in {x['path'] for x in completed}:continue
-                if path.stat().st_size<5000:continue
-                score,dur=score_segment(path,history)
-                if dur<3:continue
-                completed.append({'path':str(path),'score':score,'dur':dur})
-                last_progress=time.monotonic()
-                secs=sum(x['dur'] for x in completed)
-                logjob(jid,'CAPTURING',f'Vídeo recebido • {int(secs)}s gravados',len(completed),round(secs,1))
-                # Prioritize marks and avoid an automatic duplicate of the same moment.
-                before=len(qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
-                render_pending_marks(jid,completed)
-                after=len(qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
-                if after>before:lastclipat=secs
-                # Automatic candidates still use context before and after.
-                if len(completed)>=3:
-                    center=len(completed)-2
-                    central=completed[center]
-                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=MIN_AUTO_SCORE and not qry('SELECT id FROM marks WHERE job_id=? AND status="pending"',(jid,)):
-                        cutcenters.add(center)
-                        try:
-                            logjob(jid,'ANALYZING','Selecionando contexto e editando corte')
-                            selection=completed[center-1:center+2]
-                            outfile=render_clip(jid,[Path(x['path']) for x in selection],central['score'],offset=5,seconds=48)
-                            if outfile: lastclipat=secs
-                        except Exception as ex:
-                            (folder/'render.log').open('a',encoding='utf-8').write(str(ex)+'\n')
-                        finally:
-                            logjob(jid,'CAPTURING',f'Monitoramento ativo • {len(completed)} blocos',len(completed),round(secs,1))
-            # Keep last 10 min + grace; clip processing finishes before buffer eviction.
-            for x in completed[:-34]:
-                p=Path(x['path']);
-                if p.exists():p.unlink(missing_ok=True)
-            if encoder.poll() is not None:
-                break  # Final segment is still valid even for a short live.
-            if time.monotonic()-last_progress>95 and time.monotonic()-begin>95:
-                raise RuntimeError('Transmissão parada ou inacessível (sem novos blocos por 95s)')
-            time.sleep(2)
-        # On stop, close ffmpeg and ingest last finalized .ts if valid.
-        if encoder and encoder.poll() is None:encoder.terminate();encoder.wait(timeout=8)
-        if source and source.poll() is None:source.terminate();source.wait(timeout=5)
-        final=sorted(folder.glob('seg_*.ts'))
-        for p in final:
-            if str(p) in {x['path'] for x in completed}:continue
-            if p.stat().st_size<5000:continue
-            sc,dur=score_segment(p,history)
-            if dur>3:completed.append({'path':str(p),'score':sc,'dur':dur})
-        secs=render_pending_marks(jid,completed,final=True)
-        # Only auto-select on real signal; do not invent a generic "best moment".
-        if secs>=12 and not qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
-            strong=sorted(enumerate(completed),key=lambda x:x[1]['score'],reverse=True)
-            if strong and strong[0][1]['score']>=MIN_AUTO_SCORE:
-                ix,strongest=strong[0]
-                try:
-                    logjob(jid,'ANALYZING','Analisando melhor momento com contexto')
-                    chosen=completed[max(0,ix-1):min(len(completed),ix+2)]
-                    render_clip(jid,[Path(x['path']) for x in chosen],strongest['score'],offset=0,seconds=50)
-                except Exception as ex:
-                    (folder/'render.log').open('a',encoding='utf-8').write(str(ex)+'\n')
-        saved=qry('SELECT id FROM clips WHERE job_id=?',(jid,))
-        msg='Monitoramento concluído • '+str(len(saved))+' corte(s) salvo(s)' if saved else 'Monitoramento concluído, sem destaque confiável'
-        logjob(jid,'DONE' if completed else 'STOPPED',msg,len(completed),round(secs,1))
-    except Exception as e:
-        logjob(jid,'FAILED',str(e)[:280]);(folder/'error.txt').write_text(str(e),encoding='utf-8')
-    finally:
-        for p in (encoder,source):
-            if p and p.poll() is None:
-                try:p.terminate();p.wait(timeout=4)
-                except Exception:p.kill()
+    from . import capture_v26
+    return capture_v26.run_capture(jid,sys.modules[__name__])
 
 
 def worker_loop():
@@ -544,8 +454,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.5.0','renderer':'ffmpeg-webcam-detector'})
-        if not self.auth():return self.out(401,{'error':'Faça login com a chave do computador'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.6.0','renderer':'resilient-capture-v26'})
+        if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -630,12 +540,13 @@ def main():
         exe('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',(j,p.as_uri(),'local','ANALYZING','Teste com vídeo local',now,now,1,check_media(p),0))
         c=render_clip(j,[p],65,offset=0,seconds=min(50,check_media(p)));logjob(j,'DONE','Teste concluído')
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
-    # A restart must not display stale 'capturing' statuses.
-    exe('UPDATE jobs SET state="FAILED",message="Processo interrompido; inicie outra captura" WHERE state IN ("CONNECTING","CAPTURING","ANALYZING","RENDERING")')
+    # Recover interrupted live sessions after Termux:Boot or an engine restart.
+    exe('UPDATE jobs SET state="STOPPED",message="Parado antes de reiniciar" WHERE stop=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
+    exe('UPDATE jobs SET state="QUEUED",message="Retomando captura após reinício" WHERE stop=0 AND state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     print('CORTALIVE-READY',o.host,o.port,flush=True)
-    print('CHAVE_DE_PAREAMENTO:',KEY,flush=True)
+    print('PAREAMENTO: chave armazenada no arquivo protegido token.txt',flush=True)
     server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

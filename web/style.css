@@ -71,3 +71,22 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
 .settings-gear{border:1px solid var(--edge);border-radius:9px;background:#203047;color:#cfe6ed;font-size:16px;width:32px;height:32px;padding:0;flex-shrink:0}
 
 @media(max-width:620px){.topbar .settings-gear{width:29px;height:29px;font-size:15px}.server-status{max-width:33vw;overflow:hidden;text-overflow:ellipsis}}
+
+/* v2.6 - compact, explicit engine identity and reliable reconnect status */
+.engine-strip{display:flex;align-items:center;justify-content:space-between;gap:12px;
+ background:linear-gradient(115deg,#163548,#112338);border:1px solid #2b625f;
+ border-radius:15px;padding:11px 15px;margin:0 0 11px}
+.engine-strip div{min-width:0;display:grid;gap:2px}
+.engine-strip span{font-size:9px;letter-spacing:1.5px;font-weight:800;color:#7fb8ba}
+.engine-strip strong{font-size:15px;font-weight:800;color:#e7fff8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.engine-strip button{flex-shrink:0;background:#1a4c48;border:1px solid #2a9584;
+ border-radius:9px;color:#cffff0;padding:8px 10px;font-size:12px;font-weight:750}
+.state.RECONNECTING{background:#584021;color:#ffdc9b}
+.login-card p strong{color:#61ebc4}
+.server-status{max-width:40vw;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:620px){
+ .engine-strip{padding:9px 11px;border-radius:11px;margin-bottom:8px}
+ .engine-strip strong{font-size:13px}
+ .engine-strip button{font-size:11px;padding:8px}
+ .server-status{max-width:38vw}
+}

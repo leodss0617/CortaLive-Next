@@ -21,6 +21,8 @@ import android.webkit.WebSettings;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.graphics.drawable.GradientDrawable;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.provider.MediaStore;
@@ -43,7 +45,8 @@ public class MainActivity extends Activity {
  private final int bg=Color.rgb(9,17,30),accent=Color.rgb(16,214,161);
  private SharedPreferences prefs(){return getSharedPreferences("config",MODE_PRIVATE);}
  private TextView txt(String value,int size){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(Color.WHITE);t.setPadding(18,18,18,18);return t;}
- @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);server=prefs().getString("server","https://promo-democratic-fiscal-potential.trycloudflare.com");routeBackend();}
+ @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);if(!prefs().getBoolean("setup26",false))prefs().edit().putString("preferred","termux").putBoolean("setup26",true).apply();
+    server=TERMUX;routeBackend();}
  private void setup(){
     root=new LinearLayout(this);
     root.setOrientation(1);
@@ -82,35 +85,99 @@ public class MainActivity extends Activity {
   finally{if(conn!=null)conn.disconnect();}
  }
  private synchronized boolean lockRoute(){if(switching)return false;switching=true;return true;}
- private void routeBackend(){
-  if(!lockRoute())return;
-  final String primary=prefs().getString("server","");
-  final String cloud=prefs().getString("codespaces","");
-  new Thread(()->{
-   String selected=null;String label="";
-   String preferred=prefs().getString("preferred","termux");
-   String[] order="codespaces".equals(preferred)?new String[]{"codespaces","termux","pc"}:
-                  "pc".equals(preferred)?new String[]{"pc","termux","codespaces"}:
-                  new String[]{"termux","codespaces","pc"};
-   for(String option:order){
-      if("termux".equals(option)&&health(TERMUX)){selected=TERMUX;label="Termux";break;}
-      if("codespaces".equals(option)&&health(cloud)){selected=cloud;label="Codespaces";break;}
-      if("pc".equals(option)&&health(primary)){selected=primary;label="PC auxiliar";break;}
-   }
-   final String endpoint=selected,mode=label;
-   runOnUiThread(()->{
-      switching=false;
-      if(endpoint==null){server=primary;config();Toast.makeText(this,"Nenhum motor ativo. Inicie o Termux ou Codespaces.",Toast.LENGTH_LONG).show();}
-      else{
-        boolean changed=!endpoint.equals(server);
-        server=endpoint;backendName=mode;
-        dashboard();
-        if(changed)Toast.makeText(this,"CortaLive conectado: "+mode,Toast.LENGTH_SHORT).show();
-      }
-   });
-  },"cortalive-backend-route").start();
+ private String preferred(){return prefs().getString("preferred","termux");}
+ private String modeName(String choice){
+   if("codespaces".equals(choice))return "Codespaces";
+   if("pc".equals(choice))return "PC auxiliar";
+   return "Termux";
  }
- private void config(){setup();root.addView(txt("▶ CortaLive Next",24));root.addView(txt("Motores: Termux principal, Codespaces sob demanda e PC auxiliar. No mesmo celular, Termux usa 127.0.0.1:8766.",13));EditText edit=new EditText(this);edit.setSingleLine(true);edit.setTextColor(Color.WHITE);edit.setHintTextColor(Color.LTGRAY);edit.setHint("http://IP-DO-PC:8766");edit.setText(server);edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);root.addView(edit);root.addView(txt("Endereço opcional do GitHub Codespaces:",12));EditText codes=new EditText(this);codes.setSingleLine(true);codes.setTextColor(Color.WHITE);codes.setHintTextColor(Color.LTGRAY);codes.setHint("https://SEU-CODESPACE-8766.app.github.dev");codes.setText(prefs().getString("codespaces",""));root.addView(codes);Button go=new Button(this);go.setText("Localizar motor disponível");root.addView(go);go.setOnClickListener(v->{String s=edit.getText().toString().trim().replaceAll("/+$","");try{URL parsed=new URL(s);if(!parsed.getProtocol().equals("https")&&!parsed.getProtocol().equals("http"))throw new Exception();if(parsed.getHost().isEmpty())throw new Exception();server=s;prefs().edit().putString("server",s).putString("codespaces",codes.getText().toString().trim().replaceAll("/+$","")).apply();routeBackend();}catch(Exception e){Toast.makeText(this,"Informe um endereço http ou https válido",Toast.LENGTH_LONG).show();}});root.addView(txt("Use HTTP somente na sua rede Wi-Fi confiável; para acesso pela internet use HTTPS e autenticação.",12));}
+ private String endpoint(String choice){
+   if("codespaces".equals(choice))return prefs().getString("codespaces","");
+   if("pc".equals(choice))return prefs().getString("pc_address","");
+   return TERMUX;
+ }
+ private void routeBackend(){
+   if(!lockRoute())return;
+   final String mode=preferred(), target=endpoint(mode);
+   final String name=modeName(mode);
+   new Thread(()->{
+     boolean live=health(target);
+     runOnUiThread(()->{
+       switching=false;
+       server=target;backendName=name;
+       if(live){dashboard();}
+       else{
+         config();
+         Toast.makeText(this,name+" indisponível. Verifique o endereço e o motor.",Toast.LENGTH_LONG).show();
+       }
+     });
+   },"cortalive-backend-route").start();
+ }
+ private GradientDrawable surface(int color,int border,int radius){
+   GradientDrawable d=new GradientDrawable();
+   d.setColor(color);d.setCornerRadius(radius);d.setStroke(1,border);return d;
+ }
+ private TextView line(String value,int size,int color){
+   TextView t=new TextView(this);t.setText(value);t.setTextColor(color);t.setTextSize(size);
+   t.setPadding(0,8,0,8);return t;
+ }
+ private EditText addressInput(String value,String hint){
+   EditText field=new EditText(this);
+   field.setSingleLine(true);field.setHorizontallyScrolling(true);
+   field.setText(value);field.setHint(hint);field.setTextSize(15);
+   field.setTextColor(Color.WHITE);field.setHintTextColor(0xff8193ad);
+   field.setPadding(18,16,18,16);
+   field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+   field.setBackground(surface(0xff081423,0xff36465c,14));
+   return field;
+ }
+ private Button styledButton(String label,boolean primary){
+   Button b=new Button(this);
+   b.setText(label);b.setTextSize(14);b.setAllCaps(false);
+   b.setTextColor(primary?0xff031421:Color.WHITE);
+   b.setBackground(surface(primary?accent:0xff1e3048,primary?accent:0xff35475c,16));
+   return b;
+ }
+ private void config(){
+   setup();ScrollView scroll=new ScrollView(this);root.addView(scroll,
+       new LinearLayout.LayoutParams(-1,0,1));
+   LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setPadding(24,22,24,26);
+   scroll.addView(panel);
+   panel.addView(line("CortaLive  ·  Motores",25,Color.WHITE));
+   panel.addView(line("Escolha onde a captura será executada. Cada motor tem conexão e chave próprias.",14,0xffa6b5c7));
+   String choice=preferred();
+   panel.addView(line("MOTOR SELECIONADO",12,accent));
+   panel.addView(line(modeName(choice)+"  •  "+("termux".equals(choice)?"No celular":"codespaces".equals(choice)?"Na nuvem":"No computador"),18,Color.WHITE));
+   Button select=styledButton("Trocar motor",false);
+   panel.addView(select,new LinearLayout.LayoutParams(-1,54));select.setOnClickListener(v->engineMenu());
+   panel.addView(line("TERMUX  ·  PRINCIPAL",13,accent));
+   panel.addView(line("Motor local do celular. Inicia pelo Termux:Boot e não consome horas do GitHub.",13,0xffa6b5c7));
+   panel.addView(addressInput(TERMUX,"Termux local (fixo)"));
+   panel.addView(line("GITHUB CODESPACES  ·  NUVEM",13,accent));
+   panel.addView(line("Só será usado quando selecionado. Pode consumir sua franquia GitHub.",13,0xffa6b5c7));
+   EditText cloud=addressInput(prefs().getString("codespaces",""),"https://meu-codespace-8766.app.github.dev");
+   panel.addView(cloud,new LinearLayout.LayoutParams(-1,54));
+   panel.addView(line("COMPUTADOR  ·  AUXILIAR",13,accent));
+   panel.addView(line("Informe o IP do PC acessível na mesma rede, com o motor ligado.",13,0xffa6b5c7));
+   EditText pc=addressInput(prefs().getString("pc_address",""),"http://192.168.x.x:8766");
+   panel.addView(pc,new LinearLayout.LayoutParams(-1,54));
+   Button save=styledButton("Salvar e conectar ao motor selecionado",true);
+   LinearLayout.LayoutParams padding=new LinearLayout.LayoutParams(-1,54);
+   padding.topMargin=22;panel.addView(save,padding);
+   save.setOnClickListener(v->{
+      String cp=cloud.getText().toString().trim().replaceAll("/+$","");
+      String pp=pc.getText().toString().trim().replaceAll("/+$","");
+      if(!cp.isEmpty() && !(cp.startsWith("https://")&&cp.endsWith(".app.github.dev"))){
+         Toast.makeText(this,"Codespaces precisa de endereço HTTPS app.github.dev",Toast.LENGTH_LONG).show();return;
+      }
+      if(!pp.isEmpty()&&!pp.matches("https?://[^/]+(:[0-9]+)?")){
+         Toast.makeText(this,"Endereço do PC inválido",Toast.LENGTH_LONG).show();return;
+      }
+      prefs().edit().putString("codespaces",cp).putString("pc_address",pp).apply();
+      routeBackend();
+   });
+   panel.addView(line("A chave de cada motor é guardada separadamente neste celular após o primeiro login.",12,0xff869bb1));
+ }
  private void dashboard(){setup();
  web=new WebView(this);web.setBackgroundColor(bg);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMediaPlaybackRequiresUserGesture(false);
  web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -132,7 +199,7 @@ public class MainActivity extends Activity {
    if(fullScreenCallback!=null)fullScreenCallback.onCustomViewHidden();
    fullScreenCallback=null;
   }
- });web.setWebViewClient(new WebViewClient(){@Override public void onPageFinished(WebView view,String url){super.onPageFinished(view,url);view.evaluateJavascript("(function(){if(document.getElementById('openEngineMenu'))return;var h=document.querySelector('.topbar');if(!h)return;var b=document.createElement('button');b.textContent='⚡';b.title='Motores CortaLive';b.className='settings-gear';b.onclick=function(){CortaLiveAndroid.openEngineMenu()};h.appendChild(b)})();",null);} @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
+ });web.setWebViewClient(new WebViewClient(){@Override public void onPageFinished(WebView view,String url){super.onPageFinished(view,url);injectSavedPairing(view,url);view.evaluateJavascript("(function(){if(document.getElementById('openEngineMenu'))return;var h=document.querySelector('.topbar');if(!h)return;var b=document.createElement('button');b.textContent='⚡';b.title='Motores CortaLive';b.className='settings-gear';b.onclick=function(){CortaLiveAndroid.openEngineMenu()};h.appendChild(b)})();",null);} @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
  root.addView(web,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));web.loadUrl(server+"/"); }
  class Bridge {
   @JavascriptInterface public String backendName(){return backendName;}
@@ -159,38 +226,69 @@ public class MainActivity extends Activity {
   @JavascriptInterface public void setLandscape(boolean enabled){
     runOnUiThread(()->setRequestedOrientation(enabled?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
   }
+  @JavascriptInterface public void rememberPairing(String key){
+     if(key==null||key.length()<16||key.length()>256)return;
+     prefs().edit().putString("key_"+preferred(),key).apply();
+  }
   @JavascriptInterface public void shareClip(String id){fetchClip(id,false);}
   @JavascriptInterface public void downloadClip(String id){fetchClip(id,true);}
  }
 
+ private void injectSavedPairing(WebView view,String url){
+   try{
+     Uri u=Uri.parse(url), base=Uri.parse(server);
+     if(!u.getHost().equalsIgnoreCase(base.getHost())||u.getPort()!=base.getPort())return;
+     String key=prefs().getString("key_"+preferred(),"");
+     if(key.isEmpty())return;
+     // JS on the trusted CortaLive page only; no key is exposed in Android UI.
+     String js="(function(){var l=document.getElementById('login');"+
+       "var p=document.getElementById('password');"+
+       "var f=document.getElementById('loginform');"+
+        "var n=0;var timer=setInterval(function(){n++;"+
+       "if(l&&!l.classList.contains('hidden')&&p&&f){p.value="+JSONObject.quote(key)+";"+
+       "clearInterval(timer);if(f.requestSubmit)f.requestSubmit();else f.dispatchEvent(new Event('submit',{cancelable:true}));}"+
+       "if(n>24)clearInterval(timer);},250);})();";
+     view.evaluateJavascript(js,null);
+   }catch(Exception ignored){}
+ }
  private void switchPreference(String preference){
     prefs().edit().putString("preferred",preference).apply();
     routeBackend();
  }
  private void engineMenu(){
-   String[] options={
-      "Usar Termux (principal)",
-      "Ativar Codespaces agora",
-      "Criar Codespace (pode gerar cobrança)",
-      "Usar Codespaces",
-      "Desligar Codespaces",
-      "Usar um computador",
-      "Configurar endereços"
-   };
-   new AlertDialog.Builder(this)
-   .setTitle("Motores CortaLive")
-   .setItems(options,(dialog,which)->{
-      switch(which){
-         case 0:switchPreference("termux");break;
-         case 1:askCodespace("activate",false);break;
-         case 2:askCodespace("activate",true);break;
-         case 3:switchPreference("codespaces");break;
-         case 4:askCodespace("stop",false);break;
-         case 5:switchPreference("pc");break;
-         default:config();
-      }
-   })
-   .setNegativeButton("Cancelar",null).show();
+   AlertDialog popup=new AlertDialog.Builder(this).create();
+   ScrollView sc=new ScrollView(this);
+   LinearLayout choices=new LinearLayout(this);
+   choices.setOrientation(1);choices.setPadding(24,24,24,24);
+   choices.setBackgroundColor(0xff101e30);sc.addView(choices);
+   choices.addView(line("Selecionar motor",24,Color.WHITE));
+   choices.addView(line("Ativo: "+modeName(preferred())+". O aplicativo não troca de motor sem você escolher.",13,0xffa6b5c7));
+   addEngineOption(choices,"📱 Termux local",
+      "Principal • captura no celular",()->switchPreference("termux"),popup);
+   addEngineOption(choices,"☁️ GitHub Codespaces",
+      "Nuvem • exige conexão e chave próprias",()->switchPreference("codespaces"),popup);
+   addEngineOption(choices,"🖥️ Computador auxiliar",
+      "Processamento no PC configurado",()->switchPreference("pc"),popup);
+   choices.addView(line("CONTROLE DA NUVEM",12,accent));
+   addEngineOption(choices,"Ligar Codespaces",
+      "Pode consumir horas do GitHub",()->askCodespace("activate",false),popup);
+   addEngineOption(choices,"Desligar Codespaces",
+      "Interrompe os trabalhos em execução",()->askCodespace("stop",false),popup);
+   addEngineOption(choices,"Configurar endereços",
+      "Alterar Codespaces ou computador",()->config(),popup);
+   Button dismiss=styledButton("Fechar",false);
+   choices.addView(dismiss,new LinearLayout.LayoutParams(-1,52));
+   dismiss.setOnClickListener(v->popup.dismiss());
+   popup.setView(sc);popup.show();
+ }
+ private void addEngineOption(LinearLayout box,String title,String description,Runnable action,AlertDialog dialog){
+   LinearLayout row=new LinearLayout(this);row.setOrientation(1);row.setPadding(18,12,16,12);
+   row.setBackground(surface(0xff1a2b42,0xff35475c,17));
+   row.addView(line(title,17,Color.WHITE));
+   row.addView(line(description,12,0xffacbbcd));
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=11;
+   box.addView(row,lp);
+   row.setOnClickListener(v->{dialog.dismiss();action.run();});
  }
  private void askCodespace(String action,boolean create){
   String message;

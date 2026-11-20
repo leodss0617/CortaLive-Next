@@ -15,11 +15,13 @@
   </header>
   <section id="login" class="login-card hidden">
     <div class="login-symbol">🔐</div><h1>Conectar ao CortaLive</h1>
-    <p>Digite a chave de pareamento uma única vez. O motor fica ativo no dispositivo configurado.</p>
+    <p>Você está acessando: <strong id="loginEngine">motor selecionado</strong>.</p>
+    <p>Use a chave exclusiva desse motor. Depois do primeiro login ela fica salva no aplicativo.</p>
     <form id="loginform"><input id="password" type="password" placeholder="Chave de pareamento" autocomplete="off" required><button class="primary" type="submit">Conectar</button></form>
     <div id="loginerror" class="error" role="alert"></div>
   </section>
   <main id="main" class="hidden">
+    <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
     <nav class="tabs" aria-label="Navegação do CortaLive">
       <button data-tab="monitor" class="selected" type="button">◉ Monitorar</button>
       <button data-tab="live" type="button">▣ Ao vivo <span id="liveCount">0</span></button>
@@ -39,7 +41,7 @@
     </section>
     <section id="tab-live" class="tabpage hidden">
       <div class="section-title"><div><h2>Central ao vivo</h2><p>Assista a até 3 lives e marque o momento com um toque.</p></div><span class="limit">3 telas</span></div>
-      <p class="tip"><b>★ Marcar</b> guarda 25s antes e 30s depois. O PC continua gravando.</p>
+      <p class="tip"><b>★ Marcar</b> guarda 25s antes e 30s depois. O motor selecionado continua gravando.</p>
       <div id="livegrid" class="livegrid"><div class="empty">Inicie uma live na aba Monitorar para assistir aqui.</div></div>
     </section>
     <section id="tab-clips" class="tabpage hidden">

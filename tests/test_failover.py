@@ -10,11 +10,13 @@ class FailoverTests(unittest.TestCase):
   with (ROOT/'.devcontainer/devcontainer.json').open() as f:c=json.load(f)
   self.assertIn(8766,c['forwardPorts'])
   self.assertIn('setup-codespace.sh',c['postCreateCommand'])
- def test_android_prefers_pc_then_codespace_then_termux(self):
+ def test_android_motor_choice_no_silent_switch(self):
   java=(ROOT/'android/app/src/main/java/br/com/cortalive/next/MainActivity.java').read_text()
-  self.assertIn('new String[]{"termux","codespaces","pc"}',java)
-  self.assertIn('new String[]{"codespaces","termux","pc"}',java)
-  self.assertIn('new String[]{"pc","termux","codespaces"}',java)
+  self.assertIn('modeName(preferred())',java)
+  self.assertIn('return TERMUX',java)
+  self.assertIn('rememberPairing(String key)',java)
+  self.assertIn('key_"+preferred()',java)
+  self.assertNotIn('new String[]{"pc","termux","codespaces"}',java)
  def test_local_server_keeps_key(self):
   bash=(ROOT/'scripts/termux-server.sh').read_text()
   self.assertIn('127.0.0.1',bash)
