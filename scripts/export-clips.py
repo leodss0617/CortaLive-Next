@@ -35,6 +35,8 @@ def run():
     for clip in sorted(SOURCE.glob("*.mp4")):
         if not re.fullmatch(r"[0-9a-f]{32}",clip.stem):continue
         if clip.stat().st_size<4096:continue
+        # Only fully committed, database-registered clips are visible in the gallery.
+        if clip.stem not in titles:continue
         name=safe_title(titles.get(clip.stem,"CortaLive"))
         out=TARGET/f"{name}-{clip.stem[:12]}.mp4"
         try:

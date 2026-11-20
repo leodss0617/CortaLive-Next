@@ -89,6 +89,9 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     else:
         graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
+    # Reduce the 60fps source before expensive dual-panel scaling and composition.
+    graph=graph.replace('[0:v]split=2','[0:v]fps=24,split=2')
+    graph=graph.replace('[0:v]scale=','[0:v]fps=24,scale=')
     label='pre'
     if with_logo:
         logo_width=round(width*.195);margin=round(width*.024)
