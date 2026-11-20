@@ -58,19 +58,33 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     upper=(round(height*.40)//2)*2
     lower=height-upper
     if h>w*1.32:
-        bounds=stacked_bands(source)
-        if bounds:
-            a,b=bounds
-            start=min(.90,b+.02)
-            graph=(f'[0:v]split=2[camraw][gameraw];'
-                   f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
-                   f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
-                   f'{_panel("cam","top",width,upper,ambient=True)};'
-                   f'{_panel("game","bottom",width,lower,ambient=not fast)};'
-                   f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+        # Recognize a legacy portrait layout with a small webcam, a large navy
+        # separator and a lower gameplay pane. Never resize/reposition the
+        # gameplay separately; overlay ONLY the recovered upper camera region.
+        from .legacy_top_v29 import detect_existing_top
+        legacy=detect_existing_top(source)
+        if legacy:
+            x,y,cw,ch,cut=legacy
+            top_h=max(2,round((cut/h*height)/2)*2)
+            graph=(f'[0:v]split=2[keep][camraw];'
+                   f'[keep]scale={width}:{height}:flags=lanczos,setsar=1[base];'
+                   f'[camraw]crop={cw}:{ch}:{x}:{y}[cam];'
+                   f'{_panel("cam","top",width,top_h,ambient=True)};'
+                   f'[base][top]overlay=0:0:format=auto,format=yuv420p[pre]')
         else:
-            graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
-                   f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
+            bounds=stacked_bands(source)
+            if bounds:
+                a,b=bounds
+                start=min(.90,b+.02)
+                graph=(f'[0:v]split=2[camraw][gameraw];'
+                       f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
+                       f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
+                       f'{_panel("cam","top",width,upper,ambient=True)};'
+                       f'{_panel("game","bottom",width,lower,ambient=not fast)};'
+                       f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+            else:
+                graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
+                       f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
     elif camera and camera[0] in ('left','right'):
         side=camera[0]
         if len(camera)>=7:
