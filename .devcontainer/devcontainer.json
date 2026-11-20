@@ -1,0 +1,20 @@
+{
+  "name": "CortaLive Next — Motor de cortes",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+  "forwardPorts": [
+    8766
+  ],
+  "portsAttributes": {
+    "8766": {
+      "label": "Painel CortaLive",
+      "onAutoForward": "silent"
+    }
+  },
+  "postCreateCommand": "bash scripts/setup-codespace.sh",
+  "postStartCommand": "bash scripts/start-codespace.sh",
+  "remoteEnv": {
+    "CORTALIVE_RENDER_WIDTH": "720",
+    "CORTALIVE_TRANSCRIBE": "1",
+    "CORTALIVE_WHISPER_MODEL": "base"
+  }
+}
