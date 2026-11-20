@@ -26,6 +26,7 @@ RENDER_LOCK=threading.Lock()  # low-memory PC: one video render at a time
 TRANSCRIBE_LOCK=threading.Lock()
 MODEL_CACHE={}
 MAX_STREAMS=3
+MIN_AUTO_SCORE=86 # User requested strictly above 85
 
 
 
@@ -173,7 +174,10 @@ def face_box(src):
     try:
         from .webcam import detect
         detected=detect(src)
-        if detected:return detected
+        if detected and float(detected[2])<.29:return detected
+        from .webcam import detect_overlay
+        overlay=detect_overlay(src)
+        if overlay:return overlay
     except Exception:pass
     """Require stable face in a likely *top webcam overlay* across time.
 
@@ -202,7 +206,7 @@ def face_box(src):
                 minSize=(max(25,ww//36),max(25,hh//24)))
             for x,y,fw,fh in faces:
                 cx=(x+fw/2)/ww;cy=(y+fh/2)/hh
-                if cy>.42 or (.38<cx<.62) or fw/ww>.19:continue
+                if cy>.29 or (.38<cx<.62) or fw/ww>.19:continue
                 hits.append(('left' if cx<.5 else 'right',cx,cy,sec))
         cap.release()
         for side in ('left','right'):
@@ -228,9 +232,10 @@ def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
     top_h=scaled(530);bottom_h=height-top_h
     if box:
         side,_,_=box
-        xpos='0' if side=='left' else 'iw*0.77'
+        xpos='0' if side=='left' else 'iw*0.752'
+        ypos='0' if side=='left' else 'ih*0.055'
         # Crop the webcam itself instead of the gameplay around it.
-        top=f'[base]crop=iw*0.23:ih*0.31:{xpos}:ih*0.075,scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
+        top=f'[base]crop=iw*0.246:ih*0.285:{xpos}:{ypos},scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},setsar=1[top]'
         graph=(f'[0:v]split=3[base][bg][wide];{top};'
                f'[bg]scale={width}:{bottom_h}:force_original_aspect_ratio=increase,crop={width}:{bottom_h},boxblur=12:1[blur];'
                f'[wide]scale={width}:{bottom_h}:force_original_aspect_ratio=decrease,setsar=1[clear];'
@@ -243,9 +248,9 @@ def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
                f'[blur][clear]overlay=(W-w)/2:(H-h)/2,format=yuv420p[pre]')
     current='pre'
     if with_logo:
-        logo_width=round(width*.18)
-        margin=round(width*.028)
-        graph+=f';movie=logo.png,scale={logo_width}:-1[logo];[pre][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]'
+        logo_width=round(width*.20)
+        margin=round(width*.020)
+        graph+=f';movie=logo.png,scale={logo_width}:-1,format=rgba,colorkey=0x000000:0.18:0.08[logo];[pre][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]'
         current='branded'
     return graph+(f';[{current}]ass=subtitles.ass[out]' if with_subtitles else f';[{current}]null[out]')
 
@@ -255,7 +260,7 @@ def transcribe(src):
     try:
         from faster_whisper import WhisperModel
         with TRANSCRIBE_LOCK:
-            name=os.environ.get('CORTALIVE_WHISPER_MODEL','tiny')
+            name=os.environ.get('CORTALIVE_WHISPER_MODEL','base')
             if name not in MODEL_CACHE:
                 MODEL_CACHE[name]=WhisperModel(name,device='cpu',compute_type='int8',cpu_threads=2)
             # Decode the PCM16 mono WAV directly to avoid PyAV 19 incompatibility.
@@ -264,9 +269,17 @@ def transcribe(src):
                 if (wav.getnchannels(),wav.getsampwidth(),wav.getframerate())!=(1,2,16000):
                     raise ValueError('Áudio precisa ser WAV PCM16 mono 16 kHz')
                 samples=np.frombuffer(wav.readframes(wav.getnframes()),dtype=np.int16).astype(np.float32)/32768.0
-            segs,_=MODEL_CACHE[name].transcribe(samples,language='pt',vad_filter=True,beam_size=2,
+            segs,_=MODEL_CACHE[name].transcribe(samples,language='pt',vad_filter=True,beam_size=3,
                                                   condition_on_previous_text=False)
-            return [(round(x.start,2),round(x.end,2),x.text.strip()) for x in segs if x.text.strip()]
+            clean=[]
+            for x in segs:
+                phrase=x.text.strip()
+                tokens=re.findall(r'\w+',phrase.lower(),re.UNICODE)
+                if len(tokens)<2 or len(phrase)>165:continue
+                if len(tokens)>7 and len(set(tokens))/len(tokens)<0.42:continue
+                if x.avg_logprob<-0.95 or x.no_speech_prob>0.72:continue
+                clean.append((round(x.start,2),round(x.end,2),phrase))
+            return clean
     except Exception as e:
         print('Transcrição indisponível:',str(e)[:140],file=sys.stderr)
         return []
@@ -437,7 +450,7 @@ def work(jid):
                 if len(completed)>=3:
                     center=len(completed)-2
                     central=completed[center]
-                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=78 and not qry('SELECT id FROM marks WHERE job_id=? AND status="pending"',(jid,)):
+                    if center not in cutcenters and secs-lastclipat>=95 and central['score']>=MIN_AUTO_SCORE and not qry('SELECT id FROM marks WHERE job_id=? AND status="pending"',(jid,)):
                         cutcenters.add(center)
                         try:
                             logjob(jid,'ANALYZING','Selecionando contexto e editando corte')
@@ -470,7 +483,7 @@ def work(jid):
         # Only auto-select on real signal; do not invent a generic "best moment".
         if secs>=12 and not qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
             strong=sorted(enumerate(completed),key=lambda x:x[1]['score'],reverse=True)
-            if strong and strong[0][1]['score']>=62:
+            if strong and strong[0][1]['score']>=MIN_AUTO_SCORE:
                 ix,strongest=strong[0]
                 try:
                     logjob(jid,'ANALYZING','Analisando melhor momento com contexto')

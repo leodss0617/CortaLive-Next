@@ -42,7 +42,7 @@ def detect(source):
                     cx=(left+(x+fw*.5)/2)/w
                     cy=((y+fh*.5)/2)/h
                     relative=fw/(2*w)
-                    if cy>.44 or relative<.018 or relative>.13:
+                    if cy>.29 or relative<.018 or relative>.13:
                         continue
                     if (side=='left' and cx>.36) or (side=='right' and cx<.64):
                         continue
@@ -62,3 +62,41 @@ def detect(source):
         return side,round(cx,3),round(cy,3)
     except Exception:
         return None
+
+def detect_overlay(source):
+    """Find top-corner webcam rectangle from stable straight borders (heuristic).
+
+    Only return if border strength is clearly larger than opposite corner.
+    Avoid calling a game character a webcam when uncertainty remains.
+    """
+    try:
+        import cv2,numpy as np
+        cap=cv2.VideoCapture(str(source))
+        if not cap.isOpened():return None
+        frames=[]
+        for sec in (0.5,2.5,5.0):
+            cap.set(cv2.CAP_PROP_POS_MSEC,sec*1000)
+            ok,im=cap.read()
+            if not ok:continue
+            gray=cv2.cvtColor(cv2.resize(im,(852,480)),cv2.COLOR_BGR2GRAY)
+            frames.append(gray)
+        cap.release()
+        if len(frames)<2:return None
+        def border_strength(im,side):
+            h,w=im.shape
+            xx=0.752 if side=='right' else 0.008
+            x=int(xx*w)
+            y1=int(.06*h); y2=int(.34*h)
+            left=x;right=min(w-2,x+int(.235*w))
+            # Vertical borders reveal a camera overlay better than arbitrary face motion.
+            a=np.abs(im[y1:y2,x+2].astype(np.int16)-im[y1:y2,x-2].astype(np.int16)).mean()
+            b=np.abs(im[y1+2,left:right].astype(np.int16)-im[y1-2,left:right].astype(np.int16)).mean()
+            c=np.abs(im[y2+2,left:right].astype(np.int16)-im[y2-2,left:right].astype(np.int16)).mean()
+            return float(.48*a+.31*b+.21*c)
+        med={side:statistics.median(border_strength(im,side) for im in frames) for side in ('left','right')}
+        better=max(med,key=med.get)
+        weaker=min(med,key=med.get)
+        if med[better]>=18.0 and med[better]>med[weaker]*1.45:
+            return (better,.87 if better=='right' else .12,.17)
+        return None
+    except Exception:return None

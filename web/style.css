@@ -21,3 +21,51 @@ body.landscape-mode .shell{max-width:100%;padding:0}
 .livecard:fullscreen .player-actions,.livecard:-webkit-full-screen .player-actions{
  flex:0 0 auto;padding:4px;justify-content:center;
 }
+
+
+/* Compact mobile UI v2.2.2: avoid status/navigation system bars */
+html,body{width:100%;max-width:100%;overflow-x:hidden}
+.shell{padding-bottom:calc(25px + env(safe-area-inset-bottom,0px))}
+#toast{bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+@media(max-width:620px){
+ body{font-size:13px;line-height:1.38}
+ .shell{padding:8px 10px calc(32px + env(safe-area-inset-bottom,0px))}
+ .topbar{margin:2px 0 12px}
+ .brand{gap:7px}.brand-icon{width:32px;height:32px;border-radius:9px;font-size:18px}
+ .brand strong{font-size:18px;letter-spacing:-.6px}.brand small{font-size:7px;letter-spacing:1.5px}
+ .server-status{font-size:10px;padding:5px 7px}
+ .tabs{gap:3px;padding:3px;margin-bottom:10px}
+ .tabs button{padding:8px 3px;font-size:12px;white-space:nowrap}
+ .tabs span{font-size:9px}
+ .intro{padding:0 2px 4px}.intro h1{font-size:22px;margin:6px 0 2px}
+ .intro p{font-size:11px}
+ .new-live{padding:11px;margin-top:9px;border-radius:12px}
+ .url-form input{padding:10px}.primary{padding:10px}
+ .help{font-size:10px}
+ .metrics{gap:4px;margin:9px 0 13px}.metrics article{padding:7px;border-radius:9px}
+ .metrics strong{font-size:16px}.metrics span{font-size:9px}
+ .section-title{gap:7px;margin:10px 0 7px}
+ .section-title h2{font-size:17px;white-space:nowrap}
+ .section-title p,.section-title .limit{display:none}
+ .section-title>span{font-size:10px;white-space:nowrap}
+ .tip{font-size:11px;line-height:1.45;padding:8px 10px;margin:5px 0 9px;border-radius:9px}
+ .livegrid{gap:8px}.livecard{padding:10px;border-radius:12px}
+ .livehead{margin-bottom:6px}.liveplayer{border-radius:8px}
+ .player-empty{padding:10px;font-size:11px}.player-actions{gap:4px;margin-top:7px}
+ .btn,.subtle{font-size:11px;padding:7px 8px;border-radius:8px}
+ .live-meta{font-size:10px;margin-top:5px}
+ .job{padding:10px;border-radius:11px}.jobhead{gap:4px}.joburl{font-size:12px}
+ .jobdesc{font-size:11px;margin:5px 0}.jobfoot{gap:4px}.stats{font-size:10px}
+ .clipgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+ .clip{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"preview name" "preview metadata" "preview actions";column-gap:9px;row-gap:3px;padding:8px;border-radius:11px;min-height:187px;align-content:start}
+ .clip video{grid-area:preview;width:104px;min-height:185px;max-height:185px;aspect-ratio:9/16;object-fit:cover;border-radius:8px}
+ .clip h3{grid-area:name;margin:0;font-size:13px;line-height:1.25;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+ .clip .clip-meta{grid-area:metadata;font-size:10px;margin:1px 0 5px}
+ .clip .actions{grid-area:actions;display:flex;align-content:start;align-items:start;gap:4px;flex-wrap:wrap}
+ .clip .actions .btn,.clip .actions a{font-size:10px;padding:6px 7px}
+ .empty{padding:16px 10px}
+ .old-clips{font-size:10px;padding:5px}
+ footer{display:none}
+}
+
+.settings-gear{border:1px solid var(--edge);border-radius:9px;background:#203047;color:#cfe6ed;font-size:16px;width:32px;height:32px;padding:0;flex-shrink:0}

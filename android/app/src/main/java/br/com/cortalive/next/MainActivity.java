@@ -38,9 +38,27 @@ public class MainActivity extends Activity {
  private SharedPreferences prefs(){return getSharedPreferences("config",MODE_PRIVATE);}
  private TextView txt(String value,int size){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(Color.WHITE);t.setPadding(18,18,18,18);return t;}
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);server=prefs().getString("server","https://promo-democratic-fiscal-potential.trycloudflare.com");if(server.isEmpty())config();else dashboard();}
- private void setup(){root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(bg);setContentView(root);}
+ private void setup(){
+    root=new LinearLayout(this);
+    root.setOrientation(1);
+    root.setBackgroundColor(bg);
+    setContentView(root);
+    // Android 15 targetSdk 35 draws behind system bars; apply real safe insets.
+    if(Build.VERSION.SDK_INT>=30){
+      getWindow().setDecorFitsSystemWindows(false);
+      root.setOnApplyWindowInsetsListener((v,insets)->{
+        android.graphics.Insets bars=insets.getInsets(
+          android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+        return insets;
+      });
+      root.requestApplyInsets();
+    } else {
+      root.setFitsSystemWindows(true);
+    }
+  }
  private void config(){setup();root.addView(txt("▶ CortaLive Next",26));root.addView(txt("Conecte uma vez o endereço do computador ou servidor na nuvem. Depois, basta colar o link da live e iniciar.",15));EditText edit=new EditText(this);edit.setSingleLine(true);edit.setTextColor(Color.WHITE);edit.setHintTextColor(Color.LTGRAY);edit.setHint("http://IP-DO-PC:8766");edit.setText(server);edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);root.addView(edit);Button go=new Button(this);go.setText("Conectar");root.addView(go);go.setOnClickListener(v->{String s=edit.getText().toString().trim().replaceAll("/+$","");try{URL parsed=new URL(s);if(!parsed.getProtocol().equals("https")&&!parsed.getProtocol().equals("http"))throw new Exception();if(parsed.getHost().isEmpty())throw new Exception();server=s;prefs().edit().putString("server",s).apply();dashboard();}catch(Exception e){Toast.makeText(this,"Informe um endereço http ou https válido",Toast.LENGTH_LONG).show();}});root.addView(txt("Use HTTP somente na sua rede Wi-Fi confiável; para acesso pela internet use HTTPS e autenticação.",12));}
- private void dashboard(){setup();LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setBackgroundColor(Color.rgb(15,29,44));TextView title=txt("▶ CortaLive Next",19);bar.addView(title,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));Button cfg=new Button(this);cfg.setText("⚙");bar.addView(cfg);cfg.setOnClickListener(v->config());root.addView(bar);
+ private void dashboard(){setup();
  web=new WebView(this);web.setBackgroundColor(bg);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMediaPlaybackRequiresUserGesture(false);
  web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
  CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);web.addJavascriptInterface(new Bridge(),"CortaLiveAndroid");
@@ -64,6 +82,7 @@ public class MainActivity extends Activity {
  });web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
  root.addView(web,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));web.loadUrl(server+"/"); }
  class Bridge {
+  @JavascriptInterface public void openSettings(){runOnUiThread(()->config());}
   @JavascriptInterface public void setLandscape(boolean enabled){
     runOnUiThread(()->setRequestedOrientation(enabled?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
   }

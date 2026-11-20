@@ -47,13 +47,13 @@ def classify(src, lines, camera, start=0.0):
         result=[]
         for a,b,s in lines:
             vals=[v for at,v in samples if a-0.15<=at<=b+0.15]
-            if len(vals)<2:
+            if len(vals)<3:
                 who="unknown"
             else:
                 activity=statistics.median(vals)
-                if activity>max(3.1,baseline+spread*0.45):
+                if activity>max(4.5,baseline+spread*1.25):
                     who="streamer"
-                elif activity<baseline-spread*0.35 and len(vals)>=3:
+                elif activity<baseline-spread*0.8 and len(vals)>=4:
                     who="content"
                 else:
                     who="unknown"
@@ -89,9 +89,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         prefix={"streamer":"Streamer: ","content":"Vídeo: "}.get(who,"")
         words=(prefix+str(text)).strip().split()
         if not words:continue
-        chunks=max(1,math.ceil(len(words)/6))
+        chunks=max(1,math.ceil(len(words)/4))
         for n in range(chunks):
             begin=a+(b-a)*n/chunks; end=a+(b-a)*(n+1)/chunks
-            chunk=clean(" ".join(words[n*6:(n+1)*6]))
+            chunk=clean(" ".join(words[n*4:(n+1)*4]))
             blocks.append(f"Dialogue: 0,{timestamp(begin)},{timestamp(end)},{style},,0,0,0,,{chunk}\n")
     path.write_text("".join(blocks),encoding="utf-8-sig")
