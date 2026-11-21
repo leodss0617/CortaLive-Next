@@ -91,7 +91,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
                f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
                f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{upper}:(iw-ow)/2:(ih-oh)/2,setsar=1[top];'
-               f'{_panel("game","bottom",width,lower,ambient=not fast)};'
+               f'{_panel("game","bottom",width,lower,ambient=True)};'
                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
     else:
         graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
@@ -102,10 +102,10 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     label='pre'
     if with_logo:
         # Only fill the empty blue band; do not obscure the streamer or gameplay.
-        split_live=bool(fast and h<=w*1.32 and camera and camera[0] in ('left','right'))
+        split_live=bool(h<=w*1.32 and camera and camera[0] in ('left','right'))
         visible_game_h=min(lower,round((width*h/w)/2)*2) if split_live else lower
         middle_gap=(lower-visible_game_h)//2
-        if split_live and middle_gap>=round(width*.10) and os.path.isfile('brand_strip.png'):
+        if split_live and middle_gap>=round(width*.10) and os.path.isfile(os.path.join(os.path.dirname(__file__),'..','assets','brand_strip.png')):
             graph+=(f';movie=brand_strip.png,format=rgba,'
                     f'scale={width}:{middle_gap}:flags=lanczos[brandstrip];'
                     f'[{label}][brandstrip]overlay=0:{upper}:format=auto[branded]')

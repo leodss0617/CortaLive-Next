@@ -537,7 +537,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.3','renderer':'streamer-rectangle-and-center-brand'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.4','renderer':'source-webcam-center-brand-v274'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
