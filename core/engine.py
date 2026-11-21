@@ -337,6 +337,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
                 make_ass(lines,scratch/'subtitles.ass')
             logo=ASSETS/'clipesdss_logo.png'
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
+            brand_strip=ASSETS/'brand_strip.png'
+            if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),with_logo=(scratch/'logo.png').is_file())
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
