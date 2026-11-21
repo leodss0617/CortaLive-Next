@@ -246,6 +246,33 @@ def face_box(src):
     except Exception:return None
 
 
+def camera_for_render(files, intermediate):
+    """Use source capture segments to locate webcam, not a stitched long MKV.
+
+    The joined stream can conceal a short overlay from detection even while the
+    webcam is visibly present in its source chunks. Prefer the middle capture
+    block, checking edges if it yields an uncertain camera rectangle.
+    """
+    if files:
+        mid=len(files)//2
+        ids=list(dict.fromkeys(i for i in (mid,mid-1,mid+1,0,len(files)-1)
+                               if 0 <= i < len(files)))
+        fallback=None
+        for i in ids:
+            found=face_box(files[i])
+            if not found or found[0] not in ('left','right'):
+                continue
+            if len(found)>=7:
+                cw,ch=found[5],found[6]
+                if .16 <= cw <= .35 and .16 <= ch <= .44:
+                    return found
+            if fallback is None:
+                fallback=found
+        if fallback:
+            return fallback
+    return face_box(intermediate)
+
+
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
@@ -342,7 +369,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box= None if mode=='full' else (('left',.16,.16) if mode=='left' else ('right',.84,.16) if mode=='right' else face_box(intermediate))
+            box= None if mode=='full' else (('left',.16,.16) if mode=='left' else ('right',.84,.16) if mode=='right' else camera_for_render(files,intermediate))
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
