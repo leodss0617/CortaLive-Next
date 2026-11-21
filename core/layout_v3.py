@@ -58,49 +58,25 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     upper=(round(height*.40)//2)*2
     lower=height-upper
     if h>w*1.32:
-        # Recognize a legacy portrait layout with a small webcam, a large navy
-        # separator and a lower gameplay pane. Never resize/reposition the
-        # gameplay separately; overlay ONLY the recovered upper camera region.
+        # Portrait input: replace top only when a *complete* webcam rectangle
+        # and the bottom-panel boundary have both been confidently located.
+        # Never regenerate the bottom panel from a crop.
         from .legacy_top_v29 import detect_existing_top
         legacy=detect_existing_top(source)
         if legacy:
             x,y,cw,ch,cut=legacy
             top_h=max(2,round((cut/h*height)/2)*2)
-            # Camera remains completely visible. Fill the top background from
-            # its own scene, then softly blend the sharp complete camera on it.
-            # The original lower pixels remain on [base] and are never cropped.
-            sharp_h=min(top_h, max(2,round((width*ch/cw)/2)*2))
-            gap=(top_h-sharp_h)//2
-            fade_x=max(4,round(width*.022))
-            fade_y=max(10,round(sharp_h*.125))
-            mask_expr=('255*min(1,min(min(X,W-X)/'
-                       f'{fade_x},min(Y,H-Y)/{fade_y}))')
+            focus=.75 if x < w*.1 else .25
             graph=(f'[0:v]split=2[keep][camraw];'
                    f'[keep]scale={width}:{height}:flags=lanczos,setsar=1[base];'
-                   f'[camraw]crop={cw}:{ch}:{x}:{y},split=2[bgsrc][fgsrc];'
-                   f'[bgsrc]scale={width}:{top_h}:flags=bilinear,'
-                   f'boxblur=12:1,eq=brightness=-0.05[topbg];'
-                   f'[fgsrc]scale={width}:{sharp_h}:flags=lanczos,format=rgba[topfg];'
-                   f'color=c=white:size={width}x{sharp_h}:rate=1,format=gray,'
-                   f"geq=lum='{mask_expr}',loop=loop=-1:size=1:start=0,"
-                   f'setpts=N/(24*TB)[mask];'
-                   f'[topfg][mask]alphamerge[soft];'
-                   f'[topbg][soft]overlay=0:{gap}:format=auto[top];'
+                   f'[camraw]crop={cw}:{ch}:{x}:{y},'
+                   f'scale={width}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,'
+                   f'crop={width}:{top_h}:(iw-ow)*{focus:.2f}:(ih-oh)/2[top];'
                    f'[base][top]overlay=0:0:format=auto,format=yuv420p[pre]')
         else:
-            bounds=stacked_bands(source)
-            if bounds:
-                a,b=bounds
-                start=min(.90,b+.02)
-                graph=(f'[0:v]split=2[camraw][gameraw];'
-                       f'[camraw]crop=iw:trunc(ih*{b-a:.6f}/2)*2:0:trunc(ih*{a:.6f}/2)*2[cam];'
-                       f'[gameraw]crop=iw:trunc(ih*{1-start:.6f}/2)*2:0:trunc(ih*{start:.6f}/2)*2[game];'
-                       f'{_panel("cam","top",width,upper,ambient=True)};'
-                       f'{_panel("game","bottom",width,lower,ambient=not fast)};'
-                       f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
-            else:
-                graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
-                       f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
+            # Unknown layout: preserve both panels as-is instead of guessing.
+            graph=(f'[0:v]scale={width}:{height}:flags=lanczos,'
+                   f'setsar=1,format=yuv420p[pre]')
     elif camera and camera[0] in ('left','right'):
         side=camera[0]
         if len(camera)>=7:
