@@ -186,6 +186,18 @@ def face_box(src):
             return found
     except Exception as exc:
         print('Aviso detector FFmpeg:',str(exc)[:120],file=sys.stderr)
+    # The strict FFmpeg detector can miss small webcam windows. A real live
+    # showed strict=None while the full-rectangle detector found only the
+    # left window. Accept a fallback solely when one corner is unambiguous.
+    try:
+        from .webcam_rect_v27 import rectangle
+        left=rectangle(src,'left')
+        right=rectangle(src,'right')
+        if bool(left) != bool(right):
+            if left:return ('left',.12,.16,*left)
+            return ('right',.88,.16,*right)
+    except Exception as exc:
+        print('Aviso detector de retangulo:',str(exc)[:120],file=sys.stderr)
     try:
         from .webcam import detect
         detected=detect(src)
@@ -498,7 +510,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.1','renderer':'background-manual-first'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.3','renderer':'streamer-rectangle-and-center-brand'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
