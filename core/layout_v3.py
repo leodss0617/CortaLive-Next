@@ -101,9 +101,26 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     graph=graph.replace('[0:v]scale=','[0:v]fps=24,scale=')
     label='pre'
     if with_logo:
-        logo_width=round(width*.195);margin=round(width*.024)
-        graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
-                f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
+        # The fast layout has a real empty band immediately below the streamer.
+        # Place the existing channel logo there, on the right, without touching
+        # either the camera panel or the gameplay pixels.
+        split_live = bool(fast and h <= w*1.32 and camera and camera[0] in ('left','right'))
+        visible_game_h = min(lower, round((width*h/w)/2)*2) if split_live else lower
+        middle_gap = (lower-visible_game_h)//2
+        if split_live and middle_gap >= round(width*.10):
+            logo_side = max(2, min(round(width*.30), round(middle_gap*.94)))
+            margin = round(width*.028)
+            logo_x = width-logo_side-margin
+            logo_y = upper+(middle_gap-logo_side)//2
+            # The official file has a black background, so key out only its
+            # near-black pixels for a clean transparent mark on the navy band.
+            graph+=(f';movie=logo.png,format=rgba,'
+                    f'colorkey=0x000000:0.10:0.06,scale={logo_side}:{logo_side}[logo];'
+                    f'[{label}][logo]overlay={logo_x}:{logo_y}:format=auto[branded]')
+        else:
+            logo_width=round(width*.195);margin=round(width*.024)
+            graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
+                    f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
         label='branded'
     return graph+(f';[{label}]ass=subtitles.ass[out]' if with_subtitles
                   else f';[{label}]null[out]')
