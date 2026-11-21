@@ -1,65 +1,182 @@
-"""Detect the actual complete webcam rectangle in a landscape livestream.
-Do not include adjacent gameplay or crop the streamer's torso.
-"""
+"""Locate a persistent webcam frame in the sides of a landscape recording."""
 from __future__ import annotations
-import subprocess
+
 import statistics
+import subprocess
 
-W,H=320,180
+W, H = 320, 180
 
-def rectangle(src,side):
-    if side not in ('left','right'):
-        return None
-    command=['ffmpeg','-hide_banner','-loglevel','error','-nostdin',
-             '-i',str(src),'-t','13','-vf',f'fps=1/3,scale={W}:{H},format=gray',
-             '-frames:v','4','-f','rawvideo','pipe:1']
+
+def _sample(src, start, duration):
+    # Output only a few small frames. The input seek targets the actual clip,
+    # which may start well after the beginning of a capture segment.
+    command = [
+        'ffmpeg', '-loglevel', 'error', '-nostdin', '-threads', '2',
+        '-ss', str(start), '-i', str(src), '-an',
+        '-vf', f'fps=1/2:round=down,scale={W}:{H}:flags=area,format=gray',
+        '-t', str(min(duration, 10)), '-frames:v', '5',
+        '-c:v', 'rawvideo', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1',
+    ]
     try:
-        p=subprocess.run(command,capture_output=True,timeout=40)
-        if p.returncode:return None
-        size=W*H
-        frames=[p.stdout[i:i+size] for i in range(0,len(p.stdout),size)
-                if len(p.stdout[i:i+size])==size]
-        if len(frames)<2:return None
+        result = subprocess.run(command, capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    size = W * H
+    return [result.stdout[i:i+size] for i in range(0, len(result.stdout) - size + 1, size)]
 
-        def x_edge(x):
-            frame_scores=[]
-            for f in frames:
-                samples=[abs(f[y*W+x-2]-f[y*W+x+2])
-                         for y in range(round(H*.085),round(H*.41),2)]
-                frame_scores.append(statistics.mean(samples))
-            return statistics.median(frame_scores)
 
-        def y_edge(y,lo,hi):
-            frame_scores=[]
-            for f in frames:
-                samples=[abs(f[(y-2)*W+x]-f[(y+2)*W+x])
-                         for x in range(lo+3,hi-3,2)]
-                frame_scores.append(statistics.mean(samples))
-            return statistics.median(frame_scores)
+def _prefix(values):
+    sums = [0]
+    for value in values:
+        sums.append(sums[-1] + value)
+    return sums
 
-        lo,hi=((round(W*.18),round(W*.47)) if side=='left'
-               else (round(W*.53),round(W*.82)))
-        border=max(range(lo,hi),key=x_edge)
-        strength=x_edge(border)
-        if strength<12:return None
 
-        left,right=(0,border+2) if side=='left' else (border-2,W)
-        top=max(range(round(H*.025),round(H*.24)),
-                key=lambda y:y_edge(y,left,right))
-        bottom=max(range(round(H*.23),round(H*.57)),
-                   key=lambda y:y_edge(y,left,right))
-        if (y_edge(top,left,right)<12 or y_edge(bottom,left,right)<14
-                or bottom-top < H*.11):
-            return None
-        x0=0 if side=='left' else max(0,left-2)
-        x1=min(W,right+2) if side=='left' else W
-        y0=max(0,top-2)
-        y1=min(H,bottom+3)
-        cw=(x1-x0)/W
-        ch=(y1-y0)/H
-        if not (.17<cw<.52 and .14<ch<.55 and y0/H<.26):
-            return None
-        return (round(x0/W,5),round(y0/H,5),round(cw,5),round(ch,5))
-    except (OSError,subprocess.TimeoutExpired,IndexError,ValueError,
-            ZeroDivisionError,statistics.StatisticsError):
+def _mean(sums, start, end):
+    return (sums[end] - sums[start]) / (end - start)
+
+
+def _side_rectangle(frames, side, require_motion):
+    if side == 'right':
+        frames = [b''.join(f[i:i+W][::-1] for i in range(0, W*H, W)) for f in frames]
+
+    def edge(a, b):
+        return statistics.median(abs(frame[a] - frame[b]) for frame in frames)
+
+    # Index each edge by the boundary between pixels. A per-pixel temporal
+    # median suppresses scene edges that move between the sampled frames.
+    vertical = {
+        x: _prefix(edge(y*W+x-1, y*W+x) for y in range(H))
+        for x in range(1, 120)
+    }
+    horizontal = {
+        y: _prefix(edge((y-1)*W+x, y*W+x) for x in range(150))
+        for y in range(1, H)
+    }
+
+    best = (0, 0, 0, 0)
+    for inner in range(37, 114):
+        # A camera's horizontal borders stop at its inner edge. A seam
+        # spanning the scene is penalized using the area past that edge.
+        scores = [0] + [
+            _mean(line, 20, inner-2) - .75 * max(3, _mean(line, inner+2, inner+25))
+            for line in horizontal.values()
+        ]
+        peaks = [
+            y for y in range(1, 172)
+            if scores[y] >= 5 and scores[y] > scores[y-1] and scores[y] >= scores[y+1]
+        ]
+        tops = sorted((y for y in peaks if y <= 108), key=scores.__getitem__, reverse=True)
+        line = vertical[inner]
+        for top in [0, *tops[:8]]:
+            for bottom in peaks:
+                if not 20 <= bottom-top <= 74:
+                    continue
+                inside = _mean(line, top+3, bottom-3)
+                # The same vertical line must be weaker beyond the proposed
+                # corners and on adjacent columns.
+                background = max(
+                    _mean(line, bottom+2, min(H, bottom+14)),
+                    _mean(line, max(0, top-12), top) if top else 0,
+                    _mean(vertical[inner-4], top+3, bottom-3),
+                    _mean(vertical[inner+4], top+3, bottom-3),
+                )
+                localized = inside - .8 * background
+                if inside < 9 or localized < 5:
+                    continue
+                top_score = scores[top] if top else .65 * scores[bottom]
+                score = (localized * top_score * scores[bottom]) ** (1/3)
+                if score > best[0]:
+                    best = score, inner, top, bottom
+
+    score, inner, top, bottom = best
+    if score < 14:
         return None
+
+    # Most overlays are flush to the side or only slightly inset. Require
+    # both the outer vertical line and the ends of the horizontal borders
+    # before moving the crop in from the side.
+    outer_candidates = []
+    for outer in range(1, min(32, inner-31)):
+        strength = _mean(vertical[outer], top+3, bottom-3)
+        ends = [
+            _mean(horizontal[y], outer, outer+8)
+            - max(
+                _mean(horizontal[y], 0, outer),
+                _mean(horizontal[y], max(0, outer-8), outer),
+            )
+            for y in (top, bottom) if y
+        ]
+        # Farther from the side, a wall or furniture inside the webcam can
+        # create a vertical seam. Both horizontal boundaries must end there.
+        threshold = max(8, .25*max(ends)) if outer >= 12 else 8
+        if strength >= 12 and min(ends) >= threshold:
+            outer_candidates.append((strength * min(ends), outer))
+    outer = max(outer_candidates, default=(0, 0))[1]
+
+    # Avoid promoting a persistent, motionless game HUD to the streamer panel.
+    if require_motion:
+        interior = [
+            y*W+x for y in range(top+6, bottom-6, 2)
+            for x in range(outer+6, inner-6, 2)
+        ]
+        moving = any(
+            sum(abs(before[i]-after[i]) >= 6 for i in interior) >= .01*len(interior)
+            for before, after in zip(frames, frames[1:])
+        )
+        if not moving:
+            return None
+
+    # Downsampling can place an edge on a pixel shared by both images.
+    # Stay inside that transition, including at rounded webcam corners.
+    inner -= 1
+    if outer:
+        outer += 1
+    if top:
+        top += 2
+    bottom -= 2
+    x = outer if side == 'left' else W-inner
+    return score, (x/W, top/H, (inner-outer)/W, (bottom-top)/H)
+
+
+def _detect_sample(src, start, duration, side, require_motion=True):
+    frames = _sample(src, start, duration)
+    if len(frames) < 2:
+        return None
+    sides = (side,) if side else ('left', 'right')
+    candidates = []
+    for direction in sides:
+        match = _side_rectangle(frames, direction, require_motion)
+        if match:
+            candidates.append((match[0], direction, match[1]))
+
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    score, direction, (x, y, width, height) = candidates[0]
+    if len(candidates) > 1 and score < 1.3 * candidates[1][0]:
+        return None
+    return direction, x, y, x+width, y+height
+
+
+def detect(src, start=0, duration=10, side=None):
+    """Return (side, center_x, center_y, x, y, width, height) in source units."""
+    primary = _detect_sample(src, start, duration, side)
+    if primary is None:
+        return None
+
+    # A single fixed crop is safe only while the rectangle stays in place.
+    # Seek to later windows without decoding the rest of a long clip.
+    offsets = []
+    if duration > 24:
+        offsets.append(duration/2-2)
+    if duration > 12:
+        offsets.append(duration-4)
+    direction, left, top, right, bottom = primary
+    for offset in offsets:
+        other = _detect_sample(src, start+offset, 4, direction, require_motion=False)
+        if other is None or max(abs(a-b) for a, b in zip(primary[1:], other[1:])) > .025:
+            return None
+        _, x0, y0, x1, y1 = other
+        left, top, right, bottom = max(left, x0), max(top, y0), min(right, x1), min(bottom, y1)
+    return direction, (left+right)/2, (top+bottom)/2, left, top, right-left, bottom-top

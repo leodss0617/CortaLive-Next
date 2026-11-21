@@ -1,6 +1,11 @@
-"""CortaLive 2.7: complete streamer window on top; uncropped gameplay below."""
+"""Compose a vertical clip with the complete webcam and original content."""
 from __future__ import annotations
-import json, subprocess, statistics, os
+import json, math, subprocess, statistics
+from pathlib import Path
+
+BRAND_STRIP = Path(__file__).resolve().parent.parent / "assets" / "brand_strip.png"
+# Native aspect ratio of brand_strip.png.
+BRAND_WIDTH, BRAND_HEIGHT = 1080, 272
 
 def video_size(source):
     p=subprocess.run(['ffprobe','-v','error','-select_streams','v:0',
@@ -36,83 +41,86 @@ def stacked_bands(source):
     if scores[a]<36 or scores[b]<23 or not .12<(b-a)/rh<.38:return None
     return round(a/rh,5),round(b/rh,5)
 
-def _panel(src,name,w,h,ambient=True):
-    """The foreground is always fully contained: never zoom or crop the user content.
-    Blurred background fills unused space for a seamless 9:16 composition.
-    """
-    if not ambient:
-        return (f'[{src}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,'
-                f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x102233,setsar=1[{name}]')
+def _panel(src,name,w,h):
+    """Contain the foreground and fill its margins with a blurred copy."""
     return (f'[{src}]split=2[{name}bgsource][{name}fgsource];'
             f'[{name}bgsource]scale={w}:{h}:force_original_aspect_ratio=increase:flags=bilinear,'
-            f'crop={w}:{h},boxblur=6:1[{name}bg];'
-            f'[{name}fgsource]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,'
+            f'crop={w}:{h},boxblur=12:2,setsar=1[{name}bg];'
+            f'[{name}fgsource]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,'
             f'setsar=1[{name}fg];'
             f'[{name}bg][{name}fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[{name}]')
 
+
+def _camera_crop(camera,w,h):
+    if len(camera)>=7:
+        x,y,cw,ch=map(float,camera[3:7])
+    else:
+        cw,ch=.34,.39
+        x,y=(0 if camera[0]=='left' else 1-cw),0
+
+    # Round inward for chroma alignment. Expanding rounded edges would
+    # introduce pixels outside the measured webcam window.
+    left=2*math.ceil(max(0,x)*w/2-1e-8)
+    top=2*math.ceil(max(0,y)*h/2-1e-8)
+    right=2*math.floor(min(1,x+cw)*w/2+1e-8)
+    bottom=2*math.floor(min(1,y+ch)*h/2+1e-8)
+    if right-left<2 or bottom-top<2:
+        raise ValueError('Moldura de webcam inválida')
+    return f'crop={right-left}:{bottom-top}:{left}:{top}'
+
+
 def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False):
-    fast=os.environ.get("CORTALIVE_RENDER_FAST","0")=="1"
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
-    upper=(round(height*.40)//2)*2
-    lower=height-upper
+    split_live = h<=w*1.32 and camera and camera[0] in ('left','right')
+    brand_strip = split_live and with_logo and BRAND_STRIP.is_file()
+
     if h>w*1.32:
-        # Portrait input: replace top only when a *complete* webcam rectangle
-        # and the bottom-panel boundary have both been confidently located.
-        # Never regenerate the bottom panel from a crop.
+        # Preserve the bottom of an already composed portrait clip.
         from .legacy_top_v29 import detect_existing_top
         legacy=detect_existing_top(source)
         if legacy:
             x,y,cw,ch,cut=legacy
             top_h=max(2,round((cut/h*height)/2)*2)
-            focus=.75 if x < w*.1 else .25
-            graph=(f'[0:v]split=2[keep][camraw];'
+            graph=(f'[0:v]fps=24,split=2[keep][camraw];'
                    f'[keep]scale={width}:{height}:flags=lanczos,setsar=1[base];'
-                   f'[camraw]crop={cw}:{ch}:{x}:{y},'
-                   f'scale={width}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,'
-                   f'crop={width}:{top_h}:(iw-ow)*{focus:.2f}:(ih-oh)/2[top];'
+                   f'[camraw]crop={cw}:{ch}:{x}:{y}[cam];'
+                   f'{_panel("cam","top",width,top_h)};'
                    f'[base][top]overlay=0:0:format=auto,format=yuv420p[pre]')
         else:
-            # Unknown layout: preserve both panels as-is instead of guessing.
-            graph=(f'[0:v]scale={width}:{height}:flags=lanczos,'
+            graph=(f'[0:v]fps=24,scale={width}:{height}:flags=lanczos,'
                    f'setsar=1,format=yuv420p[pre]')
-    elif camera and camera[0] in ('left','right'):
-        side=camera[0]
-        if len(camera)>=7:
-            x,y,cw,ch=[float(v) for v in camera[3:7]]
+    elif split_live:
+        upper=round(height*.40/2)*2
+        lower=height-upper
+        if brand_strip:
+            band=round(width*BRAND_HEIGHT/BRAND_WIDTH/2)*2
+            # Reserve contiguous space for the original frame below the strip.
+            # For narrow inputs keep at least 40% of the height for the webcam.
+            lower=min(lower-band, math.ceil(width*h/w/2)*2)
+            upper=height-band-lower
+
+        graph=(f'[0:v]fps=24,split=2[camraw][game];'
+               f'[camraw]{_camera_crop(camera,w,h)}[cam];'
+               f'{_panel("cam","top",width,upper)};'
+               f'{_panel("game","bottom",width,lower)};')
+        if brand_strip:
+            graph+=(f'movie=brand_strip.png,scale={width}:{band}:flags=lanczos,'
+                    f'setsar=1,format=yuv420p[brandstrip];'
+                    f'[top][brandstrip][bottom]vstack=inputs=3[pre]')
         else:
-            # Wide safety frame is intentionally larger than the old cropped-face box.
-            cw=.34;ch=.39;x=0. if side=='left' else 1.-cw;y=0.
-        cw=max(.17,min(.50,cw));ch=max(.17,min(.62,ch))
-        x=max(0.,min(1.-cw,x));y=max(0.,min(1.-ch,y))
-        graph=(f'[0:v]split=2[camraw][game];'
-               f'[camraw]crop=trunc(iw*{cw:.5f}/2)*2:trunc(ih*{ch:.5f}/2)*2:'
-               f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
-               f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
-               f'crop={width}:{upper}:(iw-ow)/2:(ih-oh)/2,setsar=1[top];'
-               f'{_panel("game","bottom",width,lower,ambient=True)};'
-               f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
+            graph+='[top][bottom]vstack=inputs=2[pre]'
     else:
-        graph=(f'[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
+        graph=(f'[0:v]fps=24,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
-    # Reduce the 60fps source before expensive dual-panel scaling and composition.
-    graph=graph.replace('[0:v]split=2','[0:v]fps=24,split=2')
-    graph=graph.replace('[0:v]scale=','[0:v]fps=24,scale=')
+
     label='pre'
-    if with_logo:
-        # Only fill the empty blue band; do not obscure the streamer or gameplay.
-        split_live=bool(h<=w*1.32 and camera and camera[0] in ('left','right'))
-        visible_game_h=min(lower,round((width*h/w)/2)*2) if split_live else lower
-        middle_gap=(lower-visible_game_h)//2
-        if split_live and middle_gap>=round(width*.10) and os.path.isfile(os.path.join(os.path.dirname(__file__),'..','assets','brand_strip.png')):
-            graph+=(f';movie=brand_strip.png,format=rgba,'
-                    f'scale={width}:{middle_gap}:flags=lanczos[brandstrip];'
-                    f'[{label}][brandstrip]overlay=0:{upper}:format=auto[branded]')
-        else:
-            logo_width=round(width*.195);margin=round(width*.024)
-            graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
-                    f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
+    if with_logo and not brand_strip:
+        logo_width=round(width*.195)
+        margin=round(width*.024)
+        graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
+                f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
         label='branded'
     return graph+(f';[{label}]ass=subtitles.ass[out]' if with_subtitles
                   else f';[{label}]null[out]')

@@ -170,135 +170,24 @@ def score_segment(path,history):
     return value,dur
 
 
-def face_box(src):
-    # FFmpeg-based overlay detector works without cv2 on Termux.
-    # It has first priority to avoid mistaking in-game faces for the streamer.
-    try:
-        from .webcam_ffmpeg import detect as detect_with_ffmpeg
-        found=detect_with_ffmpeg(src)
-        if found:
-            try:
-                from .webcam_rect_v27 import rectangle
-                area=rectangle(src,found[0])
-                if area:return (*found,*area)
-            except Exception as exc:
-                print('Aviso moldura webcam:',str(exc)[:80],file=sys.stderr)
-            return found
-    except Exception as exc:
-        print('Aviso detector FFmpeg:',str(exc)[:120],file=sys.stderr)
-    # The strict FFmpeg detector can miss small webcam windows. A real live
-    # showed strict=None while the full-rectangle detector found only the
-    # left window. Accept a fallback solely when one corner is unambiguous.
-    try:
-        from .webcam_rect_v27 import rectangle
-        left=rectangle(src,'left')
-        right=rectangle(src,'right')
-        if bool(left) != bool(right):
-            if left:return ('left',.12,.16,*left)
-            return ('right',.88,.16,*right)
-    except Exception as exc:
-        print('Aviso detector de retangulo:',str(exc)[:120],file=sys.stderr)
-    try:
-        from .webcam import detect
-        detected=detect(src)
-        if detected and float(detected[2])<.29:return detected
-        from .webcam import detect_overlay
-        overlay=detect_overlay(src)
-        if overlay:return overlay
-    except Exception:pass
-    """Require stable face in a likely *top webcam overlay* across time.
+def camera_for_render(files, intermediate, start=0, duration=10, side=None):
+    """Find the overlay in the footage included in this cut."""
+    from .layout_v3 import video_size
+    from .webcam_rect_v27 import detect
 
-    A face inside the gameplay is not evidence of a webcam; if detection is
-    ambiguous the player is shown intact, rather than showing the wrong person.
-    """
-    try:
-        import cv2
-        cap=cv2.VideoCapture(str(src))
-        if not cap.isOpened():return None
-        count=max(1,int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-        fps=max(1.,float(cap.get(cv2.CAP_PROP_FPS)) or 25.)
-        samples=[0,4,10,18,26]
-        cascade=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
-        hits=[]
-        for sec in samples:
-            cap.set(cv2.CAP_PROP_POS_FRAMES,min(count-1,int(sec*fps)))
-            ok,im=cap.read()
-            if not ok:continue
-            h,w=im.shape[:2]
-            if w/h<1.20:continue
-            reduced=cv2.resize(im,(960,round(h*960/w))) if w>960 else im
-            hh,ww=reduced.shape[:2]
-            gray=cv2.cvtColor(reduced,cv2.COLOR_BGR2GRAY)
-            faces=cascade.detectMultiScale(gray,scaleFactor=1.1,minNeighbors=5,
-                minSize=(max(25,ww//36),max(25,hh//24)))
-            for x,y,fw,fh in faces:
-                cx=(x+fw/2)/ww;cy=(y+fh/2)/hh
-                if cy>.29 or (.38<cx<.62) or fw/ww>.19:continue
-                hits.append(('left' if cx<.5 else 'right',cx,cy,sec))
-        cap.release()
-        for side in ('left','right'):
-            group=[h for h in hits if h[0]==side]
-            for hit in group:
-                peers=[x for x in group if abs(x[1]-hit[1])<.095 and abs(x[2]-hit[2])<.09]
-                if len({x[3] for x in peers})>=2:
-                    return (side,round(statistics.median(x[1] for x in peers),3),round(statistics.median(x[2] for x in peers),3))
+    width,height=video_size(intermediate)
+    if height>width*1.32:
         return None
-    except Exception:return None
+    return detect(intermediate,start=start,duration=duration,side=side)
 
 
-# Cache a camera rectangle per livestream. The camera side is normally stable
-# even when the gameplay switches scenes or the streamer watches another video.
-_CAPTURE_CAMERA_CACHE={}
-
-def camera_for_render(files, intermediate):
-    """Detect the real webcam in a stable source capture block, not movie faces.
-
-    Source segments can include cutscenes with strong false rectangle edges.
-    A short early sample plus a corner-anchored width guard prevents gameplay
-    and reaction content from being pulled into the streamer panel.
-    """
-    if not files:
-        return face_box(intermediate)
-    source=Path(files[0]).parent
-    job=source.parent.name
-    if job in _CAPTURE_CAMERA_CACHE:
-        return _CAPTURE_CAMERA_CACHE[job]
-    available=sorted(source.glob('seg_*.ts'))
-    if not available:
-        available=list(files)
-    n=len(available)
-    ids=list(dict.fromkeys(i for i in
-        (min(5,n-1), min(2,n-1), n//3, n//2, 0, n-1)
-        if i>=0 and i<n))
-    for i in ids:
-        result=face_box(available[i])
-        if not result or result[0] not in ('left','right'):
-            continue
-        side=result[0]
-        if len(result)<7:
-            continue  # A guessed side alone is not a verified webcam rectangle.
-        _,yy,ww,hh=(float(v) for v in result[3:7])
-        if not (.17 <= ww <= .32 and .21 <= hh <= .37 and .05 <= yy <= .18):
-            continue
-        # Corner anchoring and maximum size are intentional: the background
-        # of a reaction video is not part of the streamer's webcam.
-        ww=min(ww,.28)
-        hh=min(hh,.34)
-        xx=0. if side=='left' else 1.-ww
-        cam=(side,.12 if side=='left' else .88,.16,
-             round(xx,5),round(yy,5),round(ww,5),round(hh,5))
-        _CAPTURE_CAMERA_CACHE[job]=cam
-        return cam
-    # Without reliable evidence, don't crop a random face out of gameplay.
-    return None
-
-
-def manually_selected_camera(side,files,intermediate):
-    found=camera_for_render(files,intermediate)
-    if found and found[0]==side:return found
+def manually_selected_camera(side,files,intermediate,start=0,duration=10):
+    found=camera_for_render(files,intermediate,start,duration,side=side)
+    if found:return found
     width=.25
     return (side,.12 if side=='left' else .88,.16,
             0. if side=='left' else 1.-width,.10,width,.30)
+
 
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
     from .layout_v3 import filter_graph
@@ -396,7 +285,11 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box= None if mode=='full' else (manually_selected_camera('left',files,intermediate) if mode=='left' else manually_selected_camera('right',files,intermediate) if mode=='right' else camera_for_render(files,intermediate))
+            box=None
+            if mode in ('left','right'):
+                box=manually_selected_camera(mode,files,intermediate,start,duration)
+            elif mode!='full':
+                box=camera_for_render(files,intermediate,start,duration)
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
@@ -452,17 +345,11 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             if result=='interrupted':return None
             if result!=0 and mobile:result=encode(False)
             if result=='interrupted':return None
-            if result==0 and check_media(staged)>=2:
-                staged.replace(output)
-            else:
-                # Preserve useful content when the advanced editor is unavailable.
-                emergency=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error',
-                    '-nostdin','-y','-ss',str(start),'-i',str(intermediate),
-                    '-t',str(duration),'-map','0:v:0','-map','0:a:0?','-c','copy',
-                    '-movflags','+faststart',str(staged)],capture_output=True,text=True,timeout=120)
-                if emergency.returncode or check_media(staged)<2:
-                    raise RuntimeError('Falha ao finalizar o clipe; verifique o render.log')
-                staged.replace(output)
+            if result!=0 or check_media(staged)<2:
+                detail=errorlog.read_text(errors='replace').strip().splitlines()
+                reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
+                raise RuntimeError('Falha ao exportar em 9:16: '+reason)
+            staged.replace(output)
             text=' '.join(x[2] for x in lines).strip()
             title=smart_title(lines,manual)
             true_duration=check_media(output)
