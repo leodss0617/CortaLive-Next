@@ -140,10 +140,8 @@ public class MainActivity extends Activity {
  }
  private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density+0.5f);}
  private void openWebCodespaces(){
-   try{
-     Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/codespaces"));
-     startActivity(open);
-   }catch(Exception ex){Toast.makeText(this,"Não foi possível abrir o GitHub",Toast.LENGTH_LONG).show();}
+   // Keep the GitHub workspace inside CortaLive. External browser is an explicit fallback.
+   startActivity(new Intent(this,CodespacesActivity.class));
  }
  private void editMotorAddress(String which){
    final boolean cloud="codespaces".equals(which);
@@ -207,7 +205,7 @@ public class MainActivity extends Activity {
    motorCard(panel,"PC auxiliar","Computador autorizado · rede privada","pc");
    TextView quick=line("ACESSO RÁPIDO",12,accent);
    quick.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(quick);
-   Button open=styledButton("☁ Abrir meus Codespaces",true);
+   Button open=styledButton("☁ Codespaces dentro do CortaLive",true);
    LinearLayout.LayoutParams action=new LinearLayout.LayoutParams(-1,dp(50));
    action.bottomMargin=dp(9);panel.addView(open,action);
    open.setOnClickListener(v->openWebCodespaces());
@@ -253,7 +251,7 @@ public class MainActivity extends Activity {
    if(fullScreenCallback!=null)fullScreenCallback.onCustomViewHidden();
    fullScreenCallback=null;
   }
- });web.setWebViewClient(new WebViewClient(){@Override public void onPageFinished(WebView view,String url){super.onPageFinished(view,url);injectSavedPairing(view,url);view.evaluateJavascript("(function(){if(document.getElementById('openEngineMenu'))return;var h=document.querySelector('.topbar');if(!h)return;var b=document.createElement('button');b.textContent='⚡';b.title='Motores CortaLive';b.className='settings-gear';b.onclick=function(){CortaLiveAndroid.openEngineMenu()};h.appendChild(b)})();",null);} @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
+ });web.setWebViewClient(new WebViewClient(){@Override public void onPageFinished(WebView view,String url){super.onPageFinished(view,url);injectSavedPairing(view,url);view.evaluateJavascript("(function(){if(document.getElementById('openEngineMenu'))return;var h=document.querySelector('.topbar');if(!h)return;var b=document.createElement('button');b.textContent='⚡';b.title='Motores CortaLive';b.className='settings-gear';b.onclick=function(){CortaLiveAndroid.openEngineMenu()};h.appendChild(b)})();",null);} @Override public boolean shouldOverrideUrlLoading(WebView view,android.webkit.WebResourceRequest req){if(!req.isForMainFrame())return false;Uri uri=req.getUrl();Uri base=Uri.parse(server);if(uri.getHost()!=null && uri.getHost().equalsIgnoreCase(base.getHost()) && uri.getPort()==base.getPort())return false;String host=uri.getHost()==null?"":uri.getHost().toLowerCase(java.util.Locale.ROOT);if(host.equals("github.com")||host.equals("github.dev")||host.endsWith(".github.dev")){Intent inside=new Intent(MainActivity.this,CodespacesActivity.class);inside.putExtra("url",uri.toString());startActivity(inside);return true;}startActivity(new Intent(Intent.ACTION_VIEW,uri));return true;}});
  root.addView(web,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));web.loadUrl(server+"/"); }
  class Bridge {
   @JavascriptInterface public String backendName(){return backendName;}
@@ -325,7 +323,7 @@ public class MainActivity extends Activity {
    addEngineOption(choices,"🖥️ Computador auxiliar",
       "Processamento no PC configurado",()->switchPreference("pc"),popup);
    choices.addView(line("CONTROLE DA NUVEM",12,accent));
-   addEngineOption(choices,"☁ Abrir Codespaces no navegador","Acesso rápido ao editor e às instâncias",()->openWebCodespaces(),popup);
+   addEngineOption(choices,"☁ Abrir Codespaces dentro do app","Editor e instâncias dentro do CortaLive",()->openWebCodespaces(),popup);
    addEngineOption(choices,"Ligar Codespaces",
       "Pode consumir horas do GitHub",()->askCodespace("activate",false),popup);
    addEngineOption(choices,"Desligar Codespaces",

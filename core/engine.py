@@ -246,32 +246,59 @@ def face_box(src):
     except Exception:return None
 
 
+# Cache a camera rectangle per livestream. The camera side is normally stable
+# even when the gameplay switches scenes or the streamer watches another video.
+_CAPTURE_CAMERA_CACHE={}
+
 def camera_for_render(files, intermediate):
-    """Use source capture segments to locate webcam, not a stitched long MKV.
+    """Detect the real webcam in a stable source capture block, not movie faces.
 
-    The joined stream can conceal a short overlay from detection even while the
-    webcam is visibly present in its source chunks. Prefer the middle capture
-    block, checking edges if it yields an uncertain camera rectangle.
+    Source segments can include cutscenes with strong false rectangle edges.
+    A short early sample plus a corner-anchored width guard prevents gameplay
+    and reaction content from being pulled into the streamer panel.
     """
-    if files:
-        mid=len(files)//2
-        ids=list(dict.fromkeys(i for i in (mid,mid-1,mid+1,0,len(files)-1)
-                               if 0 <= i < len(files)))
-        fallback=None
-        for i in ids:
-            found=face_box(files[i])
-            if not found or found[0] not in ('left','right'):
-                continue
-            if len(found)>=7:
-                cw,ch=found[5],found[6]
-                if .16 <= cw <= .35 and .16 <= ch <= .44:
-                    return found
-            if fallback is None:
-                fallback=found
-        if fallback:
-            return fallback
-    return face_box(intermediate)
+    if not files:
+        return face_box(intermediate)
+    source=Path(files[0]).parent
+    job=source.parent.name
+    if job in _CAPTURE_CAMERA_CACHE:
+        return _CAPTURE_CAMERA_CACHE[job]
+    available=sorted(source.glob('seg_*.ts'))
+    if not available:
+        available=list(files)
+    n=len(available)
+    ids=list(dict.fromkeys(i for i in
+        (min(5,n-1), min(2,n-1), n//3, n//2, 0, n-1)
+        if i>=0 and i<n))
+    for i in ids:
+        result=face_box(available[i])
+        if not result or result[0] not in ('left','right'):
+            continue
+        side=result[0]
+        if len(result)<7:
+            continue  # A guessed side alone is not a verified webcam rectangle.
+        _,yy,ww,hh=(float(v) for v in result[3:7])
+        if not (.17 <= ww <= .32 and .21 <= hh <= .37 and .05 <= yy <= .18):
+            continue
+        # Corner anchoring and maximum size are intentional: the background
+        # of a reaction video is not part of the streamer's webcam.
+        ww=min(ww,.28)
+        hh=min(hh,.34)
+        xx=0. if side=='left' else 1.-ww
+        cam=(side,.12 if side=='left' else .88,.16,
+             round(xx,5),round(yy,5),round(ww,5),round(hh,5))
+        _CAPTURE_CAMERA_CACHE[job]=cam
+        return cam
+    # Without reliable evidence, don't crop a random face out of gameplay.
+    return None
 
+
+def manually_selected_camera(side,files,intermediate):
+    found=camera_for_render(files,intermediate)
+    if found and found[0]==side:return found
+    width=.25
+    return (side,.12 if side=='left' else .88,.16,
+            0. if side=='left' else 1.-width,.10,width,.30)
 
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
     from .layout_v3 import filter_graph
@@ -369,7 +396,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box= None if mode=='full' else (('left',.16,.16) if mode=='left' else ('right',.84,.16) if mode=='right' else camera_for_render(files,intermediate))
+            box= None if mode=='full' else (manually_selected_camera('left',files,intermediate) if mode=='left' else manually_selected_camera('right',files,intermediate) if mode=='right' else camera_for_render(files,intermediate))
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
@@ -537,7 +564,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.4','renderer':'source-webcam-center-brand-v274'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
