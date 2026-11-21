@@ -89,7 +89,8 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         graph=(f'[0:v]split=2[camraw][game];'
                f'[camraw]crop=trunc(iw*{cw:.5f}/2)*2:trunc(ih*{ch:.5f}/2)*2:'
                f'trunc(iw*{x:.5f}/2)*2:trunc(ih*{y:.5f}/2)*2[cam];'
-               f'{_panel("cam","top",width,upper,ambient=True)};'
+               f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
+               f'crop={width}:{upper}:(iw-ow)/2:(ih-oh)/2,setsar=1[top];'
                f'{_panel("game","bottom",width,lower,ambient=not fast)};'
                f'[top][bottom]vstack=inputs=2,format=yuv420p[pre]')
     else:
