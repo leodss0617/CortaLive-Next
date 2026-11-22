@@ -39,6 +39,25 @@ class AdaptiveCameraTests(unittest.TestCase):
         self.assertEqual(points, [(0, .5)])
         track.assert_called_once_with('empty-chair.mkv', 0, 150)
 
+    def test_webcam_present_in_less_than_half_the_cut_does_not_force_reaction(self):
+        camera = ('left', .2, .1, .05, .1, .25, .3)
+        # 3/7 detections can leave the streamer absent for most of a long cut.
+        with patch('core.engine.camera_for_render', return_value=camera), \
+             patch('core.camera_single.camera_face_confidence', return_value=3 / 7), \
+             patch('core.camera_single.sample_face_profile', return_value=[]), \
+             patch('core.camera_single.track_video', return_value=[(0, .5)]) as track:
+            box, points = automatic_camera_for_render([], 'mostly-empty.mkv', 0, 150)
+        self.assertIsNone(box)
+        self.assertEqual(points, [(0, .5)])
+        track.assert_called_once_with('mostly-empty.mkv', 0, 150)
+
+    def test_landscape_camera_box_with_impossible_wide_ratio_is_rejected(self):
+        box = ('left', .12, .2, 0., .1, .24, .14)
+        with patch('core.layout_v3.video_size', return_value=(1920, 1080)), \
+             patch('core.webcam_rect_v27.detect', return_value=box):
+            from core.engine import camera_for_render
+            self.assertIsNone(camera_for_render([], 'bad-box.mkv', duration=30))
+
     def test_webcam_face_confidence_checks_seven_points_inside_detected_box(self):
         class Capture:
             def __init__(self):

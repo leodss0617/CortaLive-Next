@@ -70,7 +70,13 @@ def _side_rectangle(frames, side, require_motion):
         line = vertical[inner]
         for top in [0, *tops[:8]]:
             for bottom in peaks:
-                if not 20 <= bottom-top <= 74:
+                height = bottom-top
+                if not 20 <= height <= 74:
+                    continue
+                # The detector can also find an internal HUD seam. Reject
+                # boxes whose physical aspect is far wider than a webcam,
+                # which otherwise crop only the upper half of the camera.
+                if not 1.15 <= inner/height <= 2.6:
                     continue
                 inside = _mean(line, top+3, bottom-3)
                 # The same vertical line must be weaker beyond the proposed

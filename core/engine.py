@@ -178,7 +178,12 @@ def camera_for_render(files, intermediate, start=0, duration=10, side=None):
     width,height=video_size(intermediate)
     if height>width*1.32:
         return None
-    return detect(intermediate,start=start,duration=duration,side=side)
+    box=detect(intermediate,start=start,duration=duration,side=side)
+    if box and len(box)>=7:
+        aspect=(box[5]*width)/(box[6]*height) if box[6] else 0
+        if not 1.28<=aspect<=2.6 or box[5]*box[6]>.18:
+            return None
+    return box
 
 
 def automatic_camera_for_render(files,intermediate,start=0,duration=10):
@@ -190,7 +195,10 @@ def automatic_camera_for_render(files,intermediate,start=0,duration=10):
         from .camera_single import camera_face_confidence
         # A confirmed webcam face outranks larger incidental faces in gameplay.
         # This is decided from the current footage, never from channel history.
-        if camera_face_confidence(intermediate,box,start,duration,samples=7) >= .4:
+        # Require a strict majority of the seven clip-wide samples. Three
+        # detections can still mean the streamer is absent for most of a long
+        # cut, leaving an empty chair in the reaction panel.
+        if camera_face_confidence(intermediate,box,start,duration,samples=7) >= 4/7:
             return box,None
         # An empty or mostly empty reaction panel is worse than a stable view
         # of the live content.
