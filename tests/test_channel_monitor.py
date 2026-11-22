@@ -1,0 +1,183 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.channel_monitor import ChannelMonitor, YtDlpProvider, ensure_schema, parse_channel_url
+
+
+class FakeProvider:
+    def __init__(self):
+        self.state = {}
+
+    def resolve(self, url, platform, handle):
+        return {'channel_key': platform + ':id-' + handle, 'name': handle.title(), 'url': url}
+
+    def inspect(self, channel):
+        return self.state.get(channel['id'], {'online': False})
+
+
+class ChannelMonitorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.conn = sqlite3.connect(Path(self.temp.name) / 'test.sqlite3')
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute('CREATE TABLE jobs (id TEXT PRIMARY KEY,url TEXT,platform TEXT,state TEXT,message TEXT,created REAL,updated REAL,segments INTEGER,seconds REAL,stop INTEGER)')
+        self.conn.execute('CREATE TABLE clips (id TEXT PRIMARY KEY,job_id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,created REAL,transcript TEXT)')
+        ensure_schema(self.conn)
+        self.provider = FakeProvider()
+        self.started = []
+        self.monitor = ChannelMonitor(self.conn, self.provider, self.started.append)
+
+    def tearDown(self):
+        self.conn.close()
+        self.temp.cleanup()
+
+    def add(self, name):
+        return self.monitor.add('https://kick.com/' + name)['id']
+
+    def test_add_normalizes_and_deduplicates_persistent_channel(self):
+        channel = self.monitor.add('https://kick.com/Coringa/')
+        self.assertEqual(channel['platform'], 'kick')
+        self.assertEqual(channel['url'], 'https://kick.com/coringa')
+        with self.assertRaises(ValueError):
+            self.monitor.add('https://kick.com/coringa')
+        self.conn.close()
+        self.conn = sqlite3.connect(Path(self.temp.name) / 'test.sqlite3')
+        self.conn.row_factory = sqlite3.Row
+        self.assertEqual(self.conn.execute('select count(*) from channels').fetchone()[0], 1)
+
+    def test_extractor_unknown_status_is_not_misreported_as_offline(self):
+        provider = YtDlpProvider()
+        provider._extract = lambda url: {'id': 'broadcast-id'}
+        with self.assertRaisesRegex(RuntimeError, 'não pôde ser validado'):
+            provider.inspect({'url': 'https://kick.com/demo'})
+        provider._extract = lambda url: {'id': 'broadcast-id', 'is_live': False}
+        self.assertEqual(provider.inspect({'url': 'https://kick.com/demo'}), {'online': False})
+
+    def test_channel_resolution_does_not_use_transmission_id_as_channel_identity(self):
+        provider = YtDlpProvider()
+        provider._extract = lambda url: {'id': 'current-broadcast', 'uploader_id': 'stable-channel-id', 'uploader': 'Demo'}
+        resolved = provider.resolve('https://kick.com/demo', 'kick', 'demo')
+        self.assertEqual(resolved['channel_key'], 'kick:stable-channel-id')
+        provider._extract = lambda url: {'id': 'current-broadcast', 'title': 'Stream title'}
+        resolved = provider.resolve('https://kick.com/demo', 'kick', 'demo')
+        self.assertEqual(resolved['channel_key'], 'kick:demo')
+        self.assertEqual(resolved['name'], 'demo')
+
+    def test_rejects_video_urls_and_unknown_platforms(self):
+        with self.assertRaises(ValueError):
+            parse_channel_url('https://www.youtube.com/watch?v=abc')
+        with self.assertRaises(ValueError):
+            parse_channel_url('https://example.com/channel')
+
+    def test_offline_live_offline_and_new_live_are_detected_once(self):
+        cid = self.add('coringa')
+        self.monitor.check(cid, now=100)
+        self.provider.state[cid] = {'online': True, 'stream_id': 'live-1', 'title': 'Live', 'started_at': 90}
+        self.monitor.check(cid, now=110)
+        self.monitor.check(cid, now=120)
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.started[0]['stream_id'], 'live-1')
+        self.provider.state[cid] = {'online': False}
+        self.monitor.check(cid, now=130)
+        self.provider.state[cid] = {'online': True, 'stream_id': 'live-2'}
+        self.monitor.check(cid, now=140)
+        self.assertEqual([x['stream_id'] for x in self.started], ['live-1', 'live-2'])
+
+    def test_manual_stop_suppresses_same_stream_but_not_next_broadcast(self):
+        cid = self.add('coringa')
+        self.provider.state[cid] = {'online': True, 'stream_id': 'same'}
+        self.monitor.check(cid, now=100)
+        self.monitor.stop_current(cid)
+        self.monitor.check(cid, now=110)
+        self.assertEqual(len(self.started), 1)
+        self.provider.state[cid] = {'online': True, 'stream_id': 'later'}
+        self.monitor.check(cid, now=120)
+        self.assertEqual(len(self.started), 2)
+
+    def test_resume_after_pause_requeues_the_same_broadcast_only_after_safe_stop(self):
+        cid = self.add('coringa')
+        created = []
+        def enqueue(payload):
+            existing = payload.get('existing_job_id')
+            if existing:
+                self.conn.execute("UPDATE jobs SET state='QUEUED',stop=0 WHERE id=?", (existing,))
+                self.conn.commit()
+                created.append(existing)
+                return existing
+            jid = 'job-' + str(len(created) + 1)
+            self.conn.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)", (jid, payload['channel_url'], payload['platform'], 'QUEUED', '', 1, 1, 0, 0, 0))
+            self.conn.commit()
+            created.append(jid)
+            return jid
+        self.monitor.enqueue = enqueue
+        self.monitor.stop_job = lambda jid: self.conn.execute("UPDATE jobs SET state='STOPPED',stop=1 WHERE id=?", (jid,))
+        self.provider.state[cid] = {'online': True, 'stream_id': 'same-live'}
+        self.monitor.check(cid, now=100)
+        self.monitor.pause(cid)
+        self.monitor.resume(cid)
+        self.monitor.check(cid, now=110)
+        self.assertEqual(created, ['job-1', 'job-1'])
+        self.assertEqual(self.conn.execute('select count(*) from jobs').fetchone()[0], 1)
+        self.assertEqual(self.conn.execute('select count(*) from channel_streams').fetchone()[0], 1)
+        self.assertEqual(self.conn.execute('select state from jobs').fetchone()[0], 'QUEUED')
+
+    def test_pause_resume_and_remove_preserve_broadcast_history(self):
+        cid = self.add('coringa')
+        self.provider.state[cid] = {'online': True, 'stream_id': 'live'}
+        self.monitor.pause(cid)
+        self.monitor.check(cid, now=100)
+        self.assertEqual(self.started, [])
+        self.monitor.resume(cid)
+        self.monitor.check(cid, now=110)
+        self.monitor.remove(cid, confirm=True)
+        self.assertEqual(self.conn.execute('select count(*) from channel_streams').fetchone()[0], 1)
+        with self.assertRaises(ValueError):
+            self.monitor.remove(cid, confirm=False)
+
+    def test_restart_reconciles_same_stream_without_duplicate_job(self):
+        cid = self.add('coringa')
+        self.provider.state[cid] = {'online': True, 'stream_id': 'broadcast-1'}
+        self.monitor.check(cid, now=100)
+        before = self.conn.execute('select count(*) from channel_streams').fetchone()[0]
+        reloaded = ChannelMonitor(self.conn, self.provider, self.started.append)
+        result = reloaded.check(cid, now=110)
+        self.assertTrue(result['duplicate'])
+        self.assertEqual(self.conn.execute('select count(*) from channel_streams').fetchone()[0], before)
+        self.assertEqual(len(self.started), 1)
+
+    def test_provider_error_is_not_reported_as_offline_and_uses_backoff(self):
+        cid = self.add('coringa')
+        class BrokenProvider(FakeProvider):
+            def inspect(self, channel):
+                raise RuntimeError('limite temporário')
+        self.monitor.provider = BrokenProvider()
+        with self.assertRaisesRegex(RuntimeError, 'limite temporário'):
+            self.monitor.check(cid, now=100)
+        row = self.conn.execute('select state,error,failures,next_poll from channels where id=?', (cid,)).fetchone()
+        self.assertEqual(row['state'], 'ERROR')
+        self.assertEqual(row['error'], 'limite temporário')
+        self.assertEqual(row['failures'], 1)
+        self.assertGreaterEqual(row['next_poll'], 160)
+
+    def test_existing_clip_rows_survive_origin_migration_as_unknown(self):
+        self.conn.execute("INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript) VALUES ('old','old-job','old.mp4','legado',90,12,1,'')")
+        self.conn.commit()
+        ensure_schema(self.conn)
+        row = self.conn.execute('select id,source_name,source_platform from clips').fetchone()
+        self.assertEqual(tuple(row), ('old', '', ''))
+        columns = {x[1] for x in self.conn.execute('pragma table_info(clips)')}
+        self.assertTrue({'source_channel_id','source_name','source_platform','source_stream_id','source_date'} <= columns)
+
+    def test_more_than_three_channels_can_be_registered_and_queued(self):
+        for name in ('one', 'two', 'three', 'four'):
+            cid = self.add(name)
+            self.provider.state[cid] = {'online': True, 'stream_id': 'live-' + name}
+            self.monitor.check(cid, now=100)
+        self.assertEqual(len(self.started), 4)
+        self.assertEqual(self.conn.execute("select count(*) from channel_streams where state='QUEUED'").fetchone()[0], 4)
+
+
+if __name__ == '__main__':
+    unittest.main()

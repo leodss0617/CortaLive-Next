@@ -3,7 +3,7 @@ Requires Python 3.10+, ffmpeg, ffprobe, yt-dlp; streamlink is recommended.
 Only capture streams you have authorization to record/reuse.
 """
 from __future__ import annotations
-import argparse, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
+import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -50,6 +50,8 @@ def db():
      clip_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
      CREATE INDEX IF NOT EXISTS marks_job_idx ON marks(job_id,created);
      CREATE TABLE IF NOT EXISTS layouts (job_id TEXT PRIMARY KEY,camera TEXT NOT NULL DEFAULT 'auto');''')
+    from .channel_monitor import ensure_schema
+    ensure_schema(conn)
     return conn
 
 
@@ -97,6 +99,47 @@ def create(url):
         exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
+
+
+def create_auto(stream):
+    now=time.time();url=stream['channel_url'];platform=stream['platform'];existing=stream.get('existing_job_id')
+    with LOCK:
+        if existing and qry('SELECT id FROM jobs WHERE id=?',(existing,),True):
+            exe('UPDATE jobs SET state="QUEUED",message="Canal retomado; aguardando vaga",stop=0,updated=? WHERE id=?',(now,existing))
+            j=existing
+        else:
+            j=uuid.uuid4().hex
+            exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url,platform,'QUEUED','Transmissão detectada automaticamente; aguardando vaga',now,now,0,0,0))
+            exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
+    return j
+
+CHANNEL_MONITOR=None
+CHANNEL_MONITOR_LOCK=threading.RLock()
+def channel_monitor():
+    global CHANNEL_MONITOR
+    with CHANNEL_MONITOR_LOCK:
+        if CHANNEL_MONITOR is None:
+            from .channel_monitor import ChannelMonitor,ensure_schema,YtDlpProvider
+            conn=sqlite3.connect(DB,timeout=20,check_same_thread=False);conn.row_factory=sqlite3.Row
+            ensure_schema(conn)
+            def stop_job(jid): exe('UPDATE jobs SET stop=1,updated=? WHERE id=?',(time.time(),jid))
+            CHANNEL_MONITOR=ChannelMonitor(conn,YtDlpProvider(),create_auto,stop_job)
+        return CHANNEL_MONITOR
+
+def channel_monitor_loop():
+    mon=channel_monitor()
+    mon.conn.execute('UPDATE channels SET next_poll=0 WHERE enabled=1');mon.conn.commit()
+    while True:
+        now=time.time()
+        try:
+            due=mon.conn.execute('SELECT id FROM channels WHERE enabled=1 AND next_poll<=? ORDER BY next_poll LIMIT 100',(now,)).fetchall()
+            def check_one(row):
+                try: mon.check(row['id'])
+                except Exception as err: print('CHANNEL_POLL_ERROR',row['id'],str(err)[:160],flush=True)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3,thread_name_prefix='channel-poll') as pool:
+                list(pool.map(check_one,due))
+        except Exception as err: print('CHANNEL_MONITOR_ERROR',str(err)[:160],flush=True)
+        time.sleep(5)
 
 
 def set_camera(jid,value):
@@ -391,8 +434,14 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             title=smart_title(lines,manual)
             true_duration=check_media(output)
             if true_duration<2:raise RuntimeError('Arquivo inválido')
-            exe('INSERT INTO clips VALUES (?,?,?,?,?,?,?,?)',
-                (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000]))
+            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
+            if source and not lines and (not title or title=='Destaque de áudio da transmissão'):
+                title=(source['channel_name']+' · Trecho da transmissão')[:90]
+            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
+                 source['channel_id'] if source else '',source['channel_name'] if source else '',
+                 source['platform'] if source else '',source['stream_id'] if source else '',
+                 (source['started_at'] or source['detected_at']) if source else 0))
             return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
@@ -495,7 +544,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:job['camera']=layout.get(job['id'],'auto')
             marks=qry('SELECT * FROM marks WHERE status IN ("pending","rendering","done","error") ORDER BY created DESC LIMIT 120')
-            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'total_clips':len(clips),'max_streams':MAX_STREAMS,'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
+            active_count=len(qry('SELECT id FROM jobs WHERE state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))
+            try: channels=channel_monitor().list()
+            except Exception: channels=[]
+            for clip in clips:
+                if not clip.get('source_name'): clip['source_name']='Origem não identificada'
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
+        if path=='/api/channels':
+            return self.out(200,{'channels':channel_monitor().list(),'engine_online':True,'max_streams':MAX_STREAMS})
         if path=='/api/codespaces/status':
             from . import codespaces_control as cs
             if not self.local_controller_request(cs):
@@ -519,6 +575,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if path=='/api/channels':
+            try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
+            except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
+        match=re.fullmatch(r'/api/channels/([a-f0-9]{32})/(pause|resume|stop|remove|rename|edit)',path)
+        if match:
+            cid,action=match.groups();mon=channel_monitor()
+            try:
+                if action=='pause': result=mon.pause(cid)
+                elif action=='resume': result=mon.resume(cid)
+                elif action=='stop': result=mon.stop_current(cid)
+                elif action=='remove': result=mon.remove(cid,b.get('confirm') is True)
+                elif action=='rename': result=mon.rename(cid,b.get('name'))
+                else: result=mon.edit(cid,b.get('url'))
+                return self.out(200,result)
+            except (ValueError,RuntimeError) as e:return self.out(409,{'error':str(e)[:240]})
         if path in ('/api/codespaces/activate','/api/codespaces/stop'):
             from . import codespaces_control as cs
             if not self.local_controller_request(cs):
@@ -544,7 +615,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:return self.out(200,delete_job(path.split('/')[3]))
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/stop',path):
-            jid=path.split('/')[3];exe('UPDATE jobs SET stop=1 WHERE id=?',(jid,));return self.out(200,{'ok':True})
+            jid=path.split('/')[3];
+            stream=qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True)
+            if stream: channel_monitor().stop_current(stream['channel_id'])
+            else: exe('UPDATE jobs SET stop=1,updated=? WHERE id=?',(time.time(),jid))
+            return self.out(200,{'ok':True})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/rename',path):
             cid=path.split('/')[3]
             title=b.get('title','')
@@ -588,6 +663,7 @@ def main():
     threading.Thread(target=restore_marks,daemon=True,name='recover-marks').start()
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
+    threading.Thread(target=channel_monitor_loop,daemon=True,name='cortalive-channel-supervisor').start()
     print('CORTALIVE-READY',o.host,o.port,flush=True)
     print('PAREAMENTO: chave armazenada no arquivo protegido token.txt',flush=True)
     server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)

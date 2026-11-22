@@ -1,0 +1,321 @@
+"""Persistent, conservative channel polling and broadcast deduplication."""
+from __future__ import annotations
+
+import re
+import sqlite3
+import time
+import uuid
+from urllib.parse import urlsplit
+
+PLATFORMS = {'kick.com': 'kick', 'twitch.tv': 'twitch', 'youtube.com': 'youtube',
+             'youtu.be': 'youtube', 'tiktok.com': 'tiktok'}
+
+
+def parse_channel_url(value):
+    if not isinstance(value, str) or len(value) > 2000:
+        raise ValueError('Endereço de canal inválido')
+    try:
+        p = urlsplit(value.strip())
+        host = (p.hostname or '').lower()
+        platform = next((v for h, v in PLATFORMS.items() if host == h or host.endswith('.' + h)), None)
+        if p.scheme != 'https' or p.username or p.password or p.port not in (None, 443) or not platform:
+            raise ValueError
+        parts = [x for x in p.path.split('/') if x]
+        if platform == 'youtube':
+            if host == 'youtu.be' or (parts and parts[0] in ('watch', 'shorts', 'live', 'playlist', 'embed')):
+                raise ValueError
+            if parts and parts[0] in ('channel', 'c', 'user') and len(parts) > 1:
+                handle = parts[1]
+            elif parts and (parts[0].startswith('@') or len(parts) == 1):
+                handle = parts[0]
+            else:
+                raise ValueError
+        elif platform == 'tiktok':
+            if len(parts) != 1 or not parts[0].startswith('@'):
+                raise ValueError
+            handle = parts[0]
+        else:
+            if len(parts) != 1 or parts[0].lower() in ('video', 'directory', 'categories', 'discover'):
+                raise ValueError
+            handle = parts[0]
+        if not re.fullmatch(r'[@A-Za-z0-9_.-]{2,100}', handle):
+            raise ValueError
+        handle = handle.lower() if platform in ('kick', 'twitch') else handle
+        if platform == 'youtube':
+            base = 'https://www.youtube.com/' + (handle if handle.startswith('@') else 'channel/' + handle if handle.startswith('UC') else handle)
+            keypart = handle
+        elif platform == 'tiktok':
+            base, keypart = 'https://www.tiktok.com/' + handle, handle.lower()
+        else:
+            base, keypart = f'https://{platform}.com/{handle}', handle
+        return {'platform': platform, 'handle': keypart, 'url': base.rstrip('/')}
+    except (ValueError, TypeError):
+        raise ValueError('Cole o endereço HTTPS de um canal, não de um vídeo ou live') from None
+
+
+def ensure_schema(conn):
+    """Add only new tables/columns. Safe to call on every engine boot."""
+    conn.executescript('''
+    CREATE TABLE IF NOT EXISTS channels (
+      id TEXT PRIMARY KEY, platform TEXT NOT NULL, channel_key TEXT NOT NULL,
+      handle TEXT NOT NULL, url TEXT NOT NULL, display_name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'WAITING',
+      poll_interval INTEGER NOT NULL DEFAULT 180, last_checked REAL NOT NULL DEFAULT 0,
+      last_live_at REAL NOT NULL DEFAULT 0, next_poll REAL NOT NULL DEFAULT 0,
+      error TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0,
+      created REAL NOT NULL, updated REAL NOT NULL,
+      UNIQUE(platform, channel_key));
+    CREATE INDEX IF NOT EXISTS channels_due_idx ON channels(enabled,next_poll);
+    CREATE TABLE IF NOT EXISTS channel_streams (
+      id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, channel_key TEXT NOT NULL,
+      channel_name TEXT NOT NULL, platform TEXT NOT NULL, channel_url TEXT NOT NULL,
+      stream_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', started_at REAL NOT NULL DEFAULT 0,
+      detected_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'QUEUED', job_id TEXT NOT NULL DEFAULT '',
+      manual_stop INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL,
+      UNIQUE(channel_id,stream_id));
+    CREATE INDEX IF NOT EXISTS channel_stream_job_idx ON channel_streams(job_id);
+    ''')
+    clip_columns = {r[1] for r in conn.execute('PRAGMA table_info(clips)')}
+    for name, declaration in (
+        ('source_channel_id', "TEXT NOT NULL DEFAULT ''"),
+        ('source_name', "TEXT NOT NULL DEFAULT ''"),
+        ('source_platform', "TEXT NOT NULL DEFAULT ''"),
+        ('source_stream_id', "TEXT NOT NULL DEFAULT ''"),
+        ('source_date', 'REAL NOT NULL DEFAULT 0'),
+    ):
+        if name not in clip_columns:
+            conn.execute(f'ALTER TABLE clips ADD COLUMN {name} {declaration}')
+    conn.commit()
+
+
+class YtDlpProvider:
+    """Best-effort extractor polling. Platform APIs still require real auth validation."""
+    def _extract(self, url):
+        try:
+            import yt_dlp
+        except ImportError as exc:
+            raise RuntimeError('yt-dlp indisponível para verificar este canal') from exc
+        opts = {'quiet': True, 'no_warnings': True, 'skip_download': True,
+                'socket_timeout': 15, 'retries': 0, 'extractor_retries': 0,
+                'ignoreerrors': False, 'playlistend': 1}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    def resolve(self, url, platform, handle):
+        info = self._extract(url)
+        if not isinstance(info, dict):
+            raise RuntimeError('A plataforma não retornou dados de canal')
+        ident = str(info.get('channel_id') or info.get('uploader_id') or handle).strip()
+        name = str(info.get('channel') or info.get('uploader') or handle).strip()
+        return {'channel_key': platform + ':' + ident.casefold(), 'name': name[:120], 'url': url}
+
+    def inspect(self, channel):
+        info = self._extract(channel['url'])
+        if isinstance(info, dict) and info.get('entries') is not None:
+            info = next((x for x in info['entries'] if isinstance(x, dict) and x), None) or {}
+        if not isinstance(info, dict):
+            raise RuntimeError('Resposta de status inválida')
+        live = info.get('is_live') is True or info.get('live_status') == 'is_live'
+        if not live:
+            status = info.get('live_status')
+            if info.get('is_live') is False or status in ('not_live', 'was_live', 'is_upcoming', 'post_live'):
+                return {'online': False}
+            raise RuntimeError('Status da plataforma não pôde ser validado')
+        stream_id = str(info.get('id') or info.get('display_id') or '').strip()
+        if not stream_id:
+            raise RuntimeError('Transmissão ativa sem identificador estável; captura não iniciada')
+        return {'online': True, 'stream_id': stream_id,
+                'title': str(info.get('title') or '')[:200],
+                'started_at': float(info.get('release_timestamp') or info.get('timestamp') or 0)}
+
+
+class ChannelMonitor:
+    def __init__(self, conn, provider=None, enqueue=None, stop_job=None):
+        self.conn = conn
+        self.provider = provider or YtDlpProvider()
+        self.enqueue = enqueue or (lambda stream: '')
+        self.stop_job = stop_job or (lambda jid: None)
+        self.lock = __import__('threading').RLock()
+
+    def _dict(self, row):
+        return dict(row) if row else None
+
+    def add(self, url, display_name=None, poll_interval=180):
+        parsed = parse_channel_url(url)
+        if not isinstance(poll_interval, int) or not 60 <= poll_interval <= 1800:
+            raise ValueError('Intervalo de verificação deve ser entre 60 e 1800 segundos')
+        resolved = self.provider.resolve(parsed['url'], parsed['platform'], parsed['handle'])
+        channel_key = str(resolved.get('channel_key') or '').strip()
+        name = str(display_name or resolved.get('name') or parsed['handle']).strip()[:120]
+        if not channel_key or not name:
+            raise ValueError('Não foi possível resolver a identidade do canal')
+        now = time.time()
+        cid = uuid.uuid4().hex
+        try:
+            self.conn.execute('INSERT INTO channels(id,platform,channel_key,handle,url,display_name,enabled,state,poll_interval,next_poll,created,updated) VALUES(?,?,?,?,?,?,1,\'WAITING\',?,?,?,?)',
+                              (cid, parsed['platform'], channel_key, parsed['handle'], parsed['url'], name, poll_interval, now, now, now))
+            self.conn.commit()
+        except sqlite3.IntegrityError:
+            self.conn.rollback()
+            raise ValueError('Este canal já está cadastrado') from None
+        return self._dict(self.conn.execute('SELECT * FROM channels WHERE id=?', (cid,)).fetchone())
+
+    def check(self, channel_id, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            channel = self._dict(self.conn.execute('SELECT * FROM channels WHERE id=?', (channel_id,)).fetchone())
+            if not channel or not channel['enabled']:
+                return None
+            try:
+                result = self.provider.inspect(channel)
+                if not isinstance(result, dict) or not isinstance(result.get('online'), bool):
+                    raise RuntimeError('Provedor retornou estado inválido')
+                if not result['online']:
+                    self.conn.execute("UPDATE channels SET state='WAITING',last_checked=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
+                                      (now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                    self.conn.commit()
+                    return {'state': 'WAITING'}
+                sid = str(result.get('stream_id') or '').strip()
+                if not sid:
+                    raise RuntimeError('Live sem identificador estável; aguardando nova verificação')
+                existing = self.conn.execute('SELECT * FROM channel_streams WHERE channel_id=? AND stream_id=?', (channel_id, sid)).fetchone()
+                if existing:
+                    row = dict(existing)
+                    if row['manual_stop']:
+                        state = 'LIVE'
+                    elif row['state'] == 'PAUSED':
+                        job = self.conn.execute('SELECT state FROM jobs WHERE id=?', (row['job_id'],)).fetchone() if row['job_id'] else None
+                        if not job or job['state'] not in ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'):
+                            payload = {'channel_id': channel_id, 'channel_key': row['channel_key'],
+                                       'channel_name': row['channel_name'], 'platform': row['platform'],
+                                       'channel_url': row['channel_url'], 'stream_id': sid,
+                                       'title': row['title'], 'started_at': row['started_at'],
+                                       'detected_at': row['detected_at'], 'existing_job_id': row['job_id']}
+                            job_id = self.enqueue(payload)
+                            self.conn.execute("UPDATE channel_streams SET state='QUEUED',job_id=?,error='',updated=? WHERE id=?", (str(job_id or row['job_id']), now, row['id']))
+                            state = 'QUEUED'
+                        else:
+                            state = job['state']
+                    else:
+                        state = row['state']
+                    self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
+                                      (state, now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                    self.conn.commit()
+                    return {'state': state, 'stream_id': sid, 'duplicate': True}
+                payload = {'channel_id': channel_id, 'channel_key': channel['channel_key'],
+                           'channel_name': channel['display_name'], 'platform': channel['platform'],
+                           'channel_url': channel['url'], 'stream_id': sid,
+                           'title': str(result.get('title') or '')[:200],
+                           'started_at': float(result.get('started_at') or 0), 'detected_at': now}
+                stream_pk = uuid.uuid4().hex
+                self.conn.execute('INSERT INTO channel_streams(id,channel_id,channel_key,channel_name,platform,channel_url,stream_id,title,started_at,detected_at,state,updated) VALUES(?,?,?,?,?,?,?,?,?,?,\'QUEUED\',?)',
+                                  (stream_pk, channel_id, channel['channel_key'], channel['display_name'], channel['platform'], channel['url'], sid, payload['title'], payload['started_at'], now, now))
+                self.conn.execute("UPDATE channels SET state='QUEUED',last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
+                                  (now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                self.conn.commit()
+                try:
+                    job_id = self.enqueue(payload)
+                except Exception as exc:
+                    self.conn.execute("UPDATE channel_streams SET state='ERROR',error=?,updated=? WHERE id=?", (str(exc)[:240], time.time(), stream_pk))
+                    self.conn.execute("UPDATE channels SET state='ERROR',error=?,updated=? WHERE id=?", (str(exc)[:240], time.time(), channel_id))
+                    self.conn.commit()
+                    raise
+                self.conn.execute("UPDATE channel_streams SET job_id=?,state='QUEUED',updated=? WHERE id=?", (str(job_id or ''), time.time(), stream_pk))
+                self.conn.commit()
+                return {'state': 'QUEUED', 'stream_id': sid, 'job_id': job_id}
+            except Exception as exc:
+                row = self.conn.execute('SELECT failures FROM channels WHERE id=?', (channel_id,)).fetchone()
+                failures = min(12, int(row['failures'] if row else 0) + 1)
+                delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
+                self.conn.execute("UPDATE channels SET state='ERROR',last_checked=?,next_poll=?,error=?,failures=?,updated=? WHERE id=?",
+                                  (now, now + delay, str(exc)[:240], failures, now, channel_id))
+                self.conn.commit()
+                raise
+
+    def pause(self, channel_id):
+        self.conn.execute("UPDATE channels SET enabled=0,state='PAUSED',updated=? WHERE id=?", (time.time(), channel_id))
+        if not self.conn.execute('SELECT changes()').fetchone()[0]:
+            raise ValueError('Canal não encontrado')
+        jobs = self.conn.execute("SELECT cs.id,cs.job_id FROM channel_streams cs JOIN jobs j ON j.id=cs.job_id WHERE cs.channel_id=? AND cs.job_id!='' AND cs.manual_stop=0 AND j.state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')", (channel_id,)).fetchall()
+        for row in jobs:
+            self.conn.execute("UPDATE channel_streams SET state='PAUSED',updated=? WHERE id=?", (time.time(), row['id']))
+        self.conn.commit()
+        for row in jobs:
+            self.stop_job(row['job_id'])
+        return {'ok': True}
+
+    def resume(self, channel_id):
+        cur = self.conn.execute("UPDATE channels SET enabled=1,state='WAITING',next_poll=?,error='',failures=0,updated=? WHERE id=?", (time.time(), time.time(), channel_id))
+        if not cur.rowcount:
+            raise ValueError('Canal não encontrado')
+        self.conn.commit()
+        return {'ok': True}
+
+    def stop_current(self, channel_id):
+        row = self.conn.execute("SELECT * FROM channel_streams WHERE channel_id=? AND state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING') ORDER BY detected_at DESC LIMIT 1", (channel_id,)).fetchone()
+        if not row:
+            raise ValueError('Nenhuma captura ativa para parar')
+        self.conn.execute("UPDATE channel_streams SET manual_stop=1,state='LIVE',updated=? WHERE id=?", (time.time(), row['id']))
+        self.conn.execute("UPDATE channels SET state='LIVE',updated=? WHERE id=?", (time.time(), channel_id))
+        self.conn.commit()
+        if row['job_id']:
+            self.stop_job(row['job_id'])
+        return {'ok': True}
+
+    def remove(self, channel_id, confirm=False):
+        if confirm is not True:
+            raise ValueError('Confirmação necessária para remover o canal')
+        self.pause(channel_id)
+        self.conn.execute('DELETE FROM channels WHERE id=?', (channel_id,))
+        self.conn.commit()
+        return {'ok': True}
+
+    def edit(self, channel_id, url):
+        parsed = parse_channel_url(url)
+        resolved = self.provider.resolve(parsed['url'], parsed['platform'], parsed['handle'])
+        if self.conn.execute("SELECT 1 FROM channel_streams cs JOIN jobs j ON j.id=cs.job_id WHERE cs.channel_id=? AND j.state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')", (channel_id,)).fetchone():
+            raise ValueError('Pause o canal e finalize a captura antes de alterar o endereço')
+        channel_key = str(resolved.get('channel_key') or '').strip()
+        if not channel_key:
+            raise ValueError('Não foi possível resolver a identidade do canal')
+        try:
+            cur = self.conn.execute("UPDATE channels SET platform=?,channel_key=?,handle=?,url=?,display_name=?,state='WAITING',next_poll=?,error='',failures=0,updated=? WHERE id=?",
+                                    (parsed['platform'], channel_key, parsed['handle'], parsed['url'], str(resolved.get('name') or parsed['handle'])[:120], time.time(), time.time(), channel_id))
+            if not cur.rowcount:
+                raise ValueError('Canal não encontrado')
+            self.conn.commit()
+        except sqlite3.IntegrityError:
+            self.conn.rollback()
+            raise ValueError('Esse endereço já está cadastrado em outro canal') from None
+        return {'ok': True}
+
+    def rename(self, channel_id, name):
+        name = str(name or '').strip()[:120]
+        if not 1 <= len(name) <= 120:
+            raise ValueError('Nome deve ter entre 1 e 120 caracteres')
+        cur = self.conn.execute('UPDATE channels SET display_name=?,updated=? WHERE id=?', (name, time.time(), channel_id))
+        if not cur.rowcount:
+            raise ValueError('Canal não encontrado')
+        self.conn.commit()
+        return {'ok': True, 'name': name}
+
+    def list(self):
+        rows = self.conn.execute('''SELECT c.*,
+          (SELECT cs.stream_id FROM channel_streams cs WHERE cs.channel_id=c.id ORDER BY cs.detected_at DESC LIMIT 1) current_stream_id,
+          (SELECT cs.job_id FROM channel_streams cs WHERE cs.channel_id=c.id ORDER BY cs.detected_at DESC LIMIT 1) current_job_id,
+          (SELECT COUNT(*) FROM clips cl JOIN channel_streams cs ON cs.job_id=cl.job_id WHERE cs.channel_id=c.id) clip_count
+          FROM channels c ORDER BY c.created''').fetchall()
+        output = []
+        for item in rows:
+            item = dict(item)
+            if item.get('current_job_id'):
+                job = self.conn.execute('SELECT state,seconds,message FROM jobs WHERE id=?', (item['current_job_id'],)).fetchone()
+                if job and item['enabled'] and not item['error']:
+                    if job['state'] in ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'):
+                        item['state'] = job['state']
+                        item['capture_seconds'] = job['seconds']
+                        item['job_message'] = job['message']
+                    elif item.get('state') not in ('LIVE','PAUSED','ERROR'):
+                        item['state'] = 'WAITING'
+            output.append(item)
+        return output

@@ -1,6 +1,6 @@
 'use strict';
 const by=id=>document.getElementById(id);
-const st={authed:false,busy:false,tab:'monitor',snapshot:null,jobFingerprint:'',clipFingerprint:'',previewFingerprint:'',openedPreviews:new Set(),hasPending:false,showOldClips:false,failedRefresh:0,resumedLocal:false,clipPlayerOpen:false,clipPlayerHistory:false,clipScrollY:0,clipPlayerTrigger:null};
+const st={authed:false,busy:false,tab:'monitor',snapshot:null,jobFingerprint:'',clipFingerprint:'',previewFingerprint:'',openedPreviews:new Set(),hasPending:false,showOldClips:false,failedRefresh:0,resumedLocal:false,clipPlayerOpen:false,clipPlayerHistory:false,clipScrollY:0,clipPlayerTrigger:null,currentClip:null};
 const ACTIVE=['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'];
 const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',RECONNECTING:'Reconectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
 const fmt=x=>Math.floor((x||0)/60)+'m '+Math.round((x||0)%60)+'s';
@@ -10,7 +10,7 @@ const notify=(message,isError=false)=>{const toast=by('toast');toast.textContent
 async function api(path,method='GET',data){const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const out=await r.json().catch(()=>({error:'Resposta inválida do servidor'}));if(r.status===401)login();if(!r.ok)throw new Error(out.error||'Falha na comunicação');return out}
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
-function tab(name){st.tab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('selected',b.dataset.tab===name));document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});}
+function tab(name){st.tab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('selected',b.dataset.tab===name));document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});if(name==='channels')renderChannels(st.snapshot||{channels:[]});}
 document.querySelectorAll('.tabs button').forEach(t=>t.addEventListener('click',()=>tab(t.dataset.tab)));
 function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
 async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcação salva! 45s antes + 45s depois; até 2min30s se continuar.');await refresh()}catch(e){notify(e.message,true)}}
@@ -83,7 +83,7 @@ function exitLandscape(){
 }
 document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)exitLandscape();});
 
-function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
+function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>j.state!=='QUEUED'&&ACTIVE.includes(j.state)).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
 // Keep iframes alive across 5-second status polling. Mutate only the labels and buttons.
 const root=by('livegrid');const existing=Array.from(root.querySelectorAll('[data-live-job]')).map(x=>x.dataset.liveJob);const ids=jobs.map(j=>j.id);
 if(existing.join('|')!==ids.join('|')){root.replaceChildren();if(!jobs.length){root.append(el('div','Inicie uma transmissão em Monitorar para assisti-la aqui.','empty'));return}
@@ -112,7 +112,7 @@ function openClipPlayer(clip,button){
  st.clipScrollY=window.scrollY||document.documentElement.scrollTop||0;st.clipPlayerOpen=true;
  document.body.style.top='-'+st.clipScrollY+'px';document.body.style.position='fixed';document.body.style.width='100%';document.body.classList.add('clip-player-open');
  const modal=by('clipPlayer'),video=by('clipPlayerVideo'),url='/api/clips/'+clip.id+'/video';
- by('clipPlayerTitle').textContent=clip.title;st.clipPlayerTrigger=button||null;
+ by('clipPlayerTitle').textContent=clip.title;by('clipPlayerOrigin').textContent=(clip.source_name||'Origem não identificada')+' · '+(clip.source_platform||'plataforma desconhecida')+(clip.source_date?(' · '+new Date(Number(clip.source_date)*1000).toLocaleDateString()):'');st.currentClip=clip;st.clipPlayerTrigger=button||null;
  video.pause();video.removeAttribute('src');video.controls=true;video.playsInline=true;video.preload='metadata';video.muted=false;
  by('clipPlayerTime').textContent='0:00 / '+formatVideoTime(Number(clip.duration)||0);by('clipPlayerSeek').value='0';by('clipPlayerVolume').textContent='🔊';clipPlayerStatus('Carregando vídeo…');
  modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');
@@ -132,6 +132,9 @@ by('clipPlayerBack').addEventListener('click',()=>{const v=by('clipPlayerVideo')
 by('clipPlayerForward').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.currentTime=Math.min(v.duration||Infinity,(v.currentTime||0)+10)});
 by('clipPlayerSeek').addEventListener('input',e=>{const v=by('clipPlayerVideo');if(v.duration)v.currentTime=v.duration*Number(e.target.value)/100});
 by('clipPlayerVolume').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.muted=!v.muted;by('clipPlayerVolume').textContent=v.muted?'🔇':'🔊'});
+by('clipPlayerShare').addEventListener('click',()=>{const c=st.currentClip;if(!c)return;if(window.CortaLiveAndroid?.shareClip){try{window.CortaLiveAndroid.shareClip(c.id)}catch(e){notify('Não foi possível compartilhar o MP4.',true)}return}if(navigator.share){navigator.share({title:c.title,text:(c.source_name||'Origem não identificada')+' · CortaLive',url:location.origin+'/api/clips/'+c.id+'/video'}).catch(()=>notify('Compartilhamento cancelado ou indisponível.'))}else notify('O compartilhamento nativo não está disponível neste navegador.',true)});
+by('clipPlayerDownload').addEventListener('click',()=>{const c=st.currentClip;if(!c)return;if(window.CortaLiveAndroid?.downloadClip){try{window.CortaLiveAndroid.downloadClip(c.id)}catch(e){notify('Não foi possível baixar o MP4.',true)}return}const a=el('a');a.href='/api/clips/'+c.id+'/video';a.download='CortaLive-'+c.id+'.mp4';a.click()});
+by('clipPlayerDelete').addEventListener('click',async()=>{const c=st.currentClip;if(!c||!confirm('Excluir definitivamente este clipe?'))return;try{closeClipPlayer();await api('/api/clips/'+c.id+'/delete','POST',{});st.currentClip=null;st.clipFingerprint='';notify('Clipe excluído.');await refresh()}catch(e){notify(e.message,true)}});
 by('clipPlayerFullscreen').addEventListener('click',async()=>{const box=by('clipPlayerDialog');try{if(document.fullscreenElement)await document.exitFullscreen();else if(box.requestFullscreen)await box.requestFullscreen();else if(by('clipPlayerVideo').webkitEnterFullscreen)by('clipPlayerVideo').webkitEnterFullscreen()}catch(e){clipPlayerStatus('Tela cheia indisponível neste navegador.',true)}});
 const playerVideo=by('clipPlayerVideo');['loadedmetadata','durationchange','timeupdate','seeked'].forEach(name=>playerVideo.addEventListener(name,syncClipPlayer));
 playerVideo.addEventListener('loadstart',()=>clipPlayerStatus('Carregando vídeo…'));
@@ -141,12 +144,23 @@ playerVideo.addEventListener('playing',()=>clipPlayerStatus(''));
 playerVideo.addEventListener('error',async()=>{try{const r=await fetch(playerVideo.currentSrc||playerVideo.src,{method:'GET',credentials:'same-origin',headers:{Range:'bytes=0-0'}});if(r.status===401)clipPlayerStatus('Sessão expirada. Entre novamente para assistir.',true);else if(!r.ok)clipPlayerStatus('O servidor respondeu HTTP '+r.status+' ao abrir o MP4.',true);else clipPlayerStatus('Falha ao decodificar o MP4. Tente novamente.',true)}catch(e){clipPlayerStatus('Não foi possível carregar o MP4. Verifique a conexão.',true)}});
 function renderClips(data){const clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);const sig=JSON.stringify([st.showOldClips, ...clips.map(c=>[c.id,c.title,c.duration,c.score,c.transcript?.length||0])]);if(sig===st.clipFingerprint)return;st.clipFingerprint=sig;
 const root=by('clips');root.replaceChildren();if(!clips.length){root.append(el('div','Ainda não há cortes salvos. Marque cenas enquanto assiste ou aguarde a análise.','empty'));return}
-for(const c of clips){const card=el('article',null,'clip'),vsrc='/api/clips/'+c.id+'/video',preview=btn('▶','clip-preview',e=>openClipPlayer(c,e.currentTarget));preview.setAttribute('aria-label','Reproduzir '+c.title);preview.dataset.clipId=c.id;card.append(preview);card.append(el('h3',c.title));card.append(el('p',Math.round(c.duration)+'s · '+Math.round(c.score)+' pontos · '+(c.transcript?'Com transcrição':'Sem transcrição'),'clip-meta'));
+for(const c of clips){const card=el('article',null,'clip'),vsrc='/api/clips/'+c.id+'/video',preview=btn('▶','clip-preview',e=>openClipPlayer(c,e.currentTarget));preview.setAttribute('aria-label','Reproduzir '+c.title);preview.dataset.clipId=c.id;card.append(preview);card.append(el('h3',c.title));card.append(el('p',(c.source_name||'Origem não identificada')+' · '+(c.source_platform||'plataforma desconhecida'),'clip-meta'));card.append(el('p',Math.round(c.duration)+'s · '+Math.round(c.score)+' pontos · '+(c.transcript?'Com transcrição':'Sem transcrição'),'clip-meta'));
 const act=el('div',null,'actions');const dl=el('a','↓ Baixar','btn');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
 act.append(btn('Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
 act.append(btn('Renomear','btn',async()=>{const title=prompt('Novo título do clipe:',c.title);if(title===null)return;try{await api('/api/clips/'+c.id+'/rename','POST',{title:title.trim()});st.clipFingerprint='';notify('Título atualizado.');await refresh()}catch(e){notify(e.message,true)}}));
 act.append(btn('Excluir','btn danger',async()=>{if(!confirm('Excluir definitivamente este clipe?'))return;try{await api('/api/clips/'+c.id+'/delete','POST',{});st.clipFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));card.append(act);root.append(card)}
 }
+function renderChannels(data){
+ const root=by('channels');if(!root)return;const channels=data.channels||[];by('channelsCount').textContent=channels.length;const active=Number(data.active_captures||0);by('channelCapacity').textContent=Math.min(3,active)+'/3 capturando';
+ const notice=by('channelEngineNotice');notice.textContent=data.engine_online===false?'Motor offline — o monitoramento está pausado.':'Motor conectado · detecção experimental; nenhuma plataforma foi validada com API real.';notice.classList.toggle('offline',data.engine_online===false);
+ const sig=JSON.stringify(channels.map(c=>[c.id,c.display_name,c.state,c.last_checked,c.last_live_at,c.capture_seconds,c.clip_count,c.enabled,c.error]));if(root.dataset.signature===sig)return;root.dataset.signature=sig;root.replaceChildren();if(!channels.length){root.append(el('div','Cadastre um canal para o motor acompanhar as próximas transmissões.','empty'));return}
+ const labels={WAITING:'Aguardando',LIVE:'Ao vivo',QUEUED:'Em fila',CONNECTING:'Conectando',CAPTURING:'Gravando',RECONNECTING:'Reconectando',ANALYZING:'Analisando',RENDERING:'Gerando cortes',PAUSED:'Pausado',ERROR:'Erro'};
+ for(const c of channels){const card=el('article',null,'channel-card'),head=el('div',null,'channel-head');head.append(el('strong',c.display_name));head.append(el('span',labels[c.state]||c.state,'state '+(c.state||'')));card.append(head);card.append(el('p',c.platform.toUpperCase()+' · '+c.url,'channel-url'));card.append(el('p','Última verificação: '+(c.last_checked?new Date(c.last_checked*1000).toLocaleString():'ainda não verificado'),'channel-meta'));card.append(el('p','Última live: '+(c.last_live_at?new Date(c.last_live_at*1000).toLocaleString():'nenhuma detectada')+' · '+fmt(c.capture_seconds||0)+' capturados · '+(c.clip_count||0)+' clipe(s)','channel-meta'));if(c.error)card.append(el('p',c.error,'error'));
+ const actions=el('div',null,'channel-actions');if(c.enabled){actions.append(btn('Pausar','btn',()=>channelAction(c,'pause')));if(['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'].includes(c.state))actions.append(btn('Parar captura','btn',()=>channelAction(c,'stop')))}else actions.append(btn('Retomar','btn',()=>channelAction(c,'resume')));actions.append(btn('Renomear','btn',async()=>{const name=prompt('Nome do canal:',c.display_name);if(name===null)return;try{await api('/api/channels/'+c.id+'/rename','POST',{name});await refresh()}catch(e){notify(e.message,true)}}));actions.append(btn('Editar URL','btn',async()=>{const url=prompt('Novo endereço (canal pausado e sem captura):',c.url);if(url===null)return;try{await api('/api/channels/'+c.id+'/edit','POST',{url});await refresh()}catch(e){notify(e.message,true)}}));actions.append(btn('Remover','btn danger',async()=>{if(!confirm('Remover o monitoramento deste canal? Clipes e histórico serão mantidos.'))return;try{await api('/api/channels/'+c.id+'/remove','POST',{confirm:true});await refresh()}catch(e){notify(e.message,true)}}));card.append(actions);root.append(card)}
+}
+async function channelAction(channel,action){try{await api('/api/channels/'+channel.id+'/'+action,'POST',{});notify(action==='stop'?'Captura encerrando; esta live não será reiniciada.':'Estado do canal atualizado.');await refresh()}catch(e){notify(e.message,true)}}
+by('channelForm').addEventListener('submit',async e=>{e.preventDefault();const input=by('channelUrl');try{const result=await api('/api/channels','POST',{url:input.value.trim()});input.value='';notify('Canal cadastrado: '+result.display_name);await refresh()}catch(err){notify(err.message,true)}});
+
 async function resumeIfFallback(data){
  if(true)return;
  st.resumedLocal=true;
@@ -167,7 +181,7 @@ function update(data){st.snapshot=data;
     window.CortaLiveAndroid.rememberActive(JSON.stringify((data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).map(j=>j.url).slice(0,3)));
   }
  }catch(e){}
- /* Never start the same stream on two motors without confirmation. */ const jobs=data.jobs||[],clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);by('countRunning').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length+'/3';by('countClips').textContent=clips.length;by('clipsCount').textContent=clips.length;by('liveCount').textContent=jobs.filter(x=>ACTIVE.includes(x.state)).length;by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data)}
+ /* Never start the same stream on two motors without confirmation. */ const jobs=data.jobs||[],clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);const captures=Number(data.active_captures??jobs.filter(x=>ACTIVE.includes(x.state)&&x.state!=='QUEUED').length);by('countRunning').textContent=Math.min(3,captures)+'/3';by('countClips').textContent=clips.length;by('clipsCount').textContent=clips.length;by('liveCount').textContent=Math.min(3,captures);by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data);renderChannels(data)}
 function engineLabel(){
  const raw=window.CortaLiveAndroid?.backendName?.()||'Servidor remoto';
  return raw==='Termux'?'Termux local':raw==='Codespaces'?'Codespaces · nuvem':raw==='PC auxiliar'?'PC auxiliar':raw;
@@ -177,7 +191,7 @@ function updateEngineLabels(){
  if(by('engineLabel'))by('engineLabel').textContent=label;
  if(by('loginEngine'))by('loginEngine').textContent=label;
 }
-async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online')}catch(e){by('server').textContent='● Sem conexão';by('server').classList.remove('online');
+async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online')}catch(e){by('server').textContent='● Sem conexão';by('server').classList.remove('online');if(by('channelEngineNotice')){by('channelEngineNotice').textContent='Motor offline — monitoramento automático indisponível.';by('channelEngineNotice').classList.add('offline')}
  if(st.authed){by('formerror').textContent=e.message;st.failedRefresh++;if(st.failedRefresh>=3){
    st.failedRefresh=0;window.CortaLiveAndroid?.backendUnavailable?.();
  }}}finally{st.hasPending=false}}

@@ -26,6 +26,7 @@
       <button data-tab="monitor" class="selected" type="button">◉ Monitorar</button>
       <button data-tab="live" type="button">▣ Ao vivo <span id="liveCount">0</span></button>
       <button data-tab="clips" type="button">▸ Cortes <span id="clipsCount">0</span></button>
+      <button data-tab="channels" type="button">◎ Canais <span id="channelsCount">0</span></button>
       <button data-tab="cloud" type="button">☁ Nuvem</button>
     </nav>
     <section id="tab-monitor" class="tabpage">
@@ -50,6 +51,12 @@
       <div class="section-title"><div><h2>Seus cortes</h2><p>Assista, baixe, compartilhe ou exclua os clipes.</p></div><span id="total">0 vídeos</span><button id="showAllClips" type="button" class="subtle old-clips">Ver antigos</button></div>
       <div id="clips" class="clipgrid"><div class="empty">Os primeiros cortes aparecerão aqui quando forem gerados.</div></div>
     </section>
+    <section id="tab-channels" class="tabpage hidden">
+      <div class="section-title"><div><h2>Canais cadastrados</h2><p>O motor verifica os canais sem manter esta tela aberta. Detecção sujeita ao acesso real de cada plataforma.</p></div><strong id="channelCapacity">0/3 capturando</strong></div>
+      <div id="channelEngineNotice" class="channel-notice">Verificando motor…</div>
+      <form id="channelForm" class="new-live channel-form"><label for="channelUrl">ADICIONAR CANAL</label><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><p class="help">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</p></form>
+      <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
+    </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro"><h1>GitHub Codespaces</h1><p>Abra o motor na nuvem sem procurar nas configurações.</p></div>
       <article class="cloud-panel">
@@ -65,11 +72,11 @@
 </div>
 <section id="clipPlayer" class="clip-player hidden" role="dialog" aria-modal="true" aria-labelledby="clipPlayerTitle" aria-hidden="true">
   <div id="clipPlayerDialog" class="clip-player-dialog">
-    <header class="clip-player-header"><strong id="clipPlayerTitle"></strong><button id="clipPlayerClose" type="button" aria-label="Fechar player">✕</button></header>
+    <header class="clip-player-header"><div class="clip-player-heading"><strong id="clipPlayerTitle"></strong><small id="clipPlayerOrigin">Origem não identificada</small></div><button id="clipPlayerClose" type="button" aria-label="Fechar player">✕</button></header>
     <div class="clip-player-screen"><video id="clipPlayerVideo" controls playsinline preload="metadata"></video><div id="clipPlayerStatus" class="clip-player-status" role="status"></div></div>
     <div class="clip-player-tools"><div class="clip-player-transport"><button id="clipPlayerBack" type="button" aria-label="Voltar 10 segundos">↶ 10</button><button id="clipPlayerPlay" type="button" aria-label="Reproduzir ou pausar">▶ / ⏸</button><button id="clipPlayerForward" type="button" aria-label="Avançar 10 segundos">10 ↷</button><span id="clipPlayerTime">0:00 / 0:00</span></div>
       <input id="clipPlayerSeek" aria-label="Posição do vídeo" type="range" min="0" max="100" step="0.1" value="0">
-      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button></div>
+      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button><button id="clipPlayerShare" type="button">Compartilhar MP4</button><button id="clipPlayerDownload" type="button">Baixar MP4</button><button id="clipPlayerDelete" class="danger" type="button">Excluir clipe</button></div>
     </div>
   </div>
 </section>
