@@ -21,7 +21,7 @@ class LayoutV3Tests(unittest.TestCase):
                 ('right',.875,.264,.759,.161,.231,.206),720,True,False)
 
         self.assertIn('scale=720:486:force_original_aspect_ratio=increase',graph)
-        self.assertIn('crop=720:486:(iw-ow)/2:0',graph)
+        self.assertIn('crop=720:486:(iw-ow)/2:(ih-oh)/2',graph)
         self.assertIn('scale=-2:154',graph)
         self.assertIn('pad=720:154:(ow-iw)/2:0',graph)
         self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)

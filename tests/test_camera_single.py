@@ -124,6 +124,7 @@ class CameraSingleTests(unittest.TestCase):
                                                                   reaction_rectangle]), \
              patch("core.camera_single.sample_face_profile",
                    side_effect=[single_profile, reaction_profile]), \
+             patch("core.camera_single.camera_face_confidence", side_effect=[.0, .9]), \
              patch("core.camera_single.track_video", return_value=[(0, .5)]) as track:
             single = engine.automatic_camera_for_render([], "single.mkv", 0, 30)
             reaction = engine.automatic_camera_for_render([], "reaction.mkv", 0, 30)

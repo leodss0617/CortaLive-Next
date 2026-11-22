@@ -131,7 +131,7 @@ def sample_face_profile(source, start=0.0, duration=10.0, samples=5):
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     duration = max(0.0, float(duration))
     results = []
-    for fraction in (.08, .28, .5, .72, .92)[:max(1, int(samples))]:
+    for fraction in (.05, .2, .35, .5, .65, .8, .95)[:max(1, int(samples))]:
         offset = min(max(0.0, duration - .05), duration * fraction)
         cap.set(cv2.CAP_PROP_POS_MSEC, (float(start) + offset) * 1000)
         ok, frame = cap.read()
@@ -149,6 +149,57 @@ def sample_face_profile(source, start=0.0, duration=10.0, samples=5):
                             fw / gray.shape[1]))
     cap.release()
     return results
+
+
+def camera_face_confidence(source, camera_box, start=0.0, duration=10.0, samples=7):
+    """Return the fraction of sampled moments with a detected face in webcam box."""
+    import cv2
+
+    if not camera_box or len(camera_box) < 7:
+        return 0.0
+    cascade_file = resolve_haar_cascade(cv2)
+    if not cascade_file:
+        return 0.0
+    cascade = cv2.CascadeClassifier(cascade_file)
+    cap = cv2.VideoCapture(str(source))
+    if cascade.empty() or not cap.isOpened():
+        cap.release()
+        return 0.0
+    frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if frame_width <= 0 or frame_height <= 0:
+        cap.release()
+        return 0.0
+    x, y, width, height = map(float, camera_box[3:7])
+    x0 = max(0, round(x * frame_width))
+    y0 = max(0, round(y * frame_height))
+    x1 = min(frame_width, round((x + width) * frame_width))
+    y1 = min(frame_height, round((y + height) * frame_height))
+    if x1 - x0 < 24 or y1 - y0 < 24:
+        cap.release()
+        return 0.0
+
+    duration = max(0.0, float(duration))
+    moments = 7 if duration >= 30 else max(1, int(samples))
+    fractions = [0.05 + .9 * i / (moments - 1) for i in range(moments)] if moments > 1 else [.5]
+    present = 0
+    for fraction in fractions:
+        offset = min(max(0.0, duration - .05), duration * fraction)
+        cap.set(cv2.CAP_PROP_POS_MSEC, (float(start) + offset) * 1000)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        roi = frame[y0:y1, x0:x1]
+        scale = min(2.0, 640 / max(roi.shape[:2]))
+        if scale > 1:
+            roi = cv2.resize(roi, (round(roi.shape[1] * scale), round(roi.shape[0] * scale)),
+                             interpolation=cv2.INTER_CUBIC)
+        gray = cv2.equalizeHist(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY))
+        minimum = max(16, round(min(gray.shape[:2]) * .07))
+        faces = cascade.detectMultiScale(gray, 1.1, 3, minSize=(minimum, minimum))
+        present += bool(len(faces))
+    cap.release()
+    return present / max(1, len(fractions))
 
 
 def is_single_camera(face_samples, camera_box=None, min_face_width=.12):

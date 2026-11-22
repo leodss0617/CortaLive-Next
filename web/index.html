@@ -63,6 +63,16 @@
     <footer>Monitoramento real: somente declare uma live ativa após receber blocos de vídeo. Preview pode depender da plataforma. Grave apenas conteúdo que tenha autorização para usar.</footer>
   </main>
 </div>
+<section id="clipPlayer" class="clip-player hidden" role="dialog" aria-modal="true" aria-labelledby="clipPlayerTitle" aria-hidden="true">
+  <div id="clipPlayerDialog" class="clip-player-dialog">
+    <header class="clip-player-header"><strong id="clipPlayerTitle"></strong><button id="clipPlayerClose" type="button" aria-label="Fechar player">✕</button></header>
+    <div class="clip-player-screen"><video id="clipPlayerVideo" controls playsinline preload="metadata"></video><div id="clipPlayerStatus" class="clip-player-status" role="status"></div></div>
+    <div class="clip-player-tools"><div class="clip-player-transport"><button id="clipPlayerBack" type="button" aria-label="Voltar 10 segundos">↶ 10</button><button id="clipPlayerPlay" type="button" aria-label="Reproduzir ou pausar">▶ / ⏸</button><button id="clipPlayerForward" type="button" aria-label="Avançar 10 segundos">10 ↷</button><span id="clipPlayerTime">0:00 / 0:00</span></div>
+      <input id="clipPlayerSeek" aria-label="Posição do vídeo" type="range" min="0" max="100" step="0.1" value="0">
+      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button></div>
+    </div>
+  </div>
+</section>
 <script src="/app.js"></script>
 </body>
 </html>

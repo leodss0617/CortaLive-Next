@@ -185,10 +185,19 @@ def automatic_camera_for_render(files,intermediate,start=0,duration=10):
     """Keep reaction insets, but recognize a prominent full-frame speaker."""
     box=camera_for_render(files,intermediate,start,duration)
     from .camera_single import is_single_camera, sample_face_profile, track_video
-    profile=sample_face_profile(intermediate,start,duration)
-    if is_single_camera(profile,box):
+    profile=sample_face_profile(intermediate,start,duration,samples=7)
+    if box:
+        from .camera_single import camera_face_confidence
+        # A confirmed webcam face outranks larger incidental faces in gameplay.
+        # This is decided from the current footage, never from channel history.
+        if camera_face_confidence(intermediate,box,start,duration,samples=7) >= .4:
+            return box,None
+        # An empty or mostly empty reaction panel is worse than a stable view
+        # of the live content.
         return None,track_video(intermediate,start,duration)
-    return box,None
+    if is_single_camera(profile,None):
+        return None,track_video(intermediate,start,duration)
+    return None,None
 
 
 def manually_selected_camera(side,files,intermediate,start=0,duration=10):

@@ -160,23 +160,34 @@ def _detect_sample(src, start, duration, side, require_motion=True):
 
 
 def detect(src, start=0, duration=10, side=None):
-    """Return (side, center_x, center_y, x, y, width, height) in source units."""
-    primary = _detect_sample(src, start, duration, side)
-    if primary is None:
+    """Return a webcam box only when it stays stable across the whole clip.
+
+    Long cuts are sampled in seven windows from beginning through end. A
+    persistent change of side or position invalidates the fixed reaction crop
+    and lets the caller choose a content-based composition instead.
+    """
+    start = max(0.0, float(start))
+    duration = max(0.0, float(duration))
+    window = min(10.0, duration)
+    if window <= 0:
+        return None
+    count = 7 if duration >= 12 else 1
+    last_start = start + max(0.0, duration - window)
+    starts = [start + (last_start - start) * i / (count - 1)
+              for i in range(count)] if count > 1 else [start]
+    found = [_detect_sample(src, point, window, side) for point in starts]
+    valid = [item for item in found if item is not None]
+    if len(valid) < max(1, (count * 4 + 4) // 5):
         return None
 
-    # A single fixed crop is safe only while the rectangle stays in place.
-    # Seek to later windows without decoding the rest of a long clip.
-    offsets = []
-    if duration > 24:
-        offsets.append(duration/2-2)
-    if duration > 12:
-        offsets.append(duration-4)
-    direction, left, top, right, bottom = primary
-    for offset in offsets:
-        other = _detect_sample(src, start+offset, 4, direction, require_motion=False)
-        if other is None or max(abs(a-b) for a, b in zip(primary[1:], other[1:])) > .025:
-            return None
-        _, x0, y0, x1, y1 = other
-        left, top, right, bottom = max(left, x0), max(top, y0), min(right, x1), min(bottom, y1)
+    direction = valid[0][0]
+    if any(item[0] != direction for item in valid):
+        return None
+    coordinates = [item[1:] for item in valid]
+    center = tuple(statistics.median(row[i] for row in coordinates)
+                   for i in range(4))
+    if any(max(abs(value - target) for value, target in zip(row, center)) > .025
+           for row in coordinates):
+        return None
+    left, top, right, bottom = center
     return direction, (left+right)/2, (top+bottom)/2, left, top, right-left, bottom-top
