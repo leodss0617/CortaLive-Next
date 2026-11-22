@@ -639,6 +639,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,fmt,*args):print('HTTP',self.address_string(),fmt%args)
 
 
+def configure_service_logging():
+    import logging
+    from logging.handlers import RotatingFileHandler
+    try:max_bytes=max(1048576,min(104857600,int(os.environ.get('CORTALIVE_LOG_MAX_BYTES','5242880'))))
+    except (TypeError,ValueError):max_bytes=5242880
+    try:keep=max(1,min(10,int(os.environ.get('CORTALIVE_LOG_KEEP','3'))))
+    except (TypeError,ValueError):keep=3
+    logger=logging.getLogger('cortalive.service');logger.setLevel(logging.INFO);logger.propagate=False
+    handler=RotatingFileHandler(DATA/'engine.log',maxBytes=max_bytes,backupCount=keep,encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    logger.addHandler(handler)
+    class LogStream:
+        def __init__(self,level):self.level=level
+        def write(self,value):
+            for line in str(value).splitlines():
+                if line.strip():logger.log(self.level,line)
+            return len(value)
+        def flush(self):
+            for item in logger.handlers:item.flush()
+        def isatty(self):return False
+    sys.stdout=LogStream(logging.INFO);sys.stderr=LogStream(logging.ERROR)
+
+
 def main():
     a=argparse.ArgumentParser();a.add_argument('--host',default='0.0.0.0');a.add_argument('--port',type=int,default=8766);a.add_argument('--self-test',action='store_true');a.add_argument('--sample',help='Render a local authorized file for end-to-end test');o=a.parse_args()
     if o.sample:
@@ -649,6 +672,7 @@ def main():
         exe('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',(j,p.as_uri(),'local','ANALYZING','Teste com vídeo local',now,now,1,check_media(p),0))
         c=render_clip(j,[p],65,offset=0,seconds=min(50,check_media(p)));logjob(j,'DONE','Teste concluído')
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
+    configure_service_logging()
     # Recover interrupted live sessions after Termux:Boot or an engine restart.
     exe('UPDATE jobs SET state="STOPPED",message="Parado antes de reiniciar" WHERE stop=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
     exe('UPDATE jobs SET state="QUEUED",message="Retomando captura após reinício" WHERE stop=0 AND state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')

@@ -4,7 +4,7 @@ O serviço CortaLive mantém cadastros e transmissões no banco SQLite `next.sql
 
 ## Iniciar e supervisionar
 
-No Termux, execute `bash ~/CortaLive-Next/scripts/termux-server.sh start`. O script inicia o motor uma vez, ativa o watchdog e solicita `termux-wake-lock`. Use `status` para ver motor e watchdog e `stop` para parar ambos. Logs em `~/.cortalive-termux` giram ao atingir 5 MiB; `CORTALIVE_LOG_KEEP` e `CORTALIVE_LOG_MAX_BYTES` configuram retenção/tamanho.
+No Termux, execute `bash ~/CortaLive-Next/scripts/termux-server.sh start`. O script inicia o motor uma vez, ativa o watchdog e solicita `termux-wake-lock`. Use `status` para ver motor e watchdog e `stop` para parar ambos. Logs do motor (`engine.log`), watchdog e inicialização em `~/.cortalive-termux` giram ao atingir 5 MiB; `CORTALIVE_LOG_KEEP` e `CORTALIVE_LOG_MAX_BYTES` configuram retenção/tamanho.
 
 Para iniciar após reinicialização, instale Termux:Boot compatível pela fonte oficial do Termux, abra o app uma vez e execute `bash ~/CortaLive-Next/scripts/install-termux-boot.sh`. Isso instala somente um iniciador em `~/.termux/boot`; desinstalar ou desativar Termux:Boot interrompe a inicialização automática.
 
