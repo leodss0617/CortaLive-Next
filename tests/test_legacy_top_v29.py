@@ -24,7 +24,10 @@ class LegacyTopOnly(unittest.TestCase):
  def test_landscape_still_uses_original_lower_panel(self):
   with patch('core.layout_v3.video_size',return_value=(1920,1080)):
    graph=filter_graph('landscape.mp4',camera=('left',.12,.14,0,0,.28,.33),width=540)
-  self.assertIn('[bottomfgsource]scale=540:576:force_original_aspect_ratio=decrease',graph)
+  self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
+  self.assertIn('pad=720:640',graph)
+  self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
+  self.assertNotIn('boxblur',graph)
   self.assertNotIn('[base][top]overlay=0:0',graph)
 
 if __name__=='__main__':unittest.main()

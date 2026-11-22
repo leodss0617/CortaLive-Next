@@ -8,11 +8,36 @@ class LayoutV3Tests(unittest.TestCase):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):
             graph=filter_graph('test.mp4',('left',.12,.16),720,True,True)
         self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
-        self.assertIn('movie=brand_strip.png,scale=720:182',graph)
-        self.assertIn('[topfgsource]scale=720:692:force_original_aspect_ratio=decrease',graph)
-        self.assertIn('[bottomfgsource]scale=720:406:force_original_aspect_ratio=decrease',graph)
+        self.assertIn('movie=brand_strip.png,scale=-2:154',graph)
+        self.assertIn('scale=720:486:force_original_aspect_ratio=increase',graph)
+        self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
+        self.assertNotIn('boxblur',graph)
         self.assertIn('ass=subtitles.ass[out]',graph)
         self.assertNotIn('colorkey',graph)
+
+    def test_reaction_uses_exact_contiguous_panels_without_blurred_backdrops(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('reaction.mp4',
+                ('right',.875,.264,.759,.161,.231,.206),720,True,False)
+
+        self.assertIn('scale=720:486:force_original_aspect_ratio=increase',graph)
+        self.assertIn('crop=720:486:(iw-ow)/2:0',graph)
+        self.assertIn('scale=-2:154',graph)
+        self.assertIn('pad=720:154:(ow-iw)/2:0',graph)
+        self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
+        self.assertIn('pad=720:640:(ow-iw)/2:(oh-ih)/2',graph)
+        self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
+        self.assertNotIn('boxblur',graph)
+        self.assertNotIn('force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos',graph.split('[cam]')[1].split('[top]')[0])
+
+    def test_reaction_canvas_stays_720x1280_when_other_quality_is_requested(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('reaction.mp4',
+                ('right',.875,.264,.759,.161,.231,.206),1080,True,False)
+
+        self.assertIn('scale=720:486:',graph)
+        self.assertIn('pad=720:640:',graph)
+        self.assertNotIn('scale=1080:',graph)
 
     def test_vertical_without_detected_panels_is_not_double_composed(self):
         with patch('core.layout_v3.video_size',return_value=(720,1280)),\

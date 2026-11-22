@@ -100,8 +100,8 @@ def create(url):
 
 
 def set_camera(jid,value):
-    if value not in ('auto','left','right','full'):
-        raise ValueError('Escolha câmera automática, esquerda, direita ou vídeo completo')
+    if value not in ('auto','left','right','full','single'):
+        raise ValueError('Escolha câmera automática, esquerda, direita, vídeo completo ou câmera única')
     if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
     exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
     return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
@@ -181,6 +181,16 @@ def camera_for_render(files, intermediate, start=0, duration=10, side=None):
     return detect(intermediate,start=start,duration=duration,side=side)
 
 
+def automatic_camera_for_render(files,intermediate,start=0,duration=10):
+    """Keep reaction insets, but recognize a prominent full-frame speaker."""
+    box=camera_for_render(files,intermediate,start,duration)
+    from .camera_single import is_single_camera, sample_face_profile, track_video
+    profile=sample_face_profile(intermediate,start,duration)
+    if is_single_camera(profile,box):
+        return None,track_video(intermediate,start,duration)
+    return box,None
+
+
 def manually_selected_camera(side,files,intermediate,start=0,duration=10):
     found=camera_for_render(files,intermediate,start,duration,side=side)
     if found:return found
@@ -189,11 +199,12 @@ def manually_selected_camera(side,files,intermediate,start=0,duration=10):
             0. if side=='left' else 1.-width,.10,width,.30)
 
 
-def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False):
+def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,face_track=None):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
                         width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
-                        with_logo=with_logo,with_subtitles=with_subtitles)
+                        with_logo=with_logo,with_subtitles=with_subtitles,
+                        face_track=face_track)
 
 
 def transcribe(src):
@@ -285,11 +296,18 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box=None
-            if mode in ('left','right'):
+            box=None;face_track=None
+            if mode=='single':
+                from .layout_v3 import video_size
+                source_width,source_height=video_size(intermediate)
+                if source_width>source_height:
+                    from .camera_single import track_video
+                    face_track=track_video(intermediate,start,duration)
+            elif mode in ('left','right'):
                 box=manually_selected_camera(mode,files,intermediate,start,duration)
             elif mode!='full':
-                box=camera_for_render(files,intermediate,start,duration)
+                box,face_track=automatic_camera_for_render(files,intermediate,
+                                                            start,duration)
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
@@ -298,7 +316,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
-            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),with_logo=(scratch/'logo.png').is_file())
+            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
+                                  with_logo=(scratch/'logo.png').is_file(),
+                                  face_track=face_track)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'

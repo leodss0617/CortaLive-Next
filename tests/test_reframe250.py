@@ -33,7 +33,9 @@ class FFmpegWebcamTests(unittest.TestCase):
         self.assertIn("[camraw]crop=652:420:0:0[cam]",graph)
         self.assertIn("[bottom]",graph)
         self.assertIn("force_original_aspect_ratio=decrease",graph)
-        self.assertIn("boxblur",graph)
+        self.assertIn("scale=720:486:force_original_aspect_ratio=increase",graph)
+        self.assertIn("pad=720:640:(ow-iw)/2:(oh-ih)/2",graph)
+        self.assertNotIn("boxblur",graph)
     def test_quality_prefers_1080(self):
         import inspect
         self.assertIn("1080p,720p,best",inspect.getsource(engine.find_source))

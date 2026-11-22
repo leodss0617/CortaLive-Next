@@ -44,7 +44,7 @@ if(ACTIVE.includes(j.state)){
 }else foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
 card.append(foot);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
-const modes=[['auto','Automático'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
+const modes=[['auto','Automático'],['single','Câmera única · acompanhar rosto'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
 for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
 select.value=j.camera||'auto';select.disabled=!ACTIVE.includes(j.state);
 select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/camera','POST',{camera:select.value});notify('Enquadramento atualizado para os próximos cortes.')}catch(e){notify(e.message,true)}});

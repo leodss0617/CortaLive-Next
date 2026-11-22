@@ -14,7 +14,11 @@ def detect(source):
         cap=cv2.VideoCapture(str(source))
         if not cap.isOpened():
             return None
-        cascade=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
+        from .camera_single import resolve_haar_cascade
+        cascade_file=resolve_haar_cascade(cv2)
+        if not cascade_file:
+            cap.release();return None
+        cascade=cv2.CascadeClassifier(cascade_file)
         if cascade.empty():
             cap.release();return None
         hits=[]

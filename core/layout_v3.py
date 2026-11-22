@@ -2,6 +2,8 @@
 from __future__ import annotations
 import json, math, subprocess, statistics
 from pathlib import Path
+from .camera_single import (crop_geometry, crop_x_expression,
+                           detect_content_bounds)
 
 BRAND_STRIP = Path(__file__).resolve().parent.parent / "assets" / "brand_strip.png"
 # Native aspect ratio of brand_strip.png.
@@ -69,14 +71,24 @@ def _camera_crop(camera,w,h):
     return f'crop={right-left}:{bottom-top}:{left}:{top}'
 
 
-def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False):
+def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False,
+                 face_track=None):
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
     split_live = h<=w*1.32 and camera and camera[0] in ('left','right')
     brand_strip = split_live and with_logo and BRAND_STRIP.is_file()
 
-    if h>w*1.32:
+    if face_track and h<=w*1.32:
+        content=detect_content_bounds(source) or (0,h)
+        content_top,content_bottom=content
+        content_h=max(2,content_bottom-content_top)
+        crop_w,crop_h=crop_geometry(w,content_h)
+        crop_y=content_top+(content_h-crop_h)//2
+        x=crop_x_expression(face_track)
+        graph=(f'[0:v]fps=24,crop={crop_w}:{crop_h}:{x}:{crop_y},'
+               f'scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[pre]')
+    elif h>w*1.32:
         # Preserve the bottom of an already composed portrait clip.
         from .legacy_top_v29 import detect_existing_top
         legacy=detect_existing_top(source)
@@ -92,33 +104,42 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
             graph=(f'[0:v]fps=24,scale={width}:{height}:flags=lanczos,'
                    f'setsar=1,format=yuv420p[pre]')
     elif split_live:
-        upper=round(height*.40/2)*2
-        lower=height-upper
+        # Reaction has a fixed three-panel delivery contract at 720x1280.
+        width,height=720,1280
+        upper,band,lower=486,154,640
         if brand_strip:
-            band=round(width*BRAND_HEIGHT/BRAND_WIDTH/2)*2
-            # Reserve contiguous space for the original frame below the strip.
-            # For narrow inputs keep at least 40% of the height for the webcam.
-            lower=min(lower-band, math.ceil(width*h/w/2)*2)
-            upper=height-band-lower
-
-        graph=(f'[0:v]fps=24,split=2[camraw][game];'
-               f'[camraw]{_camera_crop(camera,w,h)}[cam];'
-               f'{_panel("cam","top",width,upper)};'
-               f'{_panel("game","bottom",width,lower)};')
-        if brand_strip:
-            graph+=(f'movie=brand_strip.png,scale={width}:{band}:flags=lanczos,'
-                    f'setsar=1,format=yuv420p[brandstrip];'
-                    f'[top][brandstrip][bottom]vstack=inputs=3[pre]')
+            bg_color='0x1e4862'
+            graph=(f'[0:v]fps=24,split=2[camraw][game];'
+                   f'[camraw]{_camera_crop(camera,w,h)}[cam];'
+                   f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
+                   f'crop={width}:{upper}:(iw-ow)/2:0,setsar=1,format=yuv420p[top];'
+                   f'[game]format=yuv444p,scale={width}:{lower}:'
+                   f'force_original_aspect_ratio=decrease:flags=lanczos,setsar=1,'
+                   f'pad={width}:{lower}:(ow-iw)/2:(oh-ih)/2:color=0x101010,'
+                   f'format=yuv420p[bottom];'
+                   f'movie=brand_strip.png,scale=-2:{band}:flags=lanczos,setsar=1,'
+                   f'format=yuv444p,pad={width}:{band}:(ow-iw)/2:0:color={bg_color},'
+                   f'format=yuv420p[brandstrip];'
+                   f'[top][brandstrip][bottom]vstack=inputs=3[pre]')
         else:
-            graph+='[top][bottom]vstack=inputs=2[pre]'
+            graph=(f'[0:v]fps=24,split=2[camraw][game];'
+                   f'[camraw]{_camera_crop(camera,w,h)}[cam];'
+                   f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
+                   f'crop={width}:{upper}:(iw-ow)/2:0,setsar=1,format=yuv420p[top];'
+                   f'[game]format=yuv444p,scale={width}:{lower}:'
+                   f'force_original_aspect_ratio=decrease:flags=lanczos,setsar=1,'
+                   f'pad={width}:{lower}:(ow-iw)/2:(oh-ih)/2:color=0x101010,'
+                   f'format=yuv420p[bottom];'
+                   f'color=c=0x101010:s={width}x{band}:r=24,format=yuv420p[brandstrip];'
+                   f'[top][brandstrip][bottom]vstack=inputs=3[pre]')
     else:
         graph=(f'[0:v]fps=24,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
 
     label='pre'
     if with_logo and not brand_strip:
-        logo_width=round(width*.195)
-        margin=round(width*.024)
+        logo_width=round(width*.23)
+        margin=round(width*.04)
         graph+=(f';movie=logo.png,format=rgba,scale={logo_width}:-2[logo];'
                 f'[{label}][logo]overlay=W-w-{margin}:{margin}:format=auto[branded]')
         label='branded'

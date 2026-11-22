@@ -49,7 +49,10 @@ class Features(unittest.TestCase):
   self.assertIn('crop=720:1280',normal)
   self.assertNotIn('boxblur',normal)
   self.assertNotIn('vstack',normal)
-  self.assertIn('vstack=inputs=2',streamer)
+  self.assertIn('vstack=inputs=3',streamer)
+  self.assertIn('scale=720:486:force_original_aspect_ratio=increase',streamer)
+  self.assertIn('pad=720:640',streamer)
+  self.assertNotIn('boxblur',streamer)
   self.assertIn('ass=subtitles.ass',streamer)
 
 if __name__=='__main__':unittest.main()
