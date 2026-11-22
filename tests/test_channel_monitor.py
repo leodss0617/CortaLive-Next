@@ -1,5 +1,8 @@
+import concurrent.futures
 import sqlite3
 import tempfile
+import threading
+import queue
 import unittest
 from pathlib import Path
 
@@ -169,6 +172,32 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(tuple(row), ('old', '', ''))
         columns = {x[1] for x in self.conn.execute('pragma table_info(clips)')}
         self.assertTrue({'source_channel_id','source_name','source_platform','source_stream_id','source_date'} <= columns)
+
+    def test_isolated_capture_queue_never_runs_more_than_three_streams(self):
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+        release = threading.Event()
+        entered = queue.Queue()
+        def capture(index):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            entered.put(index)
+            release.wait(timeout=5)
+            with lock:
+                active -= 1
+            return index
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as workers:
+            futures = [workers.submit(capture, i) for i in range(5)]
+            first = [entered.get(timeout=2) for _ in range(3)]
+            self.assertEqual(first, [0, 1, 2])
+            self.assertEqual(peak, 3)
+            release.set()
+            self.assertEqual([f.result(timeout=3) for f in futures], list(range(5)))
+        self.assertEqual(peak, 3)
+        self.assertEqual(active, 0)
 
     def test_more_than_three_channels_can_be_registered_and_queued(self):
         for name in ('one', 'two', 'three', 'four'):
