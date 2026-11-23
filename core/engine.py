@@ -260,12 +260,12 @@ def manually_selected_camera(side,files,intermediate,start=0,duration=10):
             0. if side=='left' else 1.-width,.10,width,.30)
 
 
-def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,face_track=None):
+def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,face_track=None,single_camera=False):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
                         width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
                         with_logo=with_logo,with_subtitles=with_subtitles,
-                        face_track=face_track)
+                        face_track=face_track,single_camera=single_camera)
 
 
 def transcribe(src):
@@ -380,7 +380,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
                                   with_logo=(scratch/'logo.png').is_file(),
-                                  face_track=face_track)
+                                  face_track=face_track,
+                                  single_camera=(mode=='single' or
+                                                 (mode=='auto' and box is None and bool(face_track))))
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
