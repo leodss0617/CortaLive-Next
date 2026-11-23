@@ -47,6 +47,31 @@ class LayoutV3Tests(unittest.TestCase):
         self.assertNotIn('crop=',graph)
         self.assertIn('scale=720:1280',graph)
 
+    def test_camera_only_places_separate_logo_and_stacked_platforms(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('camera.mp4',None,720,True,False,
+                               single_camera=True)
+        self.assertIn('crop=296:260:0:6',graph)
+        self.assertIn('scale=244:-2:flags=lanczos',graph)
+        self.assertIn('overlay=29:H-h-29:format=auto[socialized]',graph)
+        self.assertIn('[socialized][logo]overlay=W-w-29:29',graph)
+        self.assertNotIn('vstack=inputs=3',graph)
+        self.assertIn('crop=720:1280',graph)
+
+    def test_camera_only_without_branding_does_not_add_socials(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('camera.mp4',None,720,False,False,
+                               single_camera=True)
+        self.assertNotIn('socialicons',graph)
+        self.assertNotIn('movie=logo.png',graph)
+
+    def test_reaction_layout_does_not_duplicate_socials_or_corner_logo(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('reaction.mp4',('left',.12,.16),720,True,False)
+        self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
+        self.assertNotIn('socialicons',graph)
+        self.assertNotIn('movie=logo.png',graph)
+
     def test_game_only_fills_frame(self):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):
             graph=filter_graph('game.mp4',None,1080,False,False)
