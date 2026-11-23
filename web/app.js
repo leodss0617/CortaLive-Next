@@ -155,7 +155,8 @@ playerVideo.addEventListener('error',async()=>{try{const r=await fetch(playerVid
 function clipSourceName(clip){const value=String(clip.source_name||'').trim();return !value||value==='Origem não identificada'?'Origem desconhecida':value}
 function clipPlatformName(clip){const value=String(clip.source_platform||'').trim().toLowerCase();return ({kick:'Kick',twitch:'Twitch',youtube:'YouTube',tiktok:'TikTok'})[value]|| (value?value[0].toUpperCase()+value.slice(1):'Plataforma desconhecida')}
 function clipDate(clip){const value=Number(clip.source_date)||Number(clip.created);return value>0?new Date(value*1000).toLocaleDateString():'Data desconhecida'}
-function renderClips(data){const clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);const sig=JSON.stringify([st.showOldClips,...clips.map(c=>[c.id,c.title,c.duration,c.score,c.transcript?.length||0,c.source_name,c.source_platform,c.source_date,c.created])]);if(sig===st.clipFingerprint)return;st.clipFingerprint=sig;
+function showClipsUnavailable(){st.clipFingerprint='';if(by('clips'))by('clips').replaceChildren(el('div','Não foi possível carregar os cortes. Verifique a conexão com o motor e tente novamente.','empty clip-load-error'));if(by('total'))by('total').textContent='Indisponível';if(by('countClips'))by('countClips').textContent='—';if(by('menuClipsCount'))by('menuClipsCount').textContent='—'}
+function renderClips(data){if(!Array.isArray(data.clips)){showClipsUnavailable();return}const clips=data.clips.filter(c=>st.showOldClips||Number(c.score)>85);const sig=JSON.stringify([st.showOldClips,...clips.map(c=>[c.id,c.title,c.duration,c.score,c.transcript?.length||0,c.source_name,c.source_platform,c.source_date,c.created])]);if(sig===st.clipFingerprint)return;st.clipFingerprint=sig;
  const root=by('clips');root.replaceChildren();if(!clips.length){root.append(el('div','Ainda não há cortes salvos. Marque cenas enquanto assiste ou aguarde a análise.','empty'));return}
  for(const c of clips){
   const card=el('article',null,'clip'),vsrc='/api/clips/'+c.id+'/video',preview=btn('▶','clip-preview',e=>openClipPlayer(c,e.currentTarget));preview.setAttribute('aria-label','Reproduzir '+(c.title||'clipe'));preview.dataset.clipId=c.id;card.append(preview);
@@ -200,7 +201,7 @@ function update(data){st.snapshot=data;
     window.CortaLiveAndroid.rememberActive(JSON.stringify((data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).map(j=>j.url).slice(0,3)));
   }
  }catch(e){}
- /* Never start the same stream on two motors without confirmation. */ const jobs=data.jobs||[],clips=(data.clips||[]).filter(c=>st.showOldClips||Number(c.score)>85);const captures=Number(data.active_captures??jobs.filter(x=>ACTIVE.includes(x.state)&&x.state!=='QUEUED').length);by('countRunning').textContent=Math.min(3,captures)+'/3';by('countClips').textContent=clips.length;if(by('clipsCount'))by('clipsCount').textContent=clips.length;by('menuClipsCount').textContent=Number(data.total_clips??(data.clips||[]).length);by('menuLiveCount').textContent=Math.min(3,captures);by('liveCount').textContent=Math.min(3,captures);by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));by('total').textContent=clips.length+' vídeos';renderJobs(data);renderPreviews(data);renderClips(data);renderChannels(data)}
+ /* Never start the same stream on two motors without confirmation. */ const jobs=data.jobs||[],hasClips=Array.isArray(data.clips),clips=hasClips?data.clips.filter(c=>st.showOldClips||Number(c.score)>85):[];const captures=Number(data.active_captures??jobs.filter(x=>ACTIVE.includes(x.state)&&x.state!=='QUEUED').length);by('countRunning').textContent=Math.min(3,captures)+'/3';by('countClips').textContent=hasClips?clips.length:'—';if(by('clipsCount'))by('clipsCount').textContent=hasClips?clips.length:'—';by('menuClipsCount').textContent=hasClips?Number(data.total_clips??data.clips.length):'—';by('menuLiveCount').textContent=Math.min(3,captures);by('seconds').textContent=fmt(jobs.reduce((a,j)=>a+(j.seconds||0),0));renderJobs(data);renderPreviews(data);renderClips(data);if(hasClips)by('total').textContent=clips.length+' vídeos';renderChannels(data)}
 function engineLabel(){
  const raw=window.CortaLiveAndroid?.backendName?.()||'Servidor remoto';
  return raw==='Termux'?'Termux local':raw==='Codespaces'?'Codespaces · nuvem':raw==='PC auxiliar'?'PC auxiliar':raw;
@@ -210,10 +211,22 @@ function updateEngineLabels(){
  if(by('engineLabel'))by('engineLabel').textContent=label;
  if(by('loginEngine'))by('loginEngine').textContent=label;
 }
-async function refresh(){if(st.hasPending)return;st.hasPending=true;try{const data=await api('/api/status');ready();update(data);st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online')}catch(e){by('server').textContent='● Sem conexão';by('server').classList.remove('online');for(const id of ['countRunning','countClips','menuLiveCount','menuClipsCount','menuChannelsCount','channelCapacity'])if(by(id))by(id).textContent='—';if(by('renderProgress')){by('renderProgress').replaceChildren(el('span','Motor offline — estado da edição indisponível.'));by('renderProgress').classList.remove('hidden')}if(by('channelEngineNotice')){by('channelEngineNotice').textContent='Motor offline — monitoramento automático indisponível.';by('channelEngineNotice').classList.add('offline')}
- if(st.authed){by('formerror').textContent=e.message;st.failedRefresh++;if(st.failedRefresh>=3){
-   st.failedRefresh=0;window.CortaLiveAndroid?.backendUnavailable?.();
- }}}finally{st.hasPending=false}}
+async function refresh(){
+ if(st.hasPending)return;
+ st.hasPending=true;
+ let data;
+ try{data=await api('/api/status')}
+ catch(e){
+   by('server').textContent='● Sem conexão';by('server').classList.remove('online');
+   for(const id of ['countRunning','menuLiveCount','menuClipsCount','menuChannelsCount','channelCapacity'])if(by(id))by(id).textContent='—';
+   showClipsUnavailable();
+   if(by('renderProgress')){by('renderProgress').replaceChildren(el('span','Motor offline — estado da edição indisponível.'));by('renderProgress').classList.remove('hidden')}
+   if(by('channelEngineNotice')){by('channelEngineNotice').textContent='Motor offline — monitoramento automático indisponível.';by('channelEngineNotice').classList.add('offline')}
+   if(st.authed){by('formerror').textContent=e.message;st.failedRefresh++;if(st.failedRefresh>=3){st.failedRefresh=0;window.CortaLiveAndroid?.backendUnavailable?.()}}
+   return;
+ }finally{st.hasPending=false}
+ ready();st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online');update(data)
+}
 updateEngineLabels();
 by('loginform').addEventListener('submit',async e=>{
  e.preventDefault();by('loginerror').textContent='';

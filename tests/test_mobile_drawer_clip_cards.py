@@ -53,6 +53,18 @@ class MobileDrawerClipCardTests(unittest.TestCase):
         self.assertNotIn('.clip .clip-meta{grid-area:metadata', css)
         self.assertIn('grid-template-areas:"preview info"', css)
 
+    def test_removed_live_counter_cannot_abort_successful_api_render(self):
+        script = (ROOT / 'web/app.js').read_text()
+        self.assertNotIn("by('liveCount')", script)
+        self.assertIn("by('menuLiveCount').textContent", script)
+        self.assertIn("renderClips(data)", script)
+
+    def test_api_failure_is_reported_as_unavailable_not_zero_clips(self):
+        script = (ROOT / 'web/app.js').read_text()
+        self.assertIn('Não foi possível carregar os cortes', script)
+        self.assertIn("by('total').textContent='Indisponível'", script)
+        self.assertIn("st.clipFingerprint=''", script)
+
     def test_large_clip_player_contract_remains_present(self):
         html = (ROOT / 'web/index.html').read_text()
         for element in ('clipPlayer', 'clipPlayerVideo', 'clipPlayerClose', 'clipPlayerSeek', 'clipPlayerFullscreen'):
