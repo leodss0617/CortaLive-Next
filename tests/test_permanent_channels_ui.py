@@ -19,6 +19,16 @@ class PermanentChannelsUiTests(unittest.TestCase):
         for item in ('renderChannels(data)', '/api/channels', 'clipPlayerOrigin', 'clipPlayerShare', 'clipPlayerDownload', 'clipPlayerDelete'):
             self.assertIn(item, html + script)
 
+    def test_waiting_channel_has_exact_message_neutral_badge_and_mobile_layout(self):
+        script = (ROOT / 'web/app.js').read_text()
+        style = (ROOT / 'web/style.css').read_text()
+        self.assertIn("c.state==='WAITING'", script)
+        self.assertIn('Esperando a live começar', script)
+        self.assertIn("WAITING:'Aguardando'", script)
+        self.assertIn('.state.WAITING{background:#2b3c55;color:#c5d9f4}', style)
+        self.assertIn('.state.ERROR{background:#502831;color:#ffafb6}', style)
+        self.assertIn('@media(max-width:620px)', style)
+
     def test_android_share_and_download_use_the_existing_native_file_bridge(self):
         source = (ROOT / 'android/app/src/main/java/br/com/cortalive/next/MainActivity.java').read_text()
         self.assertIn('shareClip(String id){fetchClip(id,false);}', source)

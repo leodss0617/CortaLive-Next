@@ -58,6 +58,54 @@ class ChannelMonitorTests(unittest.TestCase):
         provider._extract = lambda url: {'id': 'broadcast-id', 'is_live': False}
         self.assertEqual(provider.inspect({'url': 'https://kick.com/demo'}), {'online': False})
 
+    def test_kick_not_currently_live_download_error_is_offline_only_for_exact_condition(self):
+        import yt_dlp
+        provider = YtDlpProvider()
+        provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('[kick:live] The channel is not currently live'))
+        self.assertEqual(provider.inspect({'url': 'https://kick.com/demo', 'platform': 'kick'}), {'online': False})
+        provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('[kick:live] Unable to download webpage: HTTP Error 502'))
+        with self.assertRaisesRegex(yt_dlp.utils.DownloadError, 'HTTP Error 502'):
+            provider.inspect({'url': 'https://kick.com/demo', 'platform': 'kick'})
+        provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('[twitch:stream] The channel is not currently live'))
+        with self.assertRaises(yt_dlp.utils.DownloadError):
+            provider.inspect({'url': 'https://twitch.tv/demo', 'platform': 'twitch'})
+
+    def test_offline_waiting_live_and_finished_live_states_are_exposed_by_api(self):
+        cid = self.add('coringa')
+        self.conn.execute("UPDATE channels SET state='ERROR',error='stale extractor error',failures=2 WHERE id=?", (cid,))
+        self.conn.commit()
+        offline = self.monitor.check(cid, now=100)
+        channel = next(c for c in self.monitor.list() if c['id'] == cid)
+        self.assertEqual(offline['state'], 'WAITING')
+        self.assertEqual(channel['state'], 'WAITING')
+        self.assertEqual(channel['error'], '')
+        self.provider.state[cid] = {'online': True, 'stream_id': 'live-api'}
+        def enqueue(payload):
+            job_id = 'api-live-job'
+            self.conn.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)", (job_id, payload['channel_url'], payload['platform'], 'QUEUED', '', 200, 200, 0, 0, 0))
+            self.conn.commit()
+            return job_id
+        self.monitor.enqueue = enqueue
+        live = self.monitor.check(cid, now=200)
+        self.conn.execute("UPDATE jobs SET state='CAPTURING',seconds=15 WHERE id='api-live-job'")
+        self.conn.commit()
+        channel = next(c for c in self.monitor.list() if c['id'] == cid)
+        self.assertEqual(live['state'], 'QUEUED')
+        self.assertEqual(channel['state'], 'CAPTURING')
+        self.conn.execute("UPDATE jobs SET state='DONE' WHERE id='api-live-job'")
+        self.conn.commit()
+        self.provider.state[cid] = {'online': False}
+        ended = self.monitor.check(cid, now=300)
+        channel = next(c for c in self.monitor.list() if c['id'] == cid)
+        self.assertEqual(ended['state'], 'WAITING')
+        self.assertEqual(channel['state'], 'WAITING')
+        self.assertEqual(channel['error'], '')
+        self.assertEqual(channel['failures'], 0)
+        self.assertGreater(channel['next_poll'], 300)
+
     def test_channel_resolution_does_not_use_transmission_id_as_channel_identity(self):
         provider = YtDlpProvider()
         provider._extract = lambda url: {'id': 'current-broadcast', 'uploader_id': 'stable-channel-id', 'uploader': 'Demo'}
@@ -163,6 +211,19 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(row['error'], 'limite temporário')
         self.assertEqual(row['failures'], 1)
         self.assertGreaterEqual(row['next_poll'], 160)
+
+    def test_kick_network_download_error_remains_error_in_channel_api_state(self):
+        import yt_dlp
+        cid = self.add('coringa')
+        provider = YtDlpProvider()
+        provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('[kick:live] Unable to download webpage: HTTP Error 502'))
+        self.monitor.provider = provider
+        with self.assertRaisesRegex(yt_dlp.utils.DownloadError, 'HTTP Error 502'):
+            self.monitor.check(cid, now=100)
+        channel = next(c for c in self.monitor.list() if c['id'] == cid)
+        self.assertEqual(channel['state'], 'ERROR')
+        self.assertIn('HTTP Error 502', channel['error'])
 
     def test_existing_clip_rows_survive_origin_migration_as_unknown(self):
         self.conn.execute("INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript) VALUES ('old','old-job','old.mp4','legado',90,12,1,'')")

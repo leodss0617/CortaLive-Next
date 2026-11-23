@@ -153,3 +153,5 @@ body.drawer-open{overflow:hidden;overscroll-behavior:none}
  .clip-actions{align-self:end;gap:4px}.clip .clip-actions .btn,.clip .clip-actions a{font-size:10px;padding:7px 8px}
 }
 @media(max-width:360px){.server-status{max-width:27vw}.topbar{gap:4px}.brand{gap:5px}.brand small{letter-spacing:1px}.clip{grid-template-columns:minmax(72px,28%) minmax(0,1fr);column-gap:7px}.clip-actions{gap:3px}.clip .clip-actions .btn,.clip .clip-actions a{font-size:9px;padding:6px}}
+/* Channel monitoring status colors: offline is neutral, real errors are visible. */
+.state.WAITING{background:#2b3c55;color:#c5d9f4}.state.ERROR{background:#502831;color:#ffafb6}.channel-waiting{margin:8px 0;color:#c5d9f4;font-size:12px}
