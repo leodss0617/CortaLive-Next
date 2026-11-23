@@ -91,9 +91,10 @@ cp -p "$LIVE/core/engine.py" "$BACKUP/engine.py"
 echo "5/6 Reiniciando somente após parada segura pelo supervisor."
 STOP_STARTED=1
 bash "$LIVE/scripts/termux-server.sh" stop
+# Marque antes da primeira cópia: se uma das cópias falhar, o backup será restaurado.
+INSTALLED=1
 cp -p "$STAGE/layout_v3.py" "$LIVE/core/layout_v3.py"
 cp -p "$STAGE/engine.py" "$LIVE/core/engine.py"
-INSTALLED=1
 (cd "$LIVE" && python -m compileall -q core/layout_v3.py core/engine.py)
 # O teste de regressão da identidade usa as fontes do motor instalado.
 (cd "$LIVE" && PYTHONPATH="$LIVE" python -m unittest discover -s "$SYNC/tests" -p "test_layout_v3.py" -q)
