@@ -91,7 +91,7 @@ def ensure_schema(conn):
 class YtDlpProvider:
     """Best-effort extractor polling. Platform APIs still require real auth validation."""
     @staticmethod
-    def _is_kick_offline_error(exc, platform):
+    def _is_kick_offline_error(exc, platform, handle=None):
         """Recognize only Kick's explicit offline DownloadError, never generic failures."""
         if platform != 'kick':
             return False
@@ -102,7 +102,9 @@ class YtDlpProvider:
         if not isinstance(exc, yt_dlp.utils.DownloadError):
             return False
         message = str(getattr(exc, 'msg', '') or exc).strip()
-        return bool(re.fullmatch(r'(?:ERROR:\s*)?\[kick:live\]\s+The channel is not currently live\.?', message, re.IGNORECASE))
+        channel = re.escape(str(handle or ''))
+        channel_prefix = rf'(?:\s+{channel}:)?' if channel else ''
+        return bool(re.fullmatch(rf'(?:ERROR:\s*)?\[kick:live\]{channel_prefix}\s+The channel is not currently live\.?', message, re.IGNORECASE))
 
     def _extract(self, url):
         try:
@@ -127,7 +129,7 @@ class YtDlpProvider:
         try:
             info = self._extract(channel['url'])
         except Exception as exc:
-            if self._is_kick_offline_error(exc, channel.get('platform')):
+            if self._is_kick_offline_error(exc, channel.get('platform'), channel.get('handle')):
                 return {'online': False}
             raise
         if isinstance(info, dict) and info.get('entries') is not None:

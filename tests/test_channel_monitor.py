@@ -62,8 +62,15 @@ class ChannelMonitorTests(unittest.TestCase):
         import yt_dlp
         provider = YtDlpProvider()
         provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('ERROR: [kick:live] coringa: The channel is not currently live'))
+        self.assertEqual(provider.inspect({'url': 'https://kick.com/coringa', 'platform': 'kick', 'handle': 'coringa'}), {'online': False})
+        provider._extract = lambda url: (_ for _ in ()).throw(
             yt_dlp.utils.DownloadError('[kick:live] The channel is not currently live'))
-        self.assertEqual(provider.inspect({'url': 'https://kick.com/demo', 'platform': 'kick'}), {'online': False})
+        self.assertEqual(provider.inspect({'url': 'https://kick.com/demo', 'platform': 'kick', 'handle': 'demo'}), {'online': False})
+        provider._extract = lambda url: (_ for _ in ()).throw(
+            yt_dlp.utils.DownloadError('[kick:live] another-channel: The channel is not currently live'))
+        with self.assertRaises(yt_dlp.utils.DownloadError):
+            provider.inspect({'url': 'https://kick.com/demo', 'platform': 'kick', 'handle': 'demo'})
         provider._extract = lambda url: (_ for _ in ()).throw(
             yt_dlp.utils.DownloadError('[kick:live] Unable to download webpage: HTTP Error 502'))
         with self.assertRaisesRegex(yt_dlp.utils.DownloadError, 'HTTP Error 502'):
