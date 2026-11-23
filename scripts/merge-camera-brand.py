@@ -65,24 +65,64 @@ def append_parameter(source, function):
 
 def modify_layout(source):
     source = append_parameter(source, "filter_graph")
-    if "socialicons" in source:
-        if "single_camera" not in source:
-            raise ValueError("Marca parcial detectada no layout")
-        return source
-    if source.count("    label='pre'") != 1 or "split_live =" not in source or "BRAND_STRIP" not in source:
-        raise ValueError("Estrutura do layout local não reconhecida")
-    block = """    """ + MARKER + """
-    if with_logo and BRAND_STRIP.is_file() and (single_camera or bool(face_track)) and not split_live:
-        icons_width=max(2,2*round(width*.34/2))
-        margin=round(width*.04)
-        graph+=(f';movie=brand_strip.png,crop=296:260:0:6,'
-                f'scale={icons_width}:-2:flags=lanczos,format=rgba[socialicons];'
-                f'[{label}][socialicons]overlay={margin}:H-h-{margin}:'
-                f'format=auto[socialized]')
-        label='socialized'
-"""
-    source=source.replace("    label='pre'\n","    label='pre'\n"+block,1)
-    return source
+    tree = ast.parse(source)
+    functions = [node for node in tree.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and node.name == "filter_graph"]
+    if len(functions) != 1:
+        raise ValueError("Não encontrei uma função filter_graph única")
+    function = functions[0]
+    args = function.args.posonlyargs + function.args.args + function.args.kwonlyargs
+    if MARKER in source:
+        if any(arg.arg == "single_camera" for arg in args) and "socialicons" in source:
+            return source
+        raise ValueError("Marca parcial detectada no layout")
+
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    if "BRAND_STRIP" not in names:
+        raise ValueError("Símbolo BRAND_STRIP não encontrado no layout")
+    modes = []
+    for node in ast.walk(function):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id in ("reaction", "split_live"):
+                    modes.append(target.id)
+    modes = list(dict.fromkeys(modes))
+    if len(modes) != 1:
+        raise ValueError("Modo de reação não reconhecido em filter_graph")
+    literals = [node.value for node in ast.walk(function)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    if not any("[bottom]" in value for value in literals) or not any(
+            "[top]" in value and "vstack=inputs=3" in value for value in literals):
+        raise ValueError("Composição superior/inferior da reação não reconhecida")
+    returns = [node for node in ast.walk(function) if isinstance(node, ast.Return)]
+    nested_lines = {line for node in ast.walk(function)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node is not function
+                    for line in range(node.lineno, node.end_lineno + 1)}
+    returns = [node for node in returns if node.lineno not in nested_lines]
+    if len(returns) != 1:
+        raise ValueError("Ponto de saída de filter_graph não é único")
+
+    mode = modes[0]
+    block = '''{MARKER}
+if with_logo and BRAND_STRIP.is_file() and (single_camera or bool(face_track)) and not {mode}:
+    icons_width=max(2,2*round(width*.34/2))
+    margin=round(width*.04)
+    graph+=(f';movie=brand_strip.png,crop=296:260:0:6,'
+            f'scale={icons_width}:-2:flags=lanczos,format=rgba[socialicons];'
+            f'[{{label}}][socialicons]overlay={{margin}}:H-h-{{margin}}:'
+            f'format=auto[socialized]')
+    label="socialized"
+'''.replace("{MARKER}", MARKER).replace("{mode}", mode)
+    lines = source.splitlines(keepends=True)
+    offset = sum(len(line) for line in lines[:returns[0].lineno - 1])
+    return_line = lines[returns[0].lineno - 1]
+    indentation = return_line[:len(return_line) - len(return_line.lstrip())]
+    block = "\n".join(indentation + line if line else line
+                        for line in block.split("\n")) + "\n"
+    return source[:offset] + block + source[offset:]
 
 
 def modify_engine(source):
@@ -90,10 +130,24 @@ def modify_engine(source):
     source = insert_keyword_in_call(
         source, "filter_graph", within="ffmpeg_filter",
         keyword="single_camera", expression="single_camera")
+    tree = ast.parse(source)
+    render = [node for node in tree.body
+              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and node.name == "render_clip"]
+    if len(render) != 1:
+        raise ValueError("Não encontrei uma função render_clip única")
+    local_names = {node.id for node in ast.walk(render[0]) if isinstance(node, ast.Name)}
+    local_names.update(arg.arg for arg in render[0].args.posonlyargs
+                       + render[0].args.args + render[0].args.kwonlyargs)
+    if "mode" in local_names and "box" in local_names and "face_track" in local_names:
+        single_expression = "(mode=='single' or (mode=='auto' and box is None and bool(face_track)))"
+    elif "render_mode" in local_names and "mode" in local_names and "face_track" in local_names:
+        single_expression = "(render_mode=='single' and (mode=='single' or (mode=='auto' and bool(face_track))))"
+    else:
+        raise ValueError("Modo de câmera não reconhecido em render_clip")
     source = insert_keyword_in_call(
         source, "ffmpeg_filter", within="render_clip",
-        keyword="single_camera",
-        expression="(mode=='single' or (mode=='auto' and box is None and bool(face_track)))")
+        keyword="single_camera", expression=single_expression)
     return source
 
 
