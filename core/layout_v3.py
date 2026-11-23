@@ -72,12 +72,15 @@ def _camera_crop(camera,w,h):
 
 
 def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False,
-                 face_track=None):
+                 face_track=None,single_camera=False):
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
     split_live = h<=w*1.32 and camera and camera[0] in ('left','right')
     brand_strip = split_live and with_logo and BRAND_STRIP.is_file()
+    # Camera-only clips keep the main image full-height; reaction clips retain
+    # the approved three-panel composition and its central branding strip.
+    single_branding = not split_live and (single_camera or bool(face_track))
 
     if face_track and h<=w*1.32:
         content=detect_content_bounds(source) or (0,h)
@@ -137,6 +140,17 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
 
     label='pre'
+    if single_branding and with_logo and BRAND_STRIP.is_file():
+        # The existing identity asset has Kick, TikTok and Twitch stacked on
+        # its left side. Reuse that region without duplicating its right logo.
+        # Keep the CLIPESD.S.S logo separate in the upper-right corner.
+        icons_width=max(2, 2*round(width*.34/2))
+        margin=round(width*.04)
+        graph+=(f';movie=brand_strip.png,crop=296:260:0:6,'
+                f'scale={icons_width}:-2:flags=lanczos,format=rgba[socialicons];'
+                f'[{label}][socialicons]overlay={margin}:H-h-{margin}:'
+                f'format=auto[socialized]')
+        label='socialized'
     if with_logo and not brand_strip:
         logo_width=round(width*.23)
         margin=round(width*.04)
