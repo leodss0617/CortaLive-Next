@@ -11,7 +11,7 @@
 <div class="shell">
   <header class="topbar">
     <div class="brand"><div class="brand-icon">▶</div><div><strong>Corta<span>Live</span></strong><small>NEXT · STUDIO</small></div></div>
-    <div class="server-status" id="server">● Conectando…</div><button class="settings-gear" type="button" id="openEngineMenu" aria-label="Motores" title="Ligar Codespaces ou usar outro computador">⚡</button><button class="settings-gear" type="button" id="openSettings" aria-label="Configurações">⚙</button>
+    <div class="topbar-actions"><div class="server-status" id="server">● Conectando…</div><button class="settings-gear engine-menu-button" type="button" id="openEngineMenu" aria-label="Motores" title="Ligar Codespaces ou usar outro computador">⚡</button><button class="menu-toggle" type="button" id="menuButton" aria-label="Abrir menu" aria-controls="sideDrawer" aria-expanded="false"><span></span><span></span><span></span></button></div>
   </header>
   <section id="login" class="login-card hidden">
     <div class="login-symbol">🔐</div><h1>Conectar ao CortaLive</h1>
@@ -22,13 +22,6 @@
   </section>
   <main id="main" class="hidden">
     <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
-    <nav class="tabs" aria-label="Navegação do CortaLive">
-      <button data-tab="monitor" class="selected" type="button">◉ Monitorar</button>
-      <button data-tab="live" type="button">▣ Ao vivo <span id="liveCount">0</span></button>
-      <button data-tab="clips" type="button">▸ Cortes <span id="clipsCount">0</span></button>
-      <button data-tab="channels" type="button">◎ Canais <span id="channelsCount">0</span></button>
-      <button data-tab="cloud" type="button">☁ Nuvem</button>
-    </nav>
     <section id="tab-monitor" class="tabpage">
       <div class="intro"><h1>Monitorar lives</h1><p>Até 3 transmissões ao mesmo tempo.</p></div>
       <form id="startform" class="new-live">
@@ -69,6 +62,18 @@
     <div id="toast" class="toast hidden" role="status"></div>
     <footer>Monitoramento real: somente declare uma live ativa após receber blocos de vídeo. Preview pode depender da plataforma. Grave apenas conteúdo que tenha autorização para usar.</footer>
   </main>
+  <div id="menuBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="sideDrawer" class="side-drawer hidden" role="dialog" aria-modal="true" aria-label="Navegação principal" aria-hidden="true" tabindex="-1">
+    <div class="drawer-heading"><strong>CortaLive</strong><button id="menuClose" type="button" aria-label="Fechar menu">✕</button></div>
+    <nav class="drawer-nav" aria-label="Seções do aplicativo">
+      <button type="button" data-menu-tab="monitor"><span class="drawer-icon">◉</span><span>Monitorar lives</span></button>
+      <button type="button" data-menu-tab="live"><span class="drawer-icon">▣</span><span>Ao vivo</span><span id="menuLiveCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="clips"><span class="drawer-icon">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="channels"><span class="drawer-icon">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="cloud"><span class="drawer-icon">☁</span><span>Nuvem</span></button>
+    </nav>
+    <div class="drawer-footer"><button type="button" id="openSettings"><span class="drawer-icon">⚙</span><span>Configurações</span></button></div>
+  </aside>
 </div>
 <section id="clipPlayer" class="clip-player hidden" role="dialog" aria-modal="true" aria-labelledby="clipPlayerTitle" aria-hidden="true">
   <div id="clipPlayerDialog" class="clip-player-dialog">

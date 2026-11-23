@@ -67,8 +67,9 @@ def qry(sql,params=(),one=False):
 def exe(sql,params=()):
     with LOCK:
         c=db()
-        try: c.execute(sql,params);c.commit()
-        finally: c.close()
+        try:
+            result=c.execute(sql,params);c.commit();return result.rowcount
+        finally:c.close()
 
 
 def logjob(jid,state=None,message=None,segments=None,seconds=None):
@@ -333,10 +334,11 @@ def make_ass(lines,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with RENDER_LOCK:
+        if cancel_event is not None and cancel_event.is_set():return None
         cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
         listfile=scratch/'concat.txt'
@@ -402,6 +404,11 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
                     proc=subprocess.Popen(cmd,cwd=scratch,stdout=subprocess.DEVNULL,stderr=log)
                     deadline=time.monotonic()+max(160,duration*2.5)
                     while proc.poll() is None:
+                        if cancel_event is not None and cancel_event.is_set():
+                            proc.terminate()
+                            try:proc.wait(timeout=6)
+                            except subprocess.TimeoutExpired:proc.kill()
+                            return 'cancelled'
                         if priority=='auto' and queue.manual_pending():
                             proc.terminate()
                             try:proc.wait(timeout=6)
@@ -420,15 +427,18 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None):
                                     queue.update_progress(min(99,percent))
                             except OSError:pass
                         time.sleep(2)
+                    if cancel_event is not None and cancel_event.is_set():return 'cancelled'
                     return proc.returncode
+            if cancel_event is not None and cancel_event.is_set():return None
             result=encode(mobile)
-            if result=='interrupted':return None
+            if result in ('interrupted','cancelled'):return None
             if result!=0 and mobile:result=encode(False)
-            if result=='interrupted':return None
+            if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
                 reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
+            if cancel_event is not None and cancel_event.is_set():return None
             staged.replace(output)
             text=' '.join(x[2] for x in lines).strip()
             title=smart_title(lines,manual)
@@ -620,6 +630,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if stream: channel_monitor().stop_current(stream['channel_id'])
             else: exe('UPDATE jobs SET stop=1,updated=? WHERE id=?',(time.time(),jid))
             return self.out(200,{'ok':True})
+        if re.fullmatch(r'/api/marks/[a-f0-9]{32}/cancel',path):
+            from . import render_queue_v28 as queue
+            result=queue.cancel_manual(path.split('/')[3])
+            if not result.get('cancelled'):
+                return self.out(409,{'error':result.get('reason','Esta edição não está mais cancelável')})
+            return self.out(202 if result.get('state')=='cancelling' else 200,result)
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/rename',path):
             cid=path.split('/')[3]
             title=b.get('title','')

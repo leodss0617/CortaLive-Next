@@ -15,13 +15,51 @@ _keys=set()
 _serial=itertools.count()
 _started=False
 _engine=None
-_current={'kind':None,'job_id':None,'progress':0,'note':''}
+_current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
 MAX_AUTO_PENDING=1
 
 def snapshot():
     with _guard:
-        return {'current':dict(_current),'queued':len(_heap),
-                'manual_queued':sum(t[2][0]=='manual' for t in _heap)}
+        current={k:v for k,v in _current.items() if k!='cancel_event'}
+        tasks=[{'kind':task[0], 'task_id':task[2] if task[0]=='manual' else None,
+                'job_id':task[1], 'cancelable':task[0]=='manual'}
+               for _,_,task in sorted(_heap)]
+        return {'current':current,'queued':len(_heap),
+                'manual_queued':sum(t[2][0]=='manual' for t in _heap),
+                'tasks':tasks}
+
+
+def _mark_transition(engine,mark_id,status,note,expected):
+    states=tuple(expected)
+    placeholders=','.join('?' for _ in states)
+    return engine.exe('UPDATE marks SET status=?,note=? WHERE id=? AND status IN ('+placeholders+')',
+                      (status,note,mark_id,*states))
+
+
+def cancel_manual(task_id):
+    # Only a manual mark in this render queue is cancelable; live jobs are untouched.
+    engine=_engine
+    if engine is None:return {'cancelled':False,'reason':'Motor de edição indisponível'}
+    with _condition:
+        current=(_current.get('kind')=='manual' and _current.get('task_id')==task_id)
+        queued_index=next((i for i,entry in enumerate(_heap)
+                           if entry[2][0]=='manual' and entry[2][2]==task_id),None)
+        if not current and queued_index is None:
+            return {'cancelled':False,'reason':'Esta marcação não está mais cancelável'}
+        expected=('pending','rendering') if current else ('pending',)
+        if not _mark_transition(engine,task_id,'cancelled','Cancelado pelo usuário',expected):
+            return {'cancelled':False,'reason':'A marcação já terminou ou mudou de estado'}
+        if current:
+            event=_current.get('cancel_event')
+            if event:event.set()
+            _current['cancel_requested']=True
+            _current['cancelable']=False
+            return {'cancelled':True,'state':'cancelling'}
+        entry=_heap.pop(queued_index)
+        heapq.heapify(_heap)
+        _keys.discard(entry[2][0]+':'+entry[2][2])
+        _condition.notify_all()
+        return {'cancelled':True,'state':'cancelled'}
 
 def update_progress(percent,note=''):
     with _guard:
@@ -97,31 +135,37 @@ def _worker():
             while not _heap:_condition.wait()
             _,_,task=heapq.heappop(_heap)
             kind,jid,ident,files,offset,duration,score=task
-            _current={'kind':kind,'job_id':jid,'progress':0,
-                      'note':'Preparando marcação' if kind=='manual' else 'Preparando corte automático'}
+            cancel_event=threading.Event()
+            _current={'kind':kind,'task_id':ident if kind=='manual' else None,
+                      'job_id':jid,'progress':0,
+                      'note':'Preparando marcação' if kind=='manual' else 'Preparando corte automático',
+                      'cancelable':kind=='manual','cancel_requested':False,
+                      'cancel_event':cancel_event}
         e=_engine
         try:
             if kind=='manual':
-                row=e.qry('SELECT status FROM marks WHERE id=?',(ident,),True)
-                if not row or row['status']!='pending':continue
-                e.exe('UPDATE marks SET status="rendering",note="Preparando vídeo" WHERE id=?',(ident,))
+                if not _mark_transition(e,ident,'rendering','Preparando vídeo',('pending',)):
+                    continue
             else:
                 # Do not take time away from a new manual mark.
                 if e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,)):
                     continue
             result=e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
-                                 manual=(kind=='manual'),priority=kind)
+                                 manual=(kind=='manual'),priority=kind,
+                                 cancel_event=cancel_event if kind=='manual' else None)
             if kind=='manual':
-                if result:
-                    e.exe('UPDATE marks SET status="done",clip_id=?,note=? WHERE id=?',
+                if cancel_event.is_set():
+                    _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('rendering',))
+                elif result:
+                    e.exe('UPDATE marks SET status="done",clip_id=?,note=? WHERE id=? AND status="rendering"',
                           (result,f'Clipe salvo ({round(duration)}s)',ident))
                 else:
-                    e.exe('UPDATE marks SET status="pending",note=? WHERE id=?',
+                    e.exe('UPDATE marks SET status="pending",note=? WHERE id=? AND status="rendering"',
                           ('A edição foi interrompida; será tentada novamente',ident))
         except Exception as exc:
             message=(str(exc).splitlines()[-1] if str(exc) else type(exc).__name__)[:200]
-            if kind=='manual':
-                e.exe('UPDATE marks SET status="error",note=? WHERE id=?',(message,ident))
+            if kind=='manual' and not cancel_event.is_set():
+                e.exe('UPDATE marks SET status="error",note=? WHERE id=? AND status="rendering"',(message,ident))
             try:
                 folder=e.DATA/'sessions'/jid
                 folder.mkdir(parents=True,exist_ok=True)
@@ -131,7 +175,8 @@ def _worker():
         finally:
             with _condition:
                 _keys.discard(f'{kind}:{ident}' if kind=='manual' else f'auto:{jid}:{ident}')
-                _current={'kind':None,'job_id':None,'progress':0,'note':''}
+                _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'',
+                          'cancelable':False,'cancel_requested':False,'cancel_event':None}
 
 def recover(job_id,include_errors=False):
     """Find recordings preserved on disk and requeue manually marked moments.

@@ -14,7 +14,7 @@ class PermanentChannelsUiTests(unittest.TestCase):
     def test_channel_screen_and_modal_actions_are_in_app(self):
         html = (ROOT / 'web/index.html').read_text()
         script = (ROOT / 'web/app.js').read_text()
-        for item in ('data-tab="channels"', 'id="channelForm"', 'id="channelCapacity"'):
+        for item in ('data-menu-tab="channels"', 'id="channelForm"', 'id="channelCapacity"'):
             self.assertIn(item, html)
         for item in ('renderChannels(data)', '/api/channels', 'clipPlayerOrigin', 'clipPlayerShare', 'clipPlayerDownload', 'clipPlayerDelete'):
             self.assertIn(item, html + script)

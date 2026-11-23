@@ -1,0 +1,64 @@
+from html.parser import HTMLParser
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Elements(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.ids = set(); self.buttons = []; self.nav_count = 0
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if attrs.get('id'): self.ids.add(attrs['id'])
+        if tag == 'button': self.buttons.append(attrs)
+        if tag == 'nav' and 'tabs' in attrs.get('class', '').split(): self.nav_count += 1
+
+
+class MobileDrawerClipCardTests(unittest.TestCase):
+    def test_drawer_replaces_the_horizontal_tabs_and_contains_all_destinations(self):
+        html = (ROOT / 'web/index.html').read_text()
+        parser = Elements(); parser.feed(html)
+        self.assertEqual(parser.nav_count, 0)
+        for element in ('menuButton', 'menuBackdrop', 'sideDrawer', 'openSettings', 'menuClipsCount', 'menuChannelsCount'):
+            self.assertIn(element, parser.ids)
+        script = (ROOT / 'web/app.js').read_text()
+        for name in ('monitor', 'live', 'clips', 'channels', 'cloud'):
+            self.assertIn(f'data-menu-tab="{name}"', html)
+        self.assertIn('cortalive.activeTab', script)
+        self.assertIn('closeDrawer(true)', script)
+        self.assertIn("e.target===by('menuBackdrop')", script)
+        self.assertIn('window.addEventListener(\'popstate\'', script)
+
+    def test_render_progress_clears_when_queue_is_empty_and_never_calls_auto_manual(self):
+        script = (ROOT / 'web/app.js').read_text()
+        block = script.split('function renderJobs', 1)[1].split('function compactName', 1)[0]
+        self.assertIn("progress.replaceChildren()", block)
+        self.assertIn("progress.classList.add('hidden')", block)
+        self.assertIn("task.kind==='manual'", block)
+        self.assertIn("Number(task.progress)>0", block)
+        self.assertIn('Cancelar edição', script)
+        self.assertIn("/api/marks/", script)
+
+    def test_clip_card_has_distinct_wrapping_metadata_and_keeps_actions(self):
+        script = (ROOT / 'web/app.js').read_text()
+        self.assertIn('clip-info', script)
+        for field in ('clip-streamer', 'clip-title', 'clip-origin', 'clip-date', 'clip-duration', 'clip-score'):
+            self.assertIn(field, script)
+        for action in ('↓ Baixar', 'Compartilhar', 'Renomear', 'Excluir'):
+            self.assertIn(action, script)
+        css = (ROOT / 'web/style.css').read_text()
+        self.assertRegex(css, r'\.clip-info\{[^}]*min-width:0')
+        self.assertIn('overflow-wrap:anywhere', css)
+        self.assertNotIn('.clip .clip-meta{grid-area:metadata', css)
+        self.assertIn('grid-template-areas:"preview info"', css)
+
+    def test_large_clip_player_contract_remains_present(self):
+        html = (ROOT / 'web/index.html').read_text()
+        for element in ('clipPlayer', 'clipPlayerVideo', 'clipPlayerClose', 'clipPlayerSeek', 'clipPlayerFullscreen'):
+            self.assertIn(f'id="{element}"', html)
+        self.assertIn('playsinline', html)
+
+
+if __name__ == '__main__':
+    unittest.main()
