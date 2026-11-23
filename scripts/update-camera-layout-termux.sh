@@ -33,12 +33,13 @@ git -C "$SYNC" pull --ff-only origin main
 git -C "$SYNC" cat-file -e "$COMMIT^{commit}"
 git -C "$SYNC" diff "$COMMIT^" "$COMMIT" -- core/layout_v3.py core/engine.py > "$PATCH"
 [ -s "$PATCH" ] || { echo "Patch não encontrado."; exit 1; }
+ALREADY_APPLIED=0
 if (cd "$LIVE" && git apply -R --check "$PATCH" 2>/dev/null); then
-  echo "Essa atualização já está instalada. Não foi preciso reiniciar."
-  exit 0
+  ALREADY_APPLIED=1
+  echo "Código atualizado já está no disco; ainda será conferido se o motor precisa reiniciar."
 fi
 echo "2/6 Conferindo personalizações do código local."
-if ! (cd "$LIVE" && git apply --check "$PATCH"); then
+if [ "$ALREADY_APPLIED" = 0 ] && ! (cd "$LIVE" && git apply --check "$PATCH"); then
   echo "BLOQUEADO: alterações locais impedem aplicar o patch com segurança. Motor não reiniciado."
   exit 2
 fi
@@ -80,8 +81,10 @@ trap rollback EXIT
 echo "5/6 Parando motor pelo supervisor (com verificação de segurança)."
 bash "$LIVE/scripts/termux-server.sh" stop
 STOPPED=1
-(cd "$LIVE" && git apply --check "$PATCH" && git apply "$PATCH")
-UPDATED=1
+if [ "$ALREADY_APPLIED" = 0 ]; then
+  (cd "$LIVE" && git apply --check "$PATCH" && git apply "$PATCH")
+  UPDATED=1
+fi
 (cd "$LIVE" && python -m compileall -q core/layout_v3.py core/engine.py)
 (cd "$LIVE" && PYTHONPATH="$LIVE" python -m unittest discover -s "$SYNC/tests" -p test_layout_v3.py -q)
 echo "6/6 Iniciando motor atualizado."
