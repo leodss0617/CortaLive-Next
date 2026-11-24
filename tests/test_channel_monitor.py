@@ -103,6 +103,7 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(classify_extractor_error(TimeoutError('timed out'), 'twitch')['kind'], 'transient')
         self.assertEqual(classify_extractor_error(RuntimeError('HTTP Error 429: Too Many Requests'), 'youtube')['kind'], 'transient')
         self.assertEqual(classify_extractor_error(RuntimeError('HTTP Error 503: unavailable'), 'tiktok')['kind'], 'transient')
+        self.assertEqual(classify_extractor_error(RuntimeError("Unable to download JSON metadata: Failed to resolve 'kick.com' (No address associated with hostname)"), 'kick')['kind'], 'transient')
         self.assertEqual(classify_extractor_error(RuntimeError('Sign in to confirm your age'), 'youtube')['kind'], 'permanent')
         self.assertEqual(classify_extractor_error(socket.gaierror('temporary DNS failure'), 'kick')['kind'], 'transient')
         self.assertEqual(classify_extractor_error(ssl.SSLError('TLS handshake failed'), 'kick')['kind'], 'transient')
@@ -152,6 +153,16 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(channel['state'], 'WAITING')
         self.assertEqual(channel['error'], '')
         self.assertEqual(self.conn.execute('select count(*) from channels').fetchone()[0], 1)
+
+    def test_list_sanitizes_legacy_network_error_as_reconnecting(self):
+        cid = self.add('brabox')
+        self.conn.execute("UPDATE channels SET state='ERROR',error=? WHERE id=?", (
+            'ConnectionResetError: Connection reset by peer at https://example.invalid/?access_token=secret', cid))
+        self.conn.commit()
+        channel = next(c for c in self.monitor.list() if c['id'] == cid)
+        self.assertEqual(channel['state'], 'RECONNECTING')
+        self.assertEqual(channel['error'], 'Verificando conexão. Nova tentativa automática')
+        self.assertNotIn('secret', channel['error'])
 
     def test_web_channel_copy_is_short_portuguese_and_does_not_render_diagnostics(self):
         source = (Path(__file__).parents[1] / 'web' / 'app.js').read_text(encoding='utf-8')
