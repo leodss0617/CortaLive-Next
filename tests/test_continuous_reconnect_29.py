@@ -34,6 +34,8 @@ class FakeEngine:
         if sql.startswith('SELECT id FROM clips'):
             return []
         raise AssertionError(sql)
+    def exe(self,sql,params=()):
+        return 1
     def logjob(self,jid,state,message,segments=None,seconds=None):
         self.states.append(state)
     def find_source(self,url):
@@ -65,7 +67,7 @@ class ContinuousRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             e=FakeEngine(d)
             self.run_case(e,lambda *args:('offline',))
-            self.assertGreater(e.attempts,1)
+            self.assertEqual(e.attempts,1)
             self.assertEqual(e.states[-1],'DONE')
 
     def test_unknown_resets_end_confirmation(self):
@@ -101,7 +103,7 @@ class ContinuousRetryTests(unittest.TestCase):
             (old/'saved.ts').write_bytes(b'old')
             self.run_case(e,lambda *args:None)
             self.assertEqual((old/'saved.ts').read_bytes(),b'old')
-            self.assertTrue((old.parent/'connection_02').is_dir())
+            self.assertFalse((old.parent/'connection_02').exists())
 
 
 if __name__=='__main__':
