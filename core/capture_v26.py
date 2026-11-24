@@ -12,6 +12,7 @@ import time
 
 ACTIVE=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")
 STALL_SECONDS=115
+PROGRESS_STALE_SECONDS=35
 END_CONFIRM_SECONDS=30
 PROBE_TIMEOUT=30
 def retry_delay(attempt):
@@ -76,7 +77,7 @@ def segment_order(path):
     except ValueError:return (0,0)
 
 
-def restore_timeline(folder,engine,job):
+def restore_timeline(folder,engine,job,reconcile=False):
     """Preserve known offsets, including pruned segments. Never invent a playable gap."""
     folder=Path(folder)
     ledger=folder/'capture-timeline.json'
@@ -87,6 +88,16 @@ def restore_timeline(folder,engine,job):
             p=Path(item['path'])
             if not p.is_relative_to(folder) or not math.isfinite(float(item['dur'])) or float(item['dur'])<=0:
                 raise ValueError('Histórico de captura inválido')
+        if reconcile:
+            known={item['path'] for item in records}
+            last=max((segment_order(item['path']) for item in records),default=(0,0))
+            for p in sorted(folder.glob('connection_*/seg_*.ts'),key=segment_order):
+                if str(p) in known or segment_order(p)<=last:continue
+                try:duration=engine.check_media(p)
+                except Exception:continue
+                if duration>=3 and math.isfinite(duration):
+                    records.append({'path':str(p),'dur':duration,'score':0,
+                                    'connection':p.parent.name,'received_at':p.stat().st_mtime})
         return records
     # Legacy captures only have the aggregate DB duration and retained media.
     records=[]
@@ -94,7 +105,7 @@ def restore_timeline(folder,engine,job):
         try:duration=engine.check_media(p)
         except Exception:continue
         if duration>=3 and math.isfinite(duration):
-            records.append({'path':str(p),'dur':duration,'score':0,'connection':p.parent.name})
+            records.append({'path':str(p),'dur':duration,'score':0,'connection':p.parent.name,'received_at':p.stat().st_mtime})
     missing=max(0.,float(job.get('seconds',0) or 0)-sum(x['dur'] for x in records))
     if missing>0.05:
         records.insert(0,{'path':str(folder/'.unavailable-history'),'dur':missing,
@@ -120,8 +131,13 @@ def segment_count(records):
 
 def changed_files(paths,previous):
     """Partial TS growth counts as live progress, not just finalized segments."""
-    snapshot=tuple((str(p),p.stat().st_size) for p in paths if p.exists())
-    return (snapshot!=previous),snapshot
+    items=[]
+    for p in paths:
+        try:items.append((str(p),p.stat().st_size))
+        except FileNotFoundError:continue
+    snapshot=tuple(items)
+    old=dict(previous)
+    return any(size>old.get(name,0) for name,size in snapshot),snapshot
 
 def close_process(proc,seconds=5):
     if proc is None:return
@@ -138,7 +154,7 @@ def run_capture(jid,engine):
     e=engine
     job=e.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
     folder=e.DATA/'sessions'/jid;folder.mkdir(parents=True,exist_ok=True)
-    history=[];completed=restore_timeline(folder,e,job)
+    history=[];completed=restore_timeline(folder,e,job,reconcile=True)
     centers=set(range(len(completed)))
     all_seconds=sum(float(x['dur']) for x in completed)
     lastclip=all_seconds if completed else -999
@@ -155,7 +171,7 @@ def run_capture(jid,engine):
         score,dur=e.score_segment(path,history)
         if dur<3:return False
         if not math.isfinite(dur):return False
-        completed.append({'path':str(path),'score':score,'dur':dur,'connection':path.parent.name})
+        completed.append({'path':str(path),'score':score,'dur':dur,'connection':path.parent.name,'received_at':time.time()})
         try:save_timeline(folder,completed)
         except Exception:
             completed.pop()
@@ -187,7 +203,7 @@ def run_capture(jid,engine):
         attempt+=1
         # Before reopening media, honor a confirmed end or a different broadcast.
         # A positive first observation must be confirmed before recording more.
-        evidence=probe_broadcast(job,e,jid) if attempt>1 else None
+        evidence=probe_broadcast(job,e,jid) if attempt>1 or completed else None
         if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
             stopped=True;break
         if end_check.observe(evidence,time.monotonic()):
@@ -207,12 +223,14 @@ def run_capture(jid,engine):
         e.logjob(jid,'CONNECTING' if attempt==1 else 'RECONNECTING',
                  'Conectando à live' if attempt==1 else f'Reconectando à transmissão • tentativa {attempt}')
         src=encoder=None
+        created_part=False
         ingested=0;why='sem dados';log=None
         try:
             ref,piped=e.find_source(job['url'])
             if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
                 stopped=True;break
             part.mkdir(exist_ok=False)
+            created_part=True
             log=(part/'capture.log').open('ab')
             if piped:
                 src=subprocess.Popen(ref,stdout=subprocess.PIPE,stderr=log)
@@ -232,15 +250,24 @@ def run_capture(jid,engine):
                      '-reset_timestamps','1',str(part/'seg_%06d.ts')]
             encoder=subprocess.Popen(command,stdin=stdin,stdout=subprocess.DEVNULL,stderr=log)
             if src and src.stdout:src.stdout.close()
-            last_bytes=time.monotonic();snapshot=()
+            last_bytes=time.monotonic();snapshot=();stale=False
             while True:
                 if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
                     stopped=True;why='parado pelo usuário';break
                 segments=sorted(part.glob('seg_*.ts'))
                 updated,snapshot=changed_files(segments,snapshot)
-                if updated:last_bytes=time.monotonic()
+                if updated:
+                    last_bytes=time.monotonic()
+                    if stale:
+                        stale=False
+                        e.logjob(jid,'CAPTURING','Recebendo vídeo novamente',segment_count(completed),round(all_seconds,1))
+                elif not stale and time.monotonic()-last_bytes>PROGRESS_STALE_SECONDS:
+                    stale=True
+                    e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
                 for seg in segments[:-1]:
                     if ingest(seg):ingested+=1
+                if stale and ingested and not updated:
+                    e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
                 if encoder.poll() is not None:
                     why=f'captura interrompida (FFmpeg retornou {encoder.returncode})'
                     break
@@ -258,16 +285,20 @@ def run_capture(jid,engine):
             close_process(encoder)
             close_process(src)
             if log:log.close()
-            for segment in sorted(part.glob('seg_*.ts'),key=segment_order):
+            for segment in sorted(part.glob('seg_*.ts'),key=segment_order) if created_part else ():
                 try:
                     if ingest(segment):ingested+=1
                 except Exception as exc:
                     with (part/'read_errors.log').open('a',encoding='utf-8') as out:
                         out.write(type(exc).__name__+'\n')
-            if part.is_dir() and not any(part.glob('seg_*.ts')):
+            if created_part and part.is_dir() and not any(part.glob('seg_*.ts')):
                 # Failed attempts must not fill the disk with empty folders/logs.
-                shutil.rmtree(part)
+                try:shutil.rmtree(part)
+                except OSError:pass
         if stopped:break
+        try:
+            (folder/'last-reconnect.log').write_text('Interrupção de captura; nova tentativa automática\n',encoding='utf-8')
+        except OSError:pass
         if ingested:
             failures=0
         else:
