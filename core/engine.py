@@ -136,10 +136,14 @@ def channel_monitor_loop():
             due=mon.conn.execute('SELECT id FROM channels WHERE enabled=1 AND next_poll<=? ORDER BY next_poll LIMIT 100',(now,)).fetchall()
             def check_one(row):
                 try: mon.check(row['id'])
-                except Exception as err: print('CHANNEL_POLL_ERROR',row['id'],str(err)[:160],flush=True)
+                except Exception as err:
+                    from .channel_monitor import sanitized_diagnostic
+                    print('CHANNEL_POLL_ERROR',row['id'],sanitized_diagnostic(err),flush=True)
             with concurrent.futures.ThreadPoolExecutor(max_workers=3,thread_name_prefix='channel-poll') as pool:
                 list(pool.map(check_one,due))
-        except Exception as err: print('CHANNEL_MONITOR_ERROR',str(err)[:160],flush=True)
+        except Exception as err:
+            from .channel_monitor import sanitized_diagnostic
+            print('CHANNEL_MONITOR_ERROR',sanitized_diagnostic(err),flush=True)
         time.sleep(5)
 
 
