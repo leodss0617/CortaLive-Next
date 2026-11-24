@@ -95,6 +95,65 @@ class ContinuousRetryTests(unittest.TestCase):
             with patch.object(capture.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps({'online':False}))):
                 self.assertEqual(capture.probe_broadcast(job,e,'test-job'),('offline',))
 
+    def test_restored_timeline_preserves_pruned_offsets_and_numeric_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            e=SimpleNamespace(check_media=lambda p:20.0)
+            paths=[]
+            for n in (100,99):
+                p=folder/f'connection_{n}'/'seg_000000.ts'
+                p.parent.mkdir()
+                p.write_bytes(b'test')
+                paths.append(p)
+            records=capture.restore_timeline(folder,e,{'seconds':100,'segments':5})
+            self.assertEqual(records[0]['connection'],'unavailable')
+            self.assertEqual(records[0]['dur'],60)
+            self.assertEqual(capture.segment_count(records),5)
+            self.assertEqual([Path(x['path']).parent.name for x in records[1:]],['connection_99','connection_100'])
+            capture.save_timeline(folder,records)
+            paths[1].unlink()
+            self.assertEqual(capture.restore_timeline(folder,e,{}),records)
+
+    def test_recover_uncommitted_tail_without_duplicating_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            e=SimpleNamespace(check_media=lambda p:20.0)
+            first=folder/'connection_01'/'seg_000000.ts'
+            first.parent.mkdir()
+            first.write_bytes(b'test')
+            records=capture.restore_timeline(folder,e,{})
+            capture.save_timeline(folder,records)
+            second=first.parent/'seg_000001.ts'
+            second.write_bytes(b'test')
+            result=capture.restore_timeline(folder,e,{},reconcile=True)
+            self.assertEqual(len(result),2)
+            self.assertEqual(sum(x['dur'] for x in result),40)
+            self.assertEqual(result[0],records[0])
+            self.assertEqual(result[1]['path'],str(second))
+
+    def test_missing_video_between_connections_is_not_silently_joined(self):
+        from core.context_v27 import clip_slice,crosses_connection
+        with tempfile.TemporaryDirectory() as d:
+            records=[]
+            for i in range(10):
+                p=Path(d)/f'{i}.ts'
+                p.write_bytes(b'test')
+                records.append({'path':str(p),'dur':20,'score':90,'connection':'a' if i<5 else 'b'})
+            self.assertTrue(crosses_connection(records,100,200,45))
+            self.assertIsNone(clip_slice(records,100,200,45))
+            self.assertIsNotNone(clip_slice(records,50,200,45))
+            self.assertIsNotNone(clip_slice(records,150,200,45))
+
+    def test_no_growth_when_old_segment_disappears(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'seg.ts'
+            p.write_bytes(b'test')
+            changed,previous=capture.changed_files([p],())
+            self.assertTrue(changed)
+            p.unlink()
+            changed,_=capture.changed_files([p],previous)
+            self.assertFalse(changed)
+
     def test_does_not_overwrite_saved_connection_directory(self):
         with tempfile.TemporaryDirectory() as d:
             e=FakeEngine(d,stop_after=1)
