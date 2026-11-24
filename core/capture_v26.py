@@ -1,16 +1,70 @@
 """CortaLive resilient capture: reconnect without declaring a live dead after 95s."""
 from __future__ import annotations
+import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
 import time
 
 ACTIVE=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")
-MAX_RETRIES=10
 STALL_SECONDS=115
+END_CONFIRM_SECONDS=30
+PROBE_TIMEOUT=30
 def retry_delay(attempt):
     return min(60,4*(2**min(max(0,attempt-1),4)))
+
+class EndConfirmation:
+    """Require repeated positive evidence, never infer the end from network errors."""
+    def __init__(self):
+        self.first=None
+        self.since=0.0
+
+    def observe(self, evidence, now):
+        if evidence is None:
+            self.first=None
+            self.since=0.0
+            return False
+        if evidence!=self.first:
+            self.first=evidence
+            self.since=now
+            return False
+        return now-self.since>=END_CONFIRM_SECONDS
+
+
+def probe_broadcast(job,engine,jid):
+    """A bounded, independent extractor check. Unknown is not offline."""
+    try:
+        linked=engine.qry(
+            'SELECT cs.stream_id,cs.channel_url AS url,cs.platform,c.handle '
+            'FROM channel_streams cs LEFT JOIN channels c ON c.id=cs.channel_id '
+            'WHERE cs.job_id=? ORDER BY cs.detected_at DESC LIMIT 1',(jid,),True)
+        channel=dict(linked) if linked else {'url':job['url'],'platform':job['platform']}
+        if not channel.get('handle'):
+            from urllib.parse import urlsplit
+            channel['handle']=urlsplit(channel['url']).path.strip('/').split('/')[0]
+        # Use a child process for a hard deadline even when a resolver hangs.
+        program=(
+            "import json,sys; from core.channel_monitor import YtDlpProvider; "
+            "c=json.load(sys.stdin); r=YtDlpProvider().inspect(c); "
+            "print(json.dumps({'online':r.get('online'),'stream_id':r.get('stream_id')}))"
+        )
+        result=subprocess.run([sys.executable,'-c',program],input=json.dumps(channel),
+            text=True,capture_output=True,timeout=PROBE_TIMEOUT,
+            cwd=str(Path(__file__).resolve().parent.parent))
+        if result.returncode!=0:return None
+        status=json.loads(result.stdout)
+        if status.get('online') is False:return ('offline',)
+        if status.get('online') is True:
+            expected=channel.get('stream_id')
+            actual=status.get('stream_id')
+            if expected and actual and expected!=actual:return ('new_stream',actual)
+    except Exception:
+        # Resolver errors, invalid responses and network failures are inconclusive.
+        pass
+    return None
+
 
 def changed_files(paths,previous):
     """Partial TS growth counts as live progress, not just finalized segments."""
@@ -33,7 +87,11 @@ def run_capture(jid,engine):
     job=e.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
     folder=e.DATA/'sessions'/jid;folder.mkdir(parents=True,exist_ok=True)
     history=[];completed=[];centers=set();lastclip=-999
-    all_seconds=0.0;last_error='';failures=0;attempt=0;stopped=False
+    all_seconds=0.0;failures=0;attempt=0;stopped=False;ended=False
+    end_check=EndConfirmation()
+    previous_indices=[int(p.name[11:]) for p in folder.glob('connection_*')
+                      if p.is_dir() and p.name[11:].isdigit()]
+    part_index=max(previous_indices,default=0)
     def ingest(path):
         nonlocal all_seconds,lastclip
         if str(path) in {x['path'] for x in completed} or not path.exists():return False
@@ -55,14 +113,15 @@ def run_capture(jid,engine):
             if old.exists():old.unlink(missing_ok=True)
         return True
 
-    while attempt<MAX_RETRIES:
+    while True:
         if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
             stopped=True;break
         attempt+=1
-        part=folder/f'connection_{attempt:02d}'
-        part.mkdir(exist_ok=True)
+        part_index+=1
+        part=folder/f'connection_{part_index:02d}'
+        part.mkdir(exist_ok=False)
         e.logjob(jid,'CONNECTING' if attempt==1 else 'RECONNECTING',
-                 'Conectando à live' if attempt==1 else f'Reconectando à transmissão • tentativa {attempt}/{MAX_RETRIES}')
+                 'Conectando à live' if attempt==1 else f'Reconectando à transmissão • tentativa {attempt}')
         src=encoder=None
         ingested=0;why='sem dados';log=None
         try:
@@ -122,15 +181,19 @@ def run_capture(jid,engine):
             failures=0
         else:
             failures+=1
-        last_error=why
-        # Only stop on repeated *actual* failures; one HLS interruption is recoverable.
-        if failures>=6:
-            break
-        if attempt>=MAX_RETRIES:break
+        if ingested:end_check.observe(None,time.monotonic())
         e.logjob(jid,'RECONNECTING',
-                 f'Conexão perdida; aguardando e tentando novamente ({attempt}/{MAX_RETRIES})',
+                 'Conexão interrompida. Aguardando e tentando novamente automaticamente',
                  len(completed),round(all_seconds,1))
-        end=time.monotonic()+retry_delay(failures if failures else 1)
+        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+            stopped=True;break
+        evidence=probe_broadcast(job,e,jid)
+        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+            stopped=True;break
+        if end_check.observe(evidence,time.monotonic()):
+            ended=True;break
+        delay=min(60,retry_delay(failures if failures else 1)*random.uniform(0.85,1.15))
+        end=time.monotonic()+delay
         while time.monotonic()<end:
             if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
                 stopped=True;break
@@ -146,10 +209,8 @@ def run_capture(jid,engine):
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
     if stopped:
         state='STOPPED';message=f'Parado por você • {count} cortes salvos'
-    elif completed and failures<6:
-        state='DONE';message=f'Captura finalizada • {count} cortes salvos'
+    elif ended:
+        state='DONE';message=f'Transmissão encerrada • {count} cortes salvos'
     else:
-        state='FAILED'
-        message=f'Não foi possível retomar a transmissão após {attempt} tentativas: {last_error[:115]}'
-        (folder/'error.txt').write_text(message,encoding='utf-8')
+        raise RuntimeError('Captura saiu sem confirmação de término ou parada')
     e.logjob(jid,state,message,len(completed),round(all_seconds,1))
