@@ -59,7 +59,20 @@ def planned_half(anchor,total,segments,final=False,continuation=appears_unfinish
         if not final and total<anchor+half+max(0.,half-anchor):return None
     return half
 
+def crosses_connection(segments,anchor,total,half):
+    left,right=window(anchor,total,half)
+    cursor=0.
+    groups=set()
+    for seg in segments:
+        end=cursor+float(seg['dur'])
+        if end>left and cursor<right and seg.get('connection'):
+            groups.add(seg['connection'])
+        cursor=end
+    return len(groups)>1 or 'unavailable' in groups
+
+
 def clip_slice(segments,anchor,total,half):
+    if crosses_connection(segments,anchor,total,half):return None
     left,right=window(anchor,total,half)
     cursor=0.;chosen=[];first=0.
     for seg in segments:
