@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Prepare, back up and transactionally update the reviewed Termux runtime files."""
+from __future__ import annotations
+
+import ast
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+RUNTIME_FILES = (
+    "core/__init__.py",
+    "core/engine.py",
+    "core/layout_v3.py",
+    "core/camera_single.py",
+    "core/capture_v26.py",
+    "core/channel_monitor.py",
+    "core/codespaces_control.py",
+    "core/codespaces_proxy.py",
+    "core/context_v27.py",
+    "core/legacy_top_v29.py",
+    "core/render_queue_v28.py",
+    "core/speaker.py",
+    "core/webcam.py",
+    "core/webcam_ffmpeg.py",
+    "core/webcam_rect_v27.py",
+    "scripts/termux-server.sh",
+    "scripts/termux-watchdog.sh",
+    "scripts/termux-boot-entry.sh",
+    "assets/clipesdss_logo.png",
+    "assets/brand_strip.png",
+)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_contract(engine: str, layout: str) -> None:
+    engine_tree = ast.parse(engine, filename="core/engine.py")
+    layout_tree = ast.parse(layout, filename="core/layout_v3.py")
+
+    def function(tree: ast.AST, name: str) -> ast.FunctionDef:
+        matches = [node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name == name]
+        if len(matches) != 1:
+            raise ValueError(f"{name} ausente ou ambígua")
+        return matches[0]
+
+    ffmpeg_filter = function(engine_tree, "ffmpeg_filter")
+    filter_graph = function(layout_tree, "filter_graph")
+    for node, name in ((ffmpeg_filter, "ffmpeg_filter"),
+                       (filter_graph, "filter_graph")):
+        args = {arg.arg for arg in node.args.posonlyargs + node.args.args
+                + node.args.kwonlyargs}
+        if not {"layout_mode", "focus_tracks", "duration", "start", "face_track"} <= args:
+            raise ValueError(f"contrato Termux incompleto em {name}")
+        if "single_camera" in args:
+            raise ValueError(f"argumento incompatível em {name}")
+
+    render_clip = function(engine_tree, "render_clip")
+    calls = [node for node in ast.walk(render_clip)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+             and node.func.id == "ffmpeg_filter"]
+    if len(calls) != 1:
+        raise ValueError("chamada de ffmpeg_filter ausente ou ambígua em render_clip")
+    keywords = {keyword.arg for keyword in calls[0].keywords}
+    if not {"layout_mode", "focus_tracks", "duration", "start", "face_track"} <= keywords:
+        raise ValueError("render_clip não passa o contrato oficial")
+    if "single_camera" in keywords:
+        raise ValueError("render_clip ainda usa argumento incompatível")
+
+
+def prepare(sync: Path, stage: Path) -> None:
+    engine = (sync / "core/engine.py").read_text(encoding="utf-8")
+    layout = (sync / "core/layout_v3.py").read_text(encoding="utf-8")
+    verify_contract(engine, layout)
+    stage.mkdir(parents=True, exist_ok=False)
+    for relative in RUNTIME_FILES:
+        source = sync / relative
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"arquivo de runtime ausente ou irregular: {relative}")
+        target = stage / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def backup(live: Path, backup_root: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = backup_root / f"termux-runtime-{stamp}-{os.getpid()}"
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    sums = []
+    for relative in RUNTIME_FILES:
+        source = live / relative
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"arquivo instalado ausente ou irregular: {relative}")
+        target = backup_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        sums.append(f"{sha256(target)}  {relative}")
+    (backup_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    return backup_dir
+
+
+def _replace(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as tmp:
+        temporary = Path(tmp.name)
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def rollback(live: Path, backup_dir: Path) -> None:
+    for relative in RUNTIME_FILES:
+        source = backup_dir / relative
+        if source.is_file():
+            _replace(source, live / relative)
+
+
+def install(stage: Path, live: Path, backup_dir: Path) -> None:
+    try:
+        for relative in RUNTIME_FILES:
+            source = stage / relative
+            if not source.is_file():
+                raise ValueError(f"candidato incompleto: {relative}")
+            _replace(source, live / relative)
+    except Exception:
+        rollback(live, backup_dir)
+        raise
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        raise SystemExit("Uso: termux_runtime_sync.py prepare|backup|install|rollback ...")
+    command = argv[1]
+    if command == "prepare" and len(argv) == 4:
+        prepare(Path(argv[2]), Path(argv[3]))
+    elif command == "backup" and len(argv) == 4:
+        print(backup(Path(argv[2]), Path(argv[3])))
+    elif command == "install" and len(argv) == 5:
+        install(Path(argv[2]), Path(argv[3]), Path(argv[4]))
+    elif command == "rollback" and len(argv) == 4:
+        rollback(Path(argv[2]), Path(argv[3]))
+    else:
+        raise SystemExit("Argumentos inválidos para " + command)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv))
+    except (OSError, ValueError, SyntaxError) as error:
+        print("BLOQUEADO: " + str(error), file=sys.stderr)
+        raise SystemExit(2)

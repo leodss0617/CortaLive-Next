@@ -10,7 +10,7 @@ class Revision222(unittest.TestCase):
   self.assertTrue(86>=engine.MIN_AUTO_SCORE)
  def test_explicit_webcam_bounds_are_preserved_in_the_crop(self):
   with patch("core.layout_v3.video_size",return_value=(1920,1080)):
-   filter_expression=engine.ffmpeg_filter("demo",("right",.87,.38,.78125,.25,.1875,.25),with_subtitles=False,with_logo=True)
+   filter_expression=engine.ffmpeg_filter("demo",("right",.87,.38,.78125,.25,.1875,.25),with_subtitles=False,with_logo=True,layout_mode="reaction")
   self.assertIn("[camraw]crop=360:270:1500:270[cam]",filter_expression)
   self.assertIn("[top][brandstrip][bottom]vstack=inputs=3",filter_expression)
  def test_uncertain_voice_not_mislabeled(self):

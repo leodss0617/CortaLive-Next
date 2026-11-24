@@ -52,3 +52,10 @@ No aplicativo 2.6, cada motor possui seu próprio endereço e pareamento. O app 
 O monitoramento agora verifica crescimento dos arquivos de gravação, mesmo antes do fechamento de um segmento, e tenta conectar novamente à fonte após quedas de rede ou expiração de URL. Exibe o estado Reconectando e só apresenta falha final depois de várias tentativas. Lives realmente encerradas ou bloqueadas ainda não podem ser capturadas.
 
 APK: CortaLive-Next-2.6.0.apk na página Releases. A instalação pode exigir remoção da versão antiga se ela estiver assinada com outro certificado; faça backup das configurações do app antes disso. Os vídeos fora da pasta privada do aplicativo permanecem preservados.
+
+
+## Fonte oficial do runtime Termux
+
+A fonte do motor Termux é versionada junto ao aplicativo. A composição usa `layout_mode` (`single`, `reaction` ou `auto`), `focus_tracks`, `face_track`, `duration` e `start`; o fluxo não passa parâmetros extras de câmera ao layout. A implementação e os testes mantêm a câmera do modo reação no painel superior, o vídeo no painel inferior e, no modo efetivo single, o logotipo fixo no canto superior direito com os símbolos Kick, TikTok e Twitch lado a lado na parte inferior.
+
+Para atualizar uma instalação em `~/CortaLive-Next`, use `scripts/update-termux-runtime.sh` a partir do clone. O script reconhece a instalação pelo caminho canônico e não exige `.git` nela. Ele usa uma lista de arquivos revisada, confirma ociosidade, guarda hashes e backup antes de pedir ao supervisor uma parada segura e restaura os arquivos se a atualização falhar. `scripts/update-camera-layout-termux.sh` é mantido como alias compatível.
