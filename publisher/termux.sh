@@ -18,6 +18,7 @@ case "${1:-status}" in
  start)
    [[ -x "$PY" ]] || { echo "Execute install primeiro"; exit 1; }
    if [[ -s "$DIR/service.pid" ]] && kill -0 "$(cat "$DIR/service.pid")" 2>/dev/null; then echo "Publisher já iniciado"; exit 0; fi
+   rm -f "$DIR/stop.request"
    nohup nice -n 10 "$PY" "$HERE/worker.py" run >>"$DIR/service.log" 2>&1 </dev/null &
    echo $! > "$DIR/service.pid"
    echo "Publisher iniciado. As publicações dependem de configuração e ativação."
@@ -25,7 +26,8 @@ case "${1:-status}" in
  stop)
    [[ -x "$PY" ]] || exit 0
    "$PY" "$HERE/worker.py" disable
-   # Worker exits safely through its own lock; do not kill a request in flight.
+   touch "$DIR/stop.request"
+   # Worker exits safely at the next checkpoint; do not kill a request in flight.
    if [[ -s "$DIR/service.pid" ]]; then
       echo "Novos envios desativados. Envios já iniciados ou agendados podem continuar; confira o Buffer."
    fi
