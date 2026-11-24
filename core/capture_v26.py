@@ -159,7 +159,9 @@ def run_capture(jid,engine):
     all_seconds=sum(float(x['dur']) for x in completed)
     lastclip=all_seconds if completed else -999
     failures=0;attempt=0;stopped=False;ended=False
-    if completed:save_timeline(folder,completed)
+    if completed:
+        save_timeline(folder,completed)
+        e.logjob(jid,'RECONNECTING','Recuperando captura anterior',segment_count(completed),round(all_seconds,1))
     end_check=EndConfirmation()
     previous_indices=[int(p.name[11:]) for p in folder.glob('connection_*')
                       if p.is_dir() and p.name[11:].isdigit()]
@@ -264,9 +266,10 @@ def run_capture(jid,engine):
                 elif not stale and time.monotonic()-last_bytes>PROGRESS_STALE_SECONDS:
                     stale=True
                     e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
+                before_ingest=ingested
                 for seg in segments[:-1]:
                     if ingest(seg):ingested+=1
-                if stale and ingested and not updated:
+                if stale and ingested!=before_ingest and not updated:
                     e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
                 if encoder.poll() is not None:
                     why=f'captura interrompida (FFmpeg retornou {encoder.returncode})'
