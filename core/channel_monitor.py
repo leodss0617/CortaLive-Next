@@ -10,6 +10,8 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+ACTIVE_JOBS = ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
+
 PLATFORMS = {'kick.com': 'kick', 'twitch.tv': 'twitch', 'youtube.com': 'youtube',
              'youtu.be': 'youtube', 'tiktok.com': 'tiktok'}
 
@@ -244,11 +246,15 @@ class ChannelMonitor:
                 existing = self.conn.execute('SELECT * FROM channel_streams WHERE channel_id=? AND stream_id=?', (channel_id, sid)).fetchone()
                 if existing:
                     row = dict(existing)
+                    job = self.conn.execute('SELECT state,stop FROM jobs WHERE id=?', (row['job_id'],)).fetchone() if row['job_id'] else None
                     if row['manual_stop']:
                         state = 'LIVE'
-                    elif row['state'] == 'PAUSED':
-                        job = self.conn.execute('SELECT state FROM jobs WHERE id=?', (row['job_id'],)).fetchone() if row['job_id'] else None
-                        if not job or job['state'] not in ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'):
+                    elif (row['state'] in ('PAUSED','ERROR') or
+                          (job and not job['stop'] and job['state'] in ('DONE','FAILED')) or
+                          (row['job_id'] and not job)):
+                        # A legacy job that exhausted retries is not a confirmed end.
+                        # Requeue the same ID only after the old worker has finished.
+                        if not job or job['state'] not in ACTIVE_JOBS:
                             payload = {'channel_id': channel_id, 'channel_key': row['channel_key'],
                                        'channel_name': row['channel_name'], 'platform': row['platform'],
                                        'channel_url': row['channel_url'], 'stream_id': sid,
@@ -260,11 +266,22 @@ class ChannelMonitor:
                         else:
                             state = job['state']
                     else:
-                        state = row['state']
+                        state = job['state'] if job else row['state']
                     self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
                                       (state, now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
                     self.conn.commit()
                     return {'state': state, 'stream_id': sid, 'duplicate': True}
+                # A different broadcast may appear while the old worker is reconnecting.
+                # Let that worker confirm the boundary and finalize before allocating a new job.
+                active = self.conn.execute(
+                    "SELECT j.state FROM channel_streams cs JOIN jobs j ON j.id=cs.job_id "
+                    "WHERE cs.channel_id=? AND j.state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING') "
+                    "ORDER BY cs.detected_at DESC LIMIT 1",(channel_id,)).fetchone()
+                if active:
+                    self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
+                                      (active['state'],now,now,now+60,now,channel_id))
+                    self.conn.commit()
+                    return {'state':active['state'],'stream_id':sid,'deferred':True}
                 payload = {'channel_id': channel_id, 'channel_key': channel['channel_key'],
                            'channel_name': channel['display_name'], 'platform': channel['platform'],
                            'channel_url': channel['url'], 'stream_id': sid,
@@ -401,12 +418,15 @@ class ChannelMonitor:
                         item['error'] = classification['message']
             if item.get('current_job_id'):
                 job = self.conn.execute('SELECT state,seconds,message FROM jobs WHERE id=?', (item['current_job_id'],)).fetchone()
-                if job and item['enabled'] and not item['error']:
-                    if job['state'] in ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'):
+                if job and item['enabled']:
+                    item['capture_seconds'] = job['seconds']
+                    if job['state'] in ACTIVE_JOBS:
+                        # All screens use the actual worker state, not an extractor error
+                        # or the historical channel_streams state.
                         item['state'] = job['state']
-                        item['capture_seconds'] = job['seconds']
                         item['job_message'] = job['message']
-                    elif item.get('state') not in ('LIVE','PAUSED','ERROR'):
+                        item['error'] = ''
+                    elif item.get('state') not in ('LIVE','PAUSED','ERROR','RECONNECTING'):
                         item['state'] = 'WAITING'
             output.append(item)
         return output
