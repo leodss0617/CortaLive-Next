@@ -159,7 +159,7 @@ def mark_moment(jid,note=''):
     with LOCK:
         job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
         if not job:raise ValueError('Monitoramento não encontrado')
-        if job['stop'] or job['state'] not in ('CAPTURING','RECONNECTING','ANALYZING','RENDERING') or job['seconds']<3:
+        if job['stop'] or job['state'] not in ('CAPTURING','ANALYZING','RENDERING') or job['seconds']<3:
             raise ValueError('Espere o primeiro bloco de vídeo antes de marcar')
         # mark a moment within the current not-yet-closed ~20s segment
         anchor=max(0,float(job['seconds'])+min(16,max(0,time.time()-job['updated'])))
@@ -575,9 +575,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/status':
-            jobs=qry('SELECT * FROM jobs ORDER BY created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
+            jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
-            for job in jobs:job['camera']=layout.get(job['id'],'auto')
+            for job in jobs:
+                job['camera']=layout.get(job['id'],'auto')
+                try:job['last_block_at']=(DATA/'sessions'/job['id']/'capture-timeline.json').stat().st_mtime
+                except OSError:job['last_block_at']=None
             marks=qry('SELECT * FROM marks WHERE status IN ("pending","rendering","done","error") ORDER BY created DESC LIMIT 120')
             active_count=len(qry('SELECT id FROM jobs WHERE state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))
             try: channels=channel_monitor().list()

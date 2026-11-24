@@ -1,21 +1,143 @@
-"""CortaLive resilient capture: reconnect without declaring a live dead after 95s."""
+"""Continuous live capture with explicit end confirmation and durable segment offsets."""
 from __future__ import annotations
+import json
+import math
 import os
+import random
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import time
 
 ACTIVE=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")
-MAX_RETRIES=10
 STALL_SECONDS=115
+PROGRESS_STALE_SECONDS=35
+END_CONFIRM_SECONDS=30
+PROBE_TIMEOUT=30
 def retry_delay(attempt):
     return min(60,4*(2**min(max(0,attempt-1),4)))
 
+class EndConfirmation:
+    """Require repeated positive evidence, never infer the end from network errors."""
+    def __init__(self):
+        self.first=None
+        self.since=0.0
+
+    def observe(self, evidence, now):
+        if evidence is None:
+            self.first=None
+            self.since=0.0
+            return False
+        if evidence!=self.first:
+            self.first=evidence
+            self.since=now
+            return False
+        return now-self.since>=END_CONFIRM_SECONDS
+
+
+def probe_broadcast(job,engine,jid):
+    """A bounded, independent extractor check. Unknown is not offline."""
+    try:
+        linked=engine.qry(
+            'SELECT cs.stream_id,cs.channel_url AS url,cs.platform,c.handle '
+            'FROM channel_streams cs LEFT JOIN channels c ON c.id=cs.channel_id '
+            'WHERE cs.job_id=? ORDER BY cs.detected_at DESC LIMIT 1',(jid,),True)
+        channel=dict(linked) if linked else {'url':job['url'],'platform':job['platform']}
+        if not channel.get('handle'):
+            from urllib.parse import urlsplit
+            channel['handle']=urlsplit(channel['url']).path.strip('/').split('/')[0]
+        # Use a child process for a hard deadline even when a resolver hangs.
+        program=(
+            "import json,sys; from core.channel_monitor import YtDlpProvider; "
+            "c=json.load(sys.stdin); r=YtDlpProvider().inspect(c); "
+            "print(json.dumps({'online':r.get('online'),'stream_id':r.get('stream_id')}))"
+        )
+        result=subprocess.run([sys.executable,'-c',program],input=json.dumps(channel),
+            text=True,capture_output=True,timeout=PROBE_TIMEOUT,
+            cwd=str(Path(__file__).resolve().parent.parent))
+        if result.returncode!=0:return None
+        status=json.loads(result.stdout)
+        if not isinstance(status,dict):return None
+        if status.get('online') is False:return ('offline',)
+        if status.get('online') is True:
+            expected=channel.get('stream_id')
+            actual=status.get('stream_id')
+            if expected and actual and expected!=actual:return ('new_stream',actual)
+    except Exception:
+        # Resolver errors, invalid responses and network failures are inconclusive.
+        pass
+    return None
+
+
+def segment_order(path):
+    """Numeric connection ordering (connection_100 follows connection_99)."""
+    p=Path(path)
+    try:return (int(p.parent.name.removeprefix('connection_')),int(p.stem.removeprefix('seg_')))
+    except ValueError:return (0,0)
+
+
+def restore_timeline(folder,engine,job,reconcile=False):
+    """Preserve known offsets, including pruned segments. Never invent a playable gap."""
+    folder=Path(folder)
+    ledger=folder/'capture-timeline.json'
+    if ledger.exists():
+        records=json.loads(ledger.read_text(encoding='utf-8'))
+        if not isinstance(records,list):raise ValueError('Histórico de captura inválido')
+        for item in records:
+            p=Path(item['path'])
+            if not p.is_relative_to(folder) or not math.isfinite(float(item['dur'])) or float(item['dur'])<=0:
+                raise ValueError('Histórico de captura inválido')
+        if reconcile:
+            known={item['path'] for item in records}
+            last=max((segment_order(item['path']) for item in records),default=(0,0))
+            for p in sorted(folder.glob('connection_*/seg_*.ts'),key=segment_order):
+                if str(p) in known or segment_order(p)<=last:continue
+                try:duration=engine.check_media(p)
+                except Exception:continue
+                if duration>=3 and math.isfinite(duration):
+                    records.append({'path':str(p),'dur':duration,'score':0,
+                                    'connection':p.parent.name,'received_at':p.stat().st_mtime})
+        return records
+    # Legacy captures only have the aggregate DB duration and retained media.
+    records=[]
+    for p in sorted(folder.glob('connection_*/seg_*.ts'),key=segment_order):
+        try:duration=engine.check_media(p)
+        except Exception:continue
+        if duration>=3 and math.isfinite(duration):
+            records.append({'path':str(p),'dur':duration,'score':0,'connection':p.parent.name,'received_at':p.stat().st_mtime})
+    missing=max(0.,float(job.get('seconds',0) or 0)-sum(x['dur'] for x in records))
+    if missing>0.05:
+        records.insert(0,{'path':str(folder/'.unavailable-history'),'dur':missing,
+                          'score':0,'connection':'unavailable',
+                          'count':max(0,int(job.get('segments',0) or 0)-len(records))})
+    return records
+
+
+def save_timeline(folder,records):
+    """Atomic metadata update before publishing the new capture counter."""
+    target=folder/'capture-timeline.json'
+    tmp=folder/'.capture-timeline.tmp'
+    with tmp.open('w',encoding='utf-8') as out:
+        json.dump(records,out,separators=(',',':'),allow_nan=False)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp,target)
+
+
+def segment_count(records):
+    return sum(int(item.get('count',1)) for item in records)
+
+
 def changed_files(paths,previous):
     """Partial TS growth counts as live progress, not just finalized segments."""
-    snapshot=tuple((str(p),p.stat().st_size) for p in paths if p.exists())
-    return (snapshot!=previous),snapshot
+    items=[]
+    for p in paths:
+        try:items.append((str(p),p.stat().st_size))
+        except FileNotFoundError:continue
+    snapshot=tuple(items)
+    old=dict(previous)
+    return any(size>old.get(name,0) for name,size in snapshot),snapshot
 
 def close_process(proc,seconds=5):
     if proc is None:return
@@ -32,41 +154,85 @@ def run_capture(jid,engine):
     e=engine
     job=e.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
     folder=e.DATA/'sessions'/jid;folder.mkdir(parents=True,exist_ok=True)
-    history=[];completed=[];centers=set();lastclip=-999
-    all_seconds=0.0;last_error='';failures=0;attempt=0;stopped=False
+    history=[];completed=restore_timeline(folder,e,job,reconcile=True)
+    centers=set(range(len(completed)))
+    all_seconds=sum(float(x['dur']) for x in completed)
+    lastclip=all_seconds if completed else -999
+    failures=0;attempt=0;stopped=False;ended=False
+    if completed:
+        save_timeline(folder,completed)
+        e.logjob(jid,'RECONNECTING','Recuperando captura anterior',segment_count(completed),round(all_seconds,1))
+    end_check=EndConfirmation()
+    previous_indices=[int(p.name[11:]) for p in folder.glob('connection_*')
+                      if p.is_dir() and p.name[11:].isdigit()]
+    part_index=max(previous_indices,default=0)
     def ingest(path):
         nonlocal all_seconds,lastclip
         if str(path) in {x['path'] for x in completed} or not path.exists():return False
         if path.stat().st_size<5000:return False
         score,dur=e.score_segment(path,history)
         if dur<3:return False
-        completed.append({'path':str(path),'score':score,'dur':dur})
+        if not math.isfinite(dur):return False
+        completed.append({'path':str(path),'score':score,'dur':dur,'connection':path.parent.name,'received_at':time.time()})
+        try:save_timeline(folder,completed)
+        except Exception:
+            completed.pop()
+            raise
         all_seconds+=dur
         e.logjob(jid,'CAPTURING',f'Gravando live • {int(all_seconds)}s recebidos',
-                 len(completed),round(all_seconds,1))
+                 segment_count(completed),round(all_seconds,1))
         before=len(e.qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
         e.render_pending_marks(jid,completed)
         after=len(e.qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
         if after>before:lastclip=all_seconds
         if len(completed)>=3:
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip)
-        for item in completed[:-90]:
-            old=Path(item['path'])
-            if old.exists():old.unlink(missing_ok=True)
+        # Preserve pending manual windows and files referenced by a queued render.
+        from . import render_queue_v28 as queue
+        status=queue.snapshot()
+        busy=(status['current'].get('job_id')==jid or
+              any(task.get('job_id')==jid for task in status['tasks']))
+        pending=e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,))
+        if not busy and not pending:
+            for item in completed[:-90]:
+                old=Path(item['path'])
+                if old.exists():old.unlink(missing_ok=True)
         return True
 
-    while attempt<MAX_RETRIES:
+    while True:
         if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
             stopped=True;break
         attempt+=1
-        part=folder/f'connection_{attempt:02d}'
-        part.mkdir(exist_ok=True)
+        # Before reopening media, honor a confirmed end or a different broadcast.
+        # A positive first observation must be confirmed before recording more.
+        evidence=probe_broadcast(job,e,jid) if attempt>1 or completed else None
+        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+            stopped=True;break
+        if end_check.observe(evidence,time.monotonic()):
+            ended=True;break
+        if evidence is not None:
+            e.logjob(jid,'RECONNECTING','Confirmando estado da transmissão',
+                     segment_count(completed),round(all_seconds,1))
+            deadline=time.monotonic()+min(60,max(5,retry_delay(max(1,failures))))
+            while time.monotonic()<deadline:
+                if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+                    stopped=True;break
+                time.sleep(1)
+            if stopped:break
+            continue
+        part_index+=1
+        part=folder/f'connection_{part_index:02d}'
         e.logjob(jid,'CONNECTING' if attempt==1 else 'RECONNECTING',
-                 'Conectando à live' if attempt==1 else f'Reconectando à transmissão • tentativa {attempt}/{MAX_RETRIES}')
+                 'Conectando à live' if attempt==1 else f'Reconectando à transmissão • tentativa {attempt}')
         src=encoder=None
+        created_part=False
         ingested=0;why='sem dados';log=None
         try:
             ref,piped=e.find_source(job['url'])
+            if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+                stopped=True;break
+            part.mkdir(exist_ok=False)
+            created_part=True
             log=(part/'capture.log').open('ab')
             if piped:
                 src=subprocess.Popen(ref,stdout=subprocess.PIPE,stderr=log)
@@ -86,15 +252,25 @@ def run_capture(jid,engine):
                      '-reset_timestamps','1',str(part/'seg_%06d.ts')]
             encoder=subprocess.Popen(command,stdin=stdin,stdout=subprocess.DEVNULL,stderr=log)
             if src and src.stdout:src.stdout.close()
-            last_bytes=time.monotonic();snapshot=()
+            last_bytes=time.monotonic();snapshot=();stale=False
             while True:
                 if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
                     stopped=True;why='parado pelo usuário';break
                 segments=sorted(part.glob('seg_*.ts'))
                 updated,snapshot=changed_files(segments,snapshot)
-                if updated:last_bytes=time.monotonic()
+                if updated:
+                    last_bytes=time.monotonic()
+                    if stale:
+                        stale=False
+                        e.logjob(jid,'CAPTURING','Recebendo vídeo novamente',segment_count(completed),round(all_seconds,1))
+                elif not stale and time.monotonic()-last_bytes>PROGRESS_STALE_SECONDS:
+                    stale=True
+                    e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
+                before_ingest=ingested
                 for seg in segments[:-1]:
                     if ingest(seg):ingested+=1
+                if stale and ingested!=before_ingest and not updated:
+                    e.logjob(jid,'RECONNECTING','Aguardando novos dados da transmissão',segment_count(completed),round(all_seconds,1))
                 if encoder.poll() is not None:
                     why=f'captura interrompida (FFmpeg retornou {encoder.returncode})'
                     break
@@ -112,25 +288,32 @@ def run_capture(jid,engine):
             close_process(encoder)
             close_process(src)
             if log:log.close()
-            for segment in sorted(part.glob('seg_*.ts')):
+            for segment in sorted(part.glob('seg_*.ts'),key=segment_order) if created_part else ():
                 try:
                     if ingest(segment):ingested+=1
                 except Exception as exc:
-                    (part/'read_errors.log').open('a').write(str(exc)+'\n')
+                    with (part/'read_errors.log').open('a',encoding='utf-8') as out:
+                        out.write(type(exc).__name__+'\n')
+            if created_part and part.is_dir() and not any(part.glob('seg_*.ts')):
+                # Failed attempts must not fill the disk with empty folders/logs.
+                try:shutil.rmtree(part)
+                except OSError:pass
         if stopped:break
+        try:
+            (folder/'last-reconnect.log').write_text('Interrupção de captura; nova tentativa automática\n',encoding='utf-8')
+        except OSError:pass
         if ingested:
             failures=0
         else:
             failures+=1
-        last_error=why
-        # Only stop on repeated *actual* failures; one HLS interruption is recoverable.
-        if failures>=6:
-            break
-        if attempt>=MAX_RETRIES:break
+        if ingested:end_check.observe(None,time.monotonic())
         e.logjob(jid,'RECONNECTING',
-                 f'Conexão perdida; aguardando e tentando novamente ({attempt}/{MAX_RETRIES})',
-                 len(completed),round(all_seconds,1))
-        end=time.monotonic()+retry_delay(failures if failures else 1)
+                 'Conexão interrompida. Aguardando e tentando novamente automaticamente',
+                 segment_count(completed),round(all_seconds,1))
+        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+            stopped=True;break
+        delay=min(60,retry_delay(failures if failures else 1)*random.uniform(0.85,1.15))
+        end=time.monotonic()+delay
         while time.monotonic()<end:
             if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
                 stopped=True;break
@@ -146,10 +329,10 @@ def run_capture(jid,engine):
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
     if stopped:
         state='STOPPED';message=f'Parado por você • {count} cortes salvos'
-    elif completed and failures<6:
-        state='DONE';message=f'Captura finalizada • {count} cortes salvos'
+    elif ended:
+        state='DONE';message=f'Transmissão encerrada • {count} cortes salvos'
     else:
-        state='FAILED'
-        message=f'Não foi possível retomar a transmissão após {attempt} tentativas: {last_error[:115]}'
-        (folder/'error.txt').write_text(message,encoding='utf-8')
-    e.logjob(jid,state,message,len(completed),round(all_seconds,1))
+        raise RuntimeError('Captura saiu sem confirmação de término ou parada')
+    e.logjob(jid,state,message,segment_count(completed),round(all_seconds,1))
+    if ended:
+        e.exe('UPDATE channel_streams SET state="DONE",updated=? WHERE job_id=? AND manual_stop=0',(time.time(),jid))

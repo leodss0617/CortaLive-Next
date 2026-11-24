@@ -283,6 +283,51 @@ class ChannelMonitorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.monitor.remove(cid, confirm=False)
 
+    def test_interrupted_job_requeues_same_broadcast_without_duplicate(self):
+        cid = self.add('coringa')
+        enqueued = []
+        def enqueue(payload):
+            enqueued.append(payload)
+            jid = payload.get('existing_job_id') or 'job-retry'
+            if payload.get('existing_job_id'):
+                self.conn.execute("UPDATE jobs SET state='QUEUED',stop=0 WHERE id=?", (jid,))
+            else:
+                self.conn.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (jid,payload['channel_url'],'kick','QUEUED','',1,1,0,0,0))
+            self.conn.commit()
+            return jid
+        self.monitor.enqueue=enqueue
+        self.provider.state[cid]={'online':True,'stream_id':'same-broadcast'}
+        self.monitor.check(cid,now=100)
+        self.conn.execute("UPDATE jobs SET state='DONE',seconds=123,segments=6 WHERE id='job-retry'")
+        self.conn.commit()
+        self.monitor.check(cid,now=200)
+        self.monitor.check(cid,now=300)
+        self.assertEqual(len(enqueued),2)
+        self.assertEqual(enqueued[-1]['existing_job_id'],'job-retry')
+        job=self.conn.execute("SELECT state,seconds,segments FROM jobs").fetchone()
+        self.assertEqual(tuple(job),('QUEUED',123,6))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM channel_streams").fetchone()[0],1)
+
+    def test_reconnecting_worker_prevents_second_job_for_same_channel(self):
+        cid=self.add('coringa')
+        def enqueue(payload):
+            self.started.append(payload)
+            jid='job-current'
+            self.conn.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (jid,payload['channel_url'],'kick','RECONNECTING','',1,1,0,0,0))
+            self.conn.commit()
+            return jid
+        self.monitor.enqueue=enqueue
+        self.provider.state[cid]={'online':True,'stream_id':'old-broadcast'}
+        self.monitor.check(cid,now=100)
+        self.provider.state[cid]={'online':True,'stream_id':'new-broadcast'}
+        result=self.monitor.check(cid,now=200)
+        self.assertTrue(result['deferred'])
+        self.assertEqual(result['state'],'RECONNECTING')
+        self.assertEqual(len(self.started),1)
+        self.assertEqual(self.monitor.list()[0]['state'],'RECONNECTING')
+
     def test_restart_reconciles_same_stream_without_duplicate_job(self):
         cid = self.add('coringa')
         self.provider.state[cid] = {'online': True, 'stream_id': 'broadcast-1'}
