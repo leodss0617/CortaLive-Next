@@ -284,7 +284,9 @@ def main():
     args=parser.parse_args()
     q=Queue(HOME,SOURCE)
     cfg=read_config(HOME)
-    if args.command=='setup':setup(HOME);return
+    if args.command=='setup':
+        with lock(HOME):setup(HOME)
+        return
     if args.command=='status':
         print('Publicação:', 'ATIVA' if cfg.get('enabled') else 'DESATIVADA')
         for row in q.rows():print(row['clip_id'],row['state'],row['score'],row['caption'],row['note'])
@@ -333,8 +335,10 @@ def main():
         cfg['enabled']=args.command=='enable'
         save_config(HOME,cfg);return
     if args.command=='scan':
-        if not (HOME/'config.json').exists():save_config(HOME,cfg)
-        q.scan(cfg);return
+        with lock(HOME):
+            if not (HOME/'config.json').exists():save_config(HOME,cfg)
+            q.scan(cfg)
+        return
     with lock(HOME):
         q.recover()
         while True:
@@ -343,10 +347,13 @@ def main():
                 if not (HOME/'config.json').exists():save_config(HOME,cfg)
                 q.scan(cfg)
                 if cfg.get('enabled'):q.tick(cfg,Buffer(cfg['buffer_key'],cfg['channel']),Cloud(cfg))
+                if (HOME/'stop.request').exists():break
             except Exception as exc:
                 print('Publisher aguardando:',type(exc).__name__,flush=True)
             if args.command=='once':break
-            time.sleep(POLL)
+            for _ in range(POLL//2):
+                if (HOME/'stop.request').exists():return
+                time.sleep(2)
 
 if __name__=='__main__':
     main()
