@@ -67,7 +67,7 @@ python - "$DATA" "$SYNC" <<'PY'
 import json,pathlib,sqlite3,subprocess,sys,urllib.request
 from pathlib import Path
 data,sync=Path(sys.argv[1]),Path(sys.argv[2])
-db,token=data/'next.sqlite3',data/'token.txt
+db,token=data/'next.sqlite3',data/'token.txt'
 if not db.is_file() or not token.is_file():
     sys.exit("BLOQUEADO: estado local indisponível; não foi confirmado repouso.")
 states=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")

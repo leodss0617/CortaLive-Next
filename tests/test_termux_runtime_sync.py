@@ -1,3 +1,4 @@
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,12 @@ from scripts import termux_runtime_sync as sync
 
 
 class RuntimeSyncTests(unittest.TestCase):
+    def test_official_runtime_updater_preflight_python_is_valid(self):
+        script = (Path(__file__).parents[1] / 'scripts/update-termux-runtime.sh').read_text()
+        marker = """python - "$DATA" "$SYNC" <<'PY'\n"""
+        source = script.split(marker, 1)[1].split('\nPY\n', 1)[0]
+        ast.parse(source)
+
     def test_web_monitor_presentation_is_in_the_installed_runtime_manifest(self):
         self.assertIn('web/app.js', sync.RUNTIME_FILES)
 
