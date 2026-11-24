@@ -31,7 +31,7 @@ def classify_extractor_error(exc, platform, handle=None):
     status = getattr(exc, 'code', None)
     if isinstance(status, int) and (status == 429 or 500 <= status <= 599):
         return {'kind': 'transient', 'message': 'Verificando conexão. Nova tentativa automática'}
-    if re.search(r'\b(?:http error\s*)?(?:429|5\d\d)\b|connection reset|connection refused|connection timed out|timed out|timeout|temporary failure|temporarily unavailable|tls|ssl error|network is unreachable|name or service not known', lowered):
+    if re.search(r'\b(?:http error\s*)?(?:429|5\d\d)\b|connection reset|connection refused|connection timed out|timed out|timeout|temporary failure|temporarily unavailable|tls|ssl error|network is unreachable|name or service not known|failed to resolve|getaddrinfo failed|no address associated with hostname|name resolution', lowered):
         return {'kind': 'transient', 'message': 'Verificando conexão. Nova tentativa automática'}
     if re.search(r'unsupported url|invalid url|unable to handle url', lowered):
         return {'kind': 'permanent', 'message': 'Endereço de canal inválido. Edite a URL do monitoramento.'}
