@@ -18,6 +18,7 @@ RUNTIME_FILES = (
     "core/camera_single.py",
     "core/capture_v26.py",
     "core/channel_monitor.py",
+    "web/app.js",
     "core/codespaces_control.py",
     "core/codespaces_proxy.py",
     "core/context_v27.py",

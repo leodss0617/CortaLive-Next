@@ -2,13 +2,55 @@
 from __future__ import annotations
 
 import re
+import random
+import socket
 import sqlite3
+import ssl
 import time
 import uuid
 from urllib.parse import urlsplit
 
 PLATFORMS = {'kick.com': 'kick', 'twitch.tv': 'twitch', 'youtube.com': 'youtube',
              'youtu.be': 'youtube', 'tiktok.com': 'tiktok'}
+
+
+def classify_extractor_error(exc, platform, handle=None):
+    """Classify verified offline, retryable network, known permanent, and unknown failures."""
+    message = str(getattr(exc, 'msg', '') or exc).strip()
+    lowered = message.casefold()
+    if platform == 'kick' and YtDlpProvider._is_kick_offline_error(exc, platform, handle):
+        return {'kind': 'offline', 'message': ''}
+    if platform == 'twitch' and re.search(r'\b(?:is|currently) offline\b', lowered):
+        return {'kind': 'offline', 'message': ''}
+    if platform == 'youtube' and re.search(r'\b(?:live event|live stream|broadcast) (?:has ended|is over|has finished)\b', lowered):
+        return {'kind': 'offline', 'message': ''}
+    if platform == 'tiktok' and re.search(r'\b(?:user|live|stream) is offline\b', lowered):
+        return {'kind': 'offline', 'message': ''}
+    if isinstance(exc, (TimeoutError, socket.timeout, ConnectionError, OSError, ssl.SSLError)):
+        return {'kind': 'transient', 'message': 'Verificando conexão. Nova tentativa automática'}
+    status = getattr(exc, 'code', None)
+    if isinstance(status, int) and (status == 429 or 500 <= status <= 599):
+        return {'kind': 'transient', 'message': 'Verificando conexão. Nova tentativa automática'}
+    if re.search(r'\b(?:http error\s*)?(?:429|5\d\d)\b|connection reset|connection refused|connection timed out|timed out|timeout|temporary failure|temporarily unavailable|tls|ssl error|network is unreachable|name or service not known', lowered):
+        return {'kind': 'transient', 'message': 'Verificando conexão. Nova tentativa automática'}
+    if re.search(r'unsupported url|invalid url|unable to handle url', lowered):
+        return {'kind': 'permanent', 'message': 'Endereço de canal inválido. Edite a URL do monitoramento.'}
+    if re.search(r'channel (?:does not exist|not found)|user not found|account not found|http error 404', lowered):
+        return {'kind': 'permanent', 'message': 'Canal não encontrado. Confira o endereço do canal.'}
+    if re.search(r'login required|sign in|authentication required|authorization required|please log in|requires authentication|http error (?:401|403)', lowered):
+        return {'kind': 'permanent', 'message': 'A plataforma exige autenticação para verificar este canal.'}
+    return {'kind': 'unknown', 'message': 'Não foi possível verificar este canal. Confira o endereço e tente novamente.'}
+
+
+def sanitized_diagnostic(exc):
+    """Return bounded local diagnostics with URLs and credential-like values removed."""
+    value = str(getattr(exc, 'msg', '') or exc)
+    value = re.sub(r'(?i)\b(?:https?|ftps?|wss?|rtsp)://[^\s\])}>]+', '[url removida]', value)
+    value = re.sub(r'(?i)\b(bearer\s+)[A-Za-z0-9._~+/-]+=*', r'\1[redigido]', value)
+    value = re.sub(r'(?i)\b(cookie|set-cookie)\s*[:=]\s*[^\r\n]+', r'\1=[redigido]', value)
+    secret_key = r'(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|token|api[_-]?key|client[_-]?secret|key|secret|password|passwd|authorization|session[_-]?id|sessionid)'
+    value = re.sub(rf'(?i)\b{secret_key}\s*[:=]\s*([^\s,;&]+)', r'[credencial removida]', value)
+    return f'{type(exc).__name__}: {value[:200]}'
 
 
 def parse_channel_url(value):
@@ -129,7 +171,7 @@ class YtDlpProvider:
         try:
             info = self._extract(channel['url'])
         except Exception as exc:
-            if self._is_kick_offline_error(exc, channel.get('platform'), channel.get('handle')):
+            if classify_extractor_error(exc, channel.get('platform'), channel.get('handle'))['kind'] == 'offline':
                 return {'online': False}
             raise
         if isinstance(info, dict) and info.get('entries') is not None:
@@ -237,8 +279,10 @@ class ChannelMonitor:
                 try:
                     job_id = self.enqueue(payload)
                 except Exception as exc:
-                    self.conn.execute("UPDATE channel_streams SET state='ERROR',error=?,updated=? WHERE id=?", (str(exc)[:240], time.time(), stream_pk))
-                    self.conn.execute("UPDATE channels SET state='ERROR',error=?,updated=? WHERE id=?", (str(exc)[:240], time.time(), channel_id))
+                    classification = classify_extractor_error(exc, channel['platform'], channel['handle'])
+                    public_error = classification['message'] or 'Não foi possível iniciar a captura. Nova tentativa automática.'
+                    self.conn.execute("UPDATE channel_streams SET state='ERROR',error=?,updated=? WHERE id=?", (public_error, time.time(), stream_pk))
+                    self.conn.execute("UPDATE channels SET state='ERROR',error=?,updated=? WHERE id=?", (public_error, time.time(), channel_id))
                     self.conn.commit()
                     raise
                 self.conn.execute("UPDATE channel_streams SET job_id=?,state='QUEUED',updated=? WHERE id=?", (str(job_id or ''), time.time(), stream_pk))
@@ -247,9 +291,18 @@ class ChannelMonitor:
             except Exception as exc:
                 row = self.conn.execute('SELECT failures FROM channels WHERE id=?', (channel_id,)).fetchone()
                 failures = min(12, int(row['failures'] if row else 0) + 1)
-                delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
-                self.conn.execute("UPDATE channels SET state='ERROR',last_checked=?,next_poll=?,error=?,failures=?,updated=? WHERE id=?",
-                                  (now, now + delay, str(exc)[:240], failures, now, channel_id))
+                classification = classify_extractor_error(exc, channel['platform'], channel['handle'])
+                if classification['kind'] == 'transient':
+                    base_delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
+                    delay = min(1800, max(60, int(base_delay * random.uniform(0.85, 1.15))))
+                    state = 'RECONNECTING'
+                    message = 'Verificando conexão. Nova tentativa automática'
+                else:
+                    delay = channel['poll_interval'] + random.uniform(0, channel['poll_interval'] * 0.15)
+                    state = 'ERROR'
+                    message = classification['message']
+                self.conn.execute("UPDATE channels SET state=?,last_checked=?,next_poll=?,error=?,failures=?,updated=? WHERE id=?",
+                                  (state, now, now + delay, message, failures, now, channel_id))
                 self.conn.commit()
                 raise
 
@@ -329,6 +382,23 @@ class ChannelMonitor:
         output = []
         for item in rows:
             item = dict(item)
+            if item.get('enabled') and item.get('state') == 'ERROR' and item.get('error'):
+                legacy = str(item['error']).strip()
+                kick_prefix = r'(?:ERROR:\s*)?\[kick:live\]'
+                handle = re.escape(str(item.get('handle') or ''))
+                if item.get('platform') == 'kick' and handle and re.fullmatch(
+                        rf'{kick_prefix}\s+{handle}:\s+The channel is not currently live\.?',
+                        legacy, re.IGNORECASE):
+                    item['state'], item['error'] = 'WAITING', ''
+                else:
+                    classification = classify_extractor_error(RuntimeError(legacy), item.get('platform'), item.get('handle'))
+                    if classification['kind'] == 'transient':
+                        item['state'] = 'RECONNECTING'
+                        item['error'] = 'Verificando conexão. Nova tentativa automática'
+                    elif classification['kind'] == 'permanent':
+                        item['error'] = classification['message']
+                    else:
+                        item['error'] = classification['message']
             if item.get('current_job_id'):
                 job = self.conn.execute('SELECT state,seconds,message FROM jobs WHERE id=?', (item['current_job_id'],)).fetchone()
                 if job and item['enabled'] and not item['error']:

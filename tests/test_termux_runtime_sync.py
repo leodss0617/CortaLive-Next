@@ -7,6 +7,9 @@ from scripts import termux_runtime_sync as sync
 
 
 class RuntimeSyncTests(unittest.TestCase):
+    def test_web_monitor_presentation_is_in_the_installed_runtime_manifest(self):
+        self.assertIn('web/app.js', sync.RUNTIME_FILES)
+
     def tree(self, root, label):
         for relative in sync.RUNTIME_FILES:
             path = root / relative
