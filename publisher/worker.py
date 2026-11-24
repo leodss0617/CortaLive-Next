@@ -50,11 +50,14 @@ class Buffer:
     def create(self,caption,url):
         query=('mutation { createPost(input:{channelId:'+gql_string(self.channel)+
                ',text:'+gql_string(caption)+',schedulingType:automatic,mode:addToQueue,assets:[{video:{url:'+
-               gql_string(url)+'}}]}) { ... on PostActionSuccess {post{id status dueAt}} ... on MutationError {message} } }')
+               gql_string(url)+'}}]}) { ... on PostActionSuccess {post{id status dueAt channelId schedulingType}} ... on MutationError {message} } }')
         row=buffer_query(self.key,query)['createPost']
         if not row.get('post',{}).get('id'):
             raise RuntimeError('Buffer não confirmou criação; verificar painel antes de reenviar')
-        return row['post']
+        post=row['post']
+        if post.get('channelId')!=self.channel or post.get('schedulingType')!='automatic':
+            raise RuntimeError('Destino ou modo de publicação não confirmado; conferir no Buffer')
+        return post
     def status(self,post_id):
         return buffer_query(self.key,'query {post(input:{id:'+gql_string(post_id)+'}) {id status channelId}}')['post']
 
@@ -176,8 +179,8 @@ class Queue:
                 if cloud.cleanup(row['public_id']):self.update(row['clip_id'],'PUBLISHED',cleaned=1)
             except Exception:pass
     def tick(self,cfg,buffer,cloud):
-        self.sync(buffer,cloud)
         if not cfg.get('enabled'):return
+        self.sync(buffer,cloud)
         now=time.time()
         # Do not compete with a known active rendering job.
         with contextlib.closing(open_source(self.source)) as src:
@@ -187,7 +190,8 @@ class Queue:
         if attempts[0]>=DAILY_LIMIT or (attempts[1] and now-attempts[1]<INTERVAL):return
         if self.db.execute("SELECT COUNT(*) FROM queue WHERE state='SCHEDULED'").fetchone()[0]>=5:return
         if self.db.execute("SELECT 1 FROM queue WHERE state='HOLD' LIMIT 1").fetchone():return
-        row=self.db.execute("SELECT * FROM queue WHERE state='READY' AND next_try<=? ORDER BY score DESC,created ASC LIMIT 1",(now,)).fetchone()
+        candidates=self.db.execute("SELECT * FROM queue WHERE state='READY' AND next_try<=? ORDER BY score DESC,created ASC LIMIT 20",(now,)).fetchall()
+        row=next((x for x in candidates if x['authorization']=='manual' or (x['authorization']=='source' and x['source_id'] in cfg.get('allowed_sources',[]))),None)
         if not row:return
         ident=row['clip_id']
         def authorized():
@@ -308,6 +312,7 @@ def main():
         q.db.execute("UPDATE queue SET state='REVIEW',authorization='' WHERE source_id=? AND state='READY' AND authorization='source'",(args.identifier,))
         q.db.commit();return
     if args.command=='approve':
+        if not cfg.get('buffer_key'):raise ValueError('Configure a conta primeiro')
         if not args.identifier:raise ValueError('Informe o ID do clipe')
         row=q.db.execute("SELECT * FROM queue WHERE clip_id=? AND state='REVIEW'",(args.identifier,)).fetchone()
         if not row:raise ValueError('Clipe não está aguardando revisão')
@@ -342,6 +347,7 @@ def main():
     with lock(HOME):
         q.recover()
         while True:
+            if (HOME/'stop.request').exists():break
             try:
                 cfg=read_config(HOME)
                 if not (HOME/'config.json').exists():save_config(HOME,cfg)
