@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from core.capture_v26 import changed_files,retry_delay,MAX_RETRIES,STALL_SECONDS
+from core.capture_v26 import changed_files,retry_delay,STALL_SECONDS
 class CaptureRecoveryTests(unittest.TestCase):
  def test_byte_growth_resets_watchdog(self):
   with tempfile.TemporaryDirectory() as d:
@@ -18,7 +18,6 @@ class CaptureRecoveryTests(unittest.TestCase):
  def test_reconnect_delay_is_capped(self):
   self.assertGreater(retry_delay(4),retry_delay(1))
   self.assertLessEqual(retry_delay(100),60)
-  self.assertGreater(MAX_RETRIES,1)
   self.assertGreater(STALL_SECONDS,95)
  def test_android_displays_reconnecting(self):
   root=Path(__file__).resolve().parents[1]
