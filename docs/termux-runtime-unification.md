@@ -1,0 +1,9 @@
+# Runtime oficial do Termux
+
+`core/engine.py` (SHA-256 `32e6c30124782875acd28b1374c4b339ccf22fa66f918b401641ab5a3a828de4`) e `core/layout_v3.py` (SHA-256 `7f35cd3088d59cc0dfd4cabb2f9921b7d19f5dba64c02521409b8256126f2f74`) correspondem aos arquivos da instalação Termux validada: `layout_mode` (`single`, `reaction` ou `auto`), `focus_tracks`, `face_track`, `duration` e `start`. `render_clip` passa esse contrato diretamente ao filtro. A composição de reação mantém os painéis superior e inferior; no modo efetivo single, a marca fica no canto superior direito e a faixa com Kick, TikTok e Twitch fica na parte inferior.
+
+O atualizador oficial é `scripts/update-termux-runtime.sh`. Ele atualiza uma lista explícita de módulos e assets revisados. A instalação é reconhecida pelo caminho canônico `~/CortaLive-Next` e pela presença de `core/` e `scripts/`; ela não precisa de `.git`. O clone de referência precisa ser uma raiz Git. Alterações locais nos arquivos que serão copiados bloqueiam a atualização. Antes da parada solicitada ao supervisor, o script confirma banco, API, fila e processos e grava backup com hashes. Qualquer falha após a parada restaura os arquivos do backup e tenta iniciar o supervisor.
+
+`scripts/update-camera-layout-termux.sh` continua como alias de compatibilidade para o atualizador oficial. O antigo integrador semântico de branding e o instalador que modificava só o layout foram retirados do fluxo. Seus arquivos locais e backups permanecem fora da publicação; o histórico Git preserva versões já commitadas. A migração é substituir o antigo pareamento de `single_camera` pelo contrato documentado e usar o atualizador de runtime.
+
+A escolha automática permanece heurística e baseada no conteúdo do vídeo. Estes testes verificam caminhos sintéticos e contratos; não demonstram detecção confiável de reações reais.

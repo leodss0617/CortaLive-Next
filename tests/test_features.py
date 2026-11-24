@@ -43,10 +43,10 @@ class Features(unittest.TestCase):
   self.assertEqual(m['status'],'pending')
  def test_vertical_maintains_landscape(self):
   with mock.patch('core.layout_v3.video_size',return_value=(1920,1080)):
-   normal=engine.ffmpeg_filter('source.mp4',None)
-   streamer=engine.ffmpeg_filter('source.mp4',('right',.90,.2),True)
+   normal=engine.ffmpeg_filter('source.mp4',None,layout_mode='single',focus_tracks=[])
+   streamer=engine.ffmpeg_filter('source.mp4',('right',.90,.2),True,layout_mode='reaction')
   # Unconfirmed webcam: one full-height gameplay panel, no duplicate background.
-  self.assertIn('crop=720:1280',normal)
+  self.assertIn('scale=720:1280',normal)
   self.assertNotIn('boxblur',normal)
   self.assertNotIn('vstack',normal)
   self.assertIn('vstack=inputs=3',streamer)

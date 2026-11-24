@@ -28,7 +28,7 @@ class FFmpegWebcamTests(unittest.TestCase):
             self.assertIsNone(detect(p))
     def test_webcam_and_game_have_their_own_panels_and_brand_strip(self):
         with patch("core.layout_v3.video_size",return_value=(1920,1080)):
-            graph=engine.ffmpeg_filter("test",("left",.12,.16),True,True)
+            graph=engine.ffmpeg_filter("test",("left",.12,.16),True,True,layout_mode="reaction")
         self.assertIn("[top][brandstrip][bottom]vstack=inputs=3",graph)
         self.assertIn("[camraw]crop=652:420:0:0[cam]",graph)
         self.assertIn("[bottom]",graph)

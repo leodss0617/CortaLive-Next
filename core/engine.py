@@ -144,8 +144,8 @@ def channel_monitor_loop():
 
 
 def set_camera(jid,value):
-    if value not in ('auto','left','right','full','single'):
-        raise ValueError('Escolha câmera automática, esquerda, direita, vídeo completo ou câmera única')
+    if value not in ('auto','single','left','right','full'):
+        raise ValueError('Escolha câmera automática, câmera única, esquerda, direita ou vídeo completo')
     if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
     exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
     return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
@@ -244,8 +244,6 @@ def automatic_camera_for_render(files,intermediate,start=0,duration=10):
         # cut, leaving an empty chair in the reaction panel.
         if camera_face_confidence(intermediate,box,start,duration,samples=7) >= 4/7:
             return box,None
-        # An empty or mostly empty reaction panel is worse than a stable view
-        # of the live content.
         return None,track_video(intermediate,start,duration)
     if is_single_camera(profile,None):
         return None,track_video(intermediate,start,duration)
@@ -260,12 +258,14 @@ def manually_selected_camera(side,files,intermediate,start=0,duration=10):
             0. if side=='left' else 1.-width,.10,width,.30)
 
 
-def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,face_track=None,single_camera=False):
+def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,
+                  layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
                         width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
                         with_logo=with_logo,with_subtitles=with_subtitles,
-                        face_track=face_track,single_camera=single_camera)
+                        layout_mode=layout_mode,focus_tracks=focus_tracks,
+                        duration=duration,start=start,face_track=face_track)
 
 
 def transcribe(src):
@@ -358,8 +358,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box=None;face_track=None
+            box=None;focus_tracks=[];face_track=None
             if mode=='single':
+                render_mode='single'
                 from .layout_v3 import video_size
                 source_width,source_height=video_size(intermediate)
                 if source_width>source_height:
@@ -367,9 +368,28 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     face_track=track_video(intermediate,start,duration)
             elif mode in ('left','right'):
                 box=manually_selected_camera(mode,files,intermediate,start,duration)
-            elif mode!='full':
-                box,face_track=automatic_camera_for_render(files,intermediate,
-                                                            start,duration)
+                render_mode='reaction'
+            elif mode=='full':
+                render_mode='single'
+                from .layout_v3 import detect_primary_faces
+                focus_tracks=detect_primary_faces(intermediate,start,duration)
+            else:
+                from .layout_v3 import classify_layout,video_size
+                box,face_track=automatic_camera_for_render(
+                    files,intermediate,start,duration)
+                if box is not None:
+                    render_mode='reaction'
+                elif face_track:
+                    render_mode='single'
+                    focus_tracks=[]
+                else:
+                    render_mode,box,_,focus_tracks=classify_layout(
+                        intermediate,requested='auto',start=start,duration=duration)
+                    source_width,source_height=video_size(intermediate)
+                    if render_mode=='single' and source_width>source_height:
+                        from .camera_single import track_video
+                        face_track=track_video(intermediate,start,duration)
+                        focus_tracks=[]
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
@@ -379,10 +399,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
-                                  with_logo=(scratch/'logo.png').is_file(),
-                                  face_track=face_track,
-                                  single_camera=(mode=='single' or
-                                                 (mode=='auto' and box is None and bool(face_track))))
+                with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
+                focus_tracks=focus_tracks,duration=duration,start=start,
+                face_track=face_track)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
