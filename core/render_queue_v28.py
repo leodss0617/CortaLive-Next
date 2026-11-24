@@ -98,7 +98,10 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False):
         half=context.planned_half(anchor,total,segments,final=final)
         if half is None:continue
         plan=context.clip_slice(segments,anchor,total,half)
-        if plan is None:continue
+        if plan is None:
+            if context.crosses_connection(segments,anchor,total,half):
+                _mark_transition(e,m['id'],'error','Trecho incompleto: interrupção na captura',('pending',))
+            continue
         files,offset,duration=plan
         if duration<45 or (not final and duration<89.5):continue
         _enqueue(0,'manual:'+m['id'],('manual',job_id,m['id'],tuple(files),offset,duration,99))
@@ -186,15 +189,11 @@ def recover(job_id,include_errors=False):
     if e is None:return {'scheduled':0,'reason':'renderer not started'}
     folder=e.DATA/'sessions'/job_id
     if not folder.is_dir():return {'scheduled':0,'reason':'no saved capture'}
-    files=sorted(folder.glob('connection_*/seg_*.ts'))
-    if not files:return {'scheduled':0,'reason':'no saved segments'}
-    # Initial segments may have been pruned. Rebuild a best-effort playable timeline.
-    parts=[]
-    for file in files:
-        duration=e.check_media(file)
-        if duration>=3:
-            parts.append({'path':str(file),'dur':duration,'score':70})
-    if not parts:return {'scheduled':0,'reason':'no readable segment'}
+    from .capture_v26 import restore_timeline
+    job=e.qry('SELECT * FROM jobs WHERE id=?',(job_id,),True) or {}
+    parts=restore_timeline(folder,e,job)
+    if not any(Path(p['path']).is_file() for p in parts):
+        return {'scheduled':0,'reason':'no readable segment'}
     if include_errors:
         e.exe('UPDATE marks SET status="pending",note="Tentativa de recuperação" WHERE job_id=? AND status="error"',
               (job_id,))
