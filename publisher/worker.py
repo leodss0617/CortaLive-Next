@@ -1,6 +1,7 @@
 """Independent, opt-in publisher. Never writes the CortaLive database or video files."""
 import argparse
 import contextlib
+import datetime
 import fcntl
 import getpass
 import hashlib
@@ -21,6 +22,7 @@ MIN_SCORE=86
 INTERVAL=3600
 DAILY_LIMIT=3
 POLL=600
+STATUS_INTERVAL=7200
 
 def gql_string(value):
     return json.dumps(str(value),ensure_ascii=True)
@@ -113,7 +115,11 @@ class Queue:
             digest TEXT UNIQUE NOT NULL, caption TEXT NOT NULL, score REAL NOT NULL,
             created REAL NOT NULL, state TEXT NOT NULL, public_id TEXT UNIQUE NOT NULL,
             url TEXT, post_id TEXT UNIQUE, due_at TEXT, updated REAL NOT NULL,
-            next_try REAL DEFAULT 0, note TEXT DEFAULT '', cleaned INTEGER DEFAULT 0)''')
+            next_try REAL DEFAULT 0, note TEXT DEFAULT '', cleaned INTEGER DEFAULT 0,
+            submitted REAL, authorization TEXT DEFAULT '', last_status REAL DEFAULT 0)''')
+        columns={r[1] for r in self.db.execute('PRAGMA table_info(queue)')}
+        for name,kind in [('submitted','REAL'),('authorization',"TEXT DEFAULT ''"),('last_status','REAL DEFAULT 0')]:
+            if name not in columns:self.db.execute('ALTER TABLE queue ADD COLUMN '+name+' '+kind)
         self.db.commit()
     def rows(self):
         return self.db.execute('SELECT * FROM queue ORDER BY created DESC').fetchall()
@@ -133,12 +139,13 @@ class Queue:
                 if p.stat().st_mtime_ns!=stat.st_mtime_ns or p.stat().st_size!=stat.st_size:continue
             except (OSError,ValueError):continue
             state='READY' if row['source_channel_id'] in allowed and row['source_channel_id'] else 'REVIEW'
-            self.db.execute('''INSERT OR IGNORE INTO queue(clip_id,source_id,filename,digest,caption,score,created,state,public_id,updated)
-                 VALUES(?,?,?,?,?,?,?,?,?,?)''',(row['id'],row['source_channel_id'] or '',row['filename'],digest,
-                 caption_for(row),row['score'],row['created'],state,'cortalive/'+uuid.uuid4().hex,time.time()))
+            self.db.execute('''INSERT OR IGNORE INTO queue(clip_id,source_id,filename,digest,caption,score,created,state,public_id,updated,authorization)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?)''',(row['id'],row['source_channel_id'] or '',row['filename'],digest,
+                 caption_for(row),row['score'],row['created'],state,'cortalive/'+uuid.uuid4().hex,time.time(),
+                 'source' if state=='READY' else ''))
         self.db.commit()
     def update(self,clip_id,state,**fields):
-        permitted={'url','post_id','due_at','next_try','note','cleaned'}
+        permitted={'url','post_id','due_at','next_try','note','cleaned','submitted','authorization','last_status'}
         if not set(fields)<=permitted:raise ValueError('Campo inválido')
         fields.update(state=state,updated=time.time())
         self.db.execute('UPDATE queue SET '+','.join(k+'=?' for k in fields)+' WHERE clip_id=?',
@@ -150,7 +157,13 @@ class Queue:
         self.db.execute("UPDATE queue SET state='READY',note='Retomar hospedagem com o mesmo ID' WHERE state='HOSTING'")
         self.db.commit()
     def sync(self,buffer,cloud):
-        for row in self.db.execute("SELECT * FROM queue WHERE state='SCHEDULED' LIMIT 5").fetchall():
+        now=time.time()
+        for row in self.db.execute("SELECT * FROM queue WHERE state='SCHEDULED' AND last_status<=? LIMIT 5",(now-STATUS_INTERVAL,)).fetchall():
+            if row['due_at']:
+                try:
+                    if datetime.datetime.fromisoformat(row['due_at'].replace('Z','+00:00')).timestamp()>now:continue
+                except (ValueError,TypeError):pass
+            self.update(row['clip_id'],'SCHEDULED',last_status=now)
             try:remote=buffer.status(row['post_id'])
             except Exception:continue
             if remote.get('id')!=row['post_id'] or remote.get('channelId')!=buffer.channel:continue
@@ -169,28 +182,34 @@ class Queue:
         # Do not compete with a known active rendering job.
         with contextlib.closing(open_source(self.source)) as src:
             if src.execute("SELECT 1 FROM jobs WHERE state IN ('ANALYZING','RENDERING') LIMIT 1").fetchone():return
-        limits=self.db.execute("SELECT COUNT(*),MAX(updated) FROM queue WHERE post_id IS NOT NULL AND created>=?",(now-86400,)).fetchone()
-        # Use a rolling cap based on successful/uncertain submissions, not source clip creation.
-        attempts=self.db.execute("SELECT COUNT(*),MAX(updated) FROM queue WHERE state IN ('SCHEDULED','PUBLISHED','SUBMITTING','HOLD') AND updated>=?",(now-86400,)).fetchone()
+        # Count each attempted publication once, regardless of status updates or cleanup.
+        attempts=self.db.execute("SELECT COUNT(*),MAX(submitted) FROM queue WHERE submitted>=?",(now-86400,)).fetchone()
         if attempts[0]>=DAILY_LIMIT or (attempts[1] and now-attempts[1]<INTERVAL):return
         if self.db.execute("SELECT COUNT(*) FROM queue WHERE state='SCHEDULED'").fetchone()[0]>=5:return
         if self.db.execute("SELECT 1 FROM queue WHERE state='HOLD' LIMIT 1").fetchone():return
         row=self.db.execute("SELECT * FROM queue WHERE state='READY' AND next_try<=? ORDER BY score DESC,created ASC LIMIT 1",(now,)).fetchone()
         if not row:return
         ident=row['clip_id']
+        def authorized():
+            current=read_config(self.home)
+            return (current.get('enabled') and current.get('channel')==cfg.get('channel')
+                    and (row['authorization']=='manual' or
+                         (row['authorization']=='source' and row['source_id'] in current.get('allowed_sources',[]))))
+        if not authorized():return
         try:
             path=clip_path(self.source,row['filename'])
             if path.stat().st_size>MAX_BYTES or file_digest(path)!=row['digest']:
-                self.update(ident,'HOLD',note='Arquivo alterado ou acima do limite; conferir')
+                self.update(ident,'INVALID',note='Arquivo alterado ou acima do limite; conferir')
                 return
         except (OSError,ValueError):
-            self.update(ident,'HOLD',note='Arquivo original indisponível')
+            self.update(ident,'INVALID',note='Arquivo original indisponível')
             return
         try:
             buffer.check()
         except Exception:
             self.update(ident,'READY',next_try=now+POLL,note='Aguardando conexão ou autorização')
             return
+        if not authorized():return
         try:
             if not row['url']:
                 self.update(ident,'HOSTING')
@@ -201,8 +220,8 @@ class Queue:
             self.update(ident,'READY',next_try=now+POLL,note='Aguardando hospedagem; nova tentativa automática')
             return
         # Reload activation immediately before external mutation.
-        if not read_config(self.home).get('enabled'):return
-        self.update(ident,'SUBMITTING')
+        if not authorized():return
+        self.update(ident,'SUBMITTING',submitted=time.time())
         try:
             post=buffer.create(row['caption'],url)
             self.update(ident,'SCHEDULED',post_id=post['id'],due_at=post.get('dueAt'),note='Agendado no Buffer')
@@ -252,14 +271,16 @@ def setup(home):
          'enabled':False,'since':time.time(),'allowed_sources':[]}
     if not all(cfg[k] for k in ('buffer_key','cloud_name','cloud_key','cloud_secret')):raise ValueError('Credenciais incompletas')
     Buffer(key,c['id']).check()
+    Cloud(cfg)
     save_config(home,cfg)
     print('Conta configurada. Publicação permanece DESATIVADA.')
 
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser(description='CortaLive Publisher — módulo independente')
-    parser.add_argument('command',choices=['setup','scan','status','sources','allow-source','approve','enable','disable','run','once'])
+    parser.add_argument('command',choices=['setup','scan','status','sources','allow-source','deny-source','approve','enable','disable','run','once','skip','reconcile'])
     parser.add_argument('identifier',nargs='?')
+    parser.add_argument('--post-id')
     args=parser.parse_args()
     q=Queue(HOME,SOURCE)
     cfg=read_config(HOME)
@@ -279,13 +300,31 @@ def main():
         if input('Tem autorização para republicar os vídeos desta origem, inclusive futuros clipes? Digite AUTORIZO: ')!='AUTORIZO':return
         cfg['allowed_sources']=sorted(set(cfg.get('allowed_sources',[]))|{args.identifier})
         save_config(HOME,cfg);return
+    if args.command=='deny-source':
+        cfg['allowed_sources']=[x for x in cfg.get('allowed_sources',[]) if x!=args.identifier]
+        save_config(HOME,cfg)
+        q.db.execute("UPDATE queue SET state='REVIEW',authorization='' WHERE source_id=? AND state='READY' AND authorization='source'",(args.identifier,))
+        q.db.commit();return
     if args.command=='approve':
         if not args.identifier:raise ValueError('Informe o ID do clipe')
         row=q.db.execute("SELECT * FROM queue WHERE clip_id=? AND state='REVIEW'",(args.identifier,)).fetchone()
         if not row:raise ValueError('Clipe não está aguardando revisão')
         print(row['caption'])
         if input('Confirma direitos e envio público deste clipe à hospedagem e ao TikTok? Digite AUTORIZO: ')=='AUTORIZO':
-            q.update(row['clip_id'],'READY')
+            q.update(row['clip_id'],'READY',authorization='manual')
+        return
+    if args.command in ('skip','reconcile'):
+        with lock(HOME):
+            row=q.db.execute("SELECT * FROM queue WHERE clip_id=? AND state='HOLD'",(args.identifier,)).fetchone()
+            if not row:raise ValueError('Nenhum envio pendente de conferência para esse ID')
+            if args.command=='reconcile':
+                if not args.post_id:raise ValueError('Informe o ID do post confirmado no Buffer')
+                remote=Buffer(cfg['buffer_key'],cfg['channel']).status(args.post_id)
+                if remote.get('id')!=args.post_id or remote.get('channelId')!=cfg['channel']:raise ValueError('Post de outra conta')
+                if input('Verificou que é exatamente o mesmo vídeo? Digite CONFIRMO: ')=='CONFIRMO':
+                    q.update(row['clip_id'],'SCHEDULED',post_id=args.post_id,note='Vinculado após conferência')
+            elif input('Ignorar sem repostar nem apagar a mídia hospedada? Digite IGNORAR: ')=='IGNORAR':
+                q.update(row['clip_id'],'SKIPPED',note='Ignorado após conferência')
         return
     if args.command in ('enable','disable'):
         if args.command=='enable':
@@ -301,6 +340,7 @@ def main():
         while True:
             try:
                 cfg=read_config(HOME)
+                if not (HOME/'config.json').exists():save_config(HOME,cfg)
                 q.scan(cfg)
                 if cfg.get('enabled'):q.tick(cfg,Buffer(cfg['buffer_key'],cfg['channel']),Cloud(cfg))
             except Exception as exc:
