@@ -5,13 +5,18 @@ from publisher_local.queue_local import clip_path,digest
 
 # A small general vocabulary of common spoken intentions. Unknown actions are
 # left for manual review rather than guessed from a noisy transcript.
-ACTIONS=set('liberar comprar vender buscar pegar recuperar encontrar resolver terminar começar ganhar perder voltar chegar abrir fechar trocar consertar entregar ajudar sair entrar jogar passar salvar pagar escolher preparar fazer conseguir'.split())
+ACTIONS=set('liberar comprar vender buscar pegar recuperar encontrar resolver terminar começar ganhar perder voltar chegar abrir fechar trocar consertar entregar ajudar sair entrar jogar passar salvar pagar escolher preparar fazer conseguir pular saltar'.split())
 MODALS=re.compile(r'\b(consigo|consegue|conseguimos|vou|vamos|vai|quero|queremos|preciso|precisamos|pretendo)\s+([^.!?;:,]{4,120})',re.I)
 
 def literal_action(evidence):
     for match in MODALS.finditer(evidence):
         before=normalized(evidence[max(0,match.start()-40):match.start()])
         body=match.group(2).strip()
+        # Spoken obligation ("vou ter que ...") is not a completed action.
+        body=re.sub(r'^ter\s+(?:que|de)\s+','',body,flags=re.I)
+        if re.match(r'^(?:pular|saltar)\s+com\s+(?:essa|esta|a|uma)\s+moto\b',body,re.I):
+            if not re.search(r'\b(?:nao|nunca|nem)\b',normalized(body)) and not re.search(r'\b(?:nao|nunca|nem)\s*$',before):
+                return 'pular de moto'
         if re.search(r'\b(?:nao|nunca|nem)(?:\s+(?:mais|mesmo|ainda))?\s*$',before) or any(w in ('nao','nunca','nem') for w in words(normalized(body))):
             continue
         # Prefer the final coordinated action, avoiding unclear earlier nouns.
@@ -33,6 +38,14 @@ def conservative_caption(name,text):
     if repetitive(text):raise ValueError('Transcrição repetitiva; revise o vídeo.')
     evidence=suggest('',name,text).get('excerpt','')
     phrase=literal_action(evidence)
+    if not phrase:
+        # Other sentences may contain a clearer action than the longest excerpt.
+        for candidate in re.split(r'(?<=[.!?])\s+',text):
+            if 12<=len(candidate)<=260 and not repetitive(candidate):
+                phrase=literal_action(candidate)
+                if phrase:
+                    evidence=candidate
+                    break
     if not phrase:raise ValueError('Não há ação clara no trecho selecionado; revise o vídeo manualmente.')
     tags=[]
     tag=re.sub(r'[^\w]','',clean(name))
@@ -42,6 +55,11 @@ def conservative_caption(name,text):
     if re.search(r'\bcarros?\b',norm):
         tags.append('#Carros')
         emoji=' 🚗'
+    if re.search(r'\bmotos?\b',norm):
+        tags.append('#Moto')
+        emoji=' 🏍️'
+    if re.search(r'\bmissao\b',normalized(evidence)):
+        tags.append('#Missao')
     for label,terms in TOPICS.items():
         if any(re.search(r'\b'+re.escape(normalized(t))+r'\b',normalized(evidence)) for t in terms):
             tags.append(label.replace(' ',''))
