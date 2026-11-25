@@ -122,6 +122,36 @@ class PublicationUITests(unittest.TestCase):
         self.assertIn('#loud',row['caption'])
         self.assertIn('#gta6',row['caption'])
         self.assertNotIn('fallback_caption',row)
+    def test_real_audio_progress(self):
+        self.assertEqual(ui_api.audio_progress(False,'RUNNING',{'done_frames':960000,'total_frames':2400000}),40)
+        self.assertEqual(ui_api.audio_progress(False,'RUNNING',{'done_frames':2400000,'total_frames':2400000}),99)
+        self.assertEqual(ui_api.audio_progress(True,'READY',None),100)
+        self.assertEqual(ui_api.audio_progress(False,'DEFERRED',{'done_frames':960000,'total_frames':2400000}),0)
+        self.assertEqual(ui_api.audio_progress(False,'RUNNING',None),0)
+    def test_listing_progress_matches_digest(self):
+        self.finish_audio('RUNNING')
+        q=Queue(self.home,self.source)
+        try:
+            from publisher_local.context_audio import save_progress
+            row=q.db.execute('SELECT * FROM clips').fetchone()
+            save_progress(q,row,480000,2400000,'TRANSCRIBING')
+            with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
+                item=ui_api.listing()['clips'][0]
+                self.assertEqual(item['analysis_percent'],20)
+                self.assertEqual(item['analysis_phase'],'TRANSCRIBING')
+                q.db.execute("UPDATE context_progress SET digest='old'")
+                q.db.commit()
+                self.assertEqual(ui_api.listing()['clips'][0]['analysis_percent'],0)
+        finally:q.db.close()
+    def test_waiting_engine_visible(self):
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.execute("INSERT INTO jobs VALUES('CAPTURING')")
+        with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
+            item=ui_api.listing()['clips'][0]
+            self.assertEqual(item['analysis_phase'],'WAITING_ENGINE')
+            self.assertEqual(item['analysis_percent'],0)
+            self.assertFalse(item['audio_ready'])
     def test_pending_and_failed_audio_cannot_schedule(self):
         for state in (None,'RUNNING','RETRY','DEFERRED','FAILED'):
             if state:self.finish_audio(state)
