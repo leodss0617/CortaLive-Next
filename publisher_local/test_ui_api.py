@@ -37,6 +37,21 @@ class PublicationUITests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_short_speech_and_grounded_topics(self):
+        title,evidence=ui_api.short_context_caption('gabepeixe','Essa corrida vai ser complicada!')
+        self.assertEqual(title.splitlines()[0],'Essa corrida vai ser complicada!')
+        self.assertIn('#Corrida',title)
+        self.assertEqual(evidence,'Essa corrida vai ser complicada!')
+        self.assertIsNone(ui_api.short_context_caption('gabepeixe','[Música]'))
+        self.assertIsNone(ui_api.short_context_caption('gabepeixe','Vamos cheirar, '*20))
+    def test_missing_audio_is_not_context_ready(self):
+        self.finish_audio('MANUAL')
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute("UPDATE clips SET title='Trecho da transmissão'")
+        row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['analysis_state'],'MANUAL')
+        self.assertEqual(row['analysis_percent'],100)
+        self.assertEqual(row['context'],'missing')
     def test_contextual_caption_only_for_unapproved_matching_clip(self):
         q=Queue(self.home,self.source)
         q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
