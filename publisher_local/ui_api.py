@@ -2,10 +2,11 @@
 import fcntl
 import json
 import os
+import re
 import time
 from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
 from publisher_local.zernio_send import creator,get_key,init_submissions
-from publisher_local.metadata import context_map
+from publisher_local.metadata import context_map,clean,usable_segment,repetitive,words
 from publisher_local.safe_caption import conservative_caption
 
 def available(data):
@@ -21,6 +22,24 @@ def context_service_state(q):
             except BlockingIOError:return 'ACTIVE'
     except OSError:return 'UNKNOWN'
     return 'OFFLINE'
+
+def concise_transcript(row,text=''):
+    """Keep raw transcription apart from publishable copy. Never truncate a claim."""
+    evidence=clean(row.get('excerpt',''))
+    text=clean(text)
+    if text and not repetitive(text):
+        candidates=re.split(r'(?<=[.!?])\s+',text)
+    else:
+        candidates=[evidence]
+    candidates=[p for p in candidates if 15<=len(p)<=100 and len(words(p))<=16
+                and p.endswith(('.','!','?')) and usable_segment(p)]
+    if candidates:
+        phrase=max(candidates,key=lambda p:len(set(words(p))))
+        tags=row.get('caption','').split('\n')[-1]
+        tags=' '.join(t for t in tags.split() if t.startswith('#'))
+        row.update(context='transcript',caption='“'+phrase+'”'+('\n'+tags if tags else ''),excerpt=phrase)
+    else:
+        row.update(context='transcript_only',caption='',excerpt=evidence)
 
 def listing():
     q=Queue()
@@ -62,10 +81,12 @@ def listing():
                 else:
                     r.update(context='conservative',excerpt=suggestion['evidencia'],
                         caption=suggestion['titulo']+'\n'+suggestion['descricao']+'\n'+suggestion['hashtags'])
+            if r['context']=='transcript':
+                concise_transcript(r,cached.get(r['id'],''))
             state=work.get(r['id'])
             if r['context'] in ('conservative','transcript'):state='READY'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
-            elif state=='DONE' or (not state and r['id'] in cached):state='MANUAL'
+            elif r['context']=='transcript_only' or state=='DONE' or (not state and r['id'] in cached):state='MANUAL'
             r['analysis_state']=state or 'PENDING'
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
