@@ -2,10 +2,11 @@
 import fcntl
 import json
 import os
+import re
 import time
 from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
 from publisher_local.zernio_send import creator,get_key,init_submissions
-from publisher_local.metadata import context_map,clean
+from publisher_local.metadata import context_map,clean,normalized
 from publisher_local.safe_caption import conservative_caption
 
 def available(data):
@@ -26,6 +27,22 @@ def concise_transcript(row,text=''):
     """Keep unverified raw speech as evidence, never as the default caption."""
     evidence=clean(row.get('excerpt',''))
     row.update(context='transcript_only',caption='',excerpt=evidence)
+
+def fallback_caption(name,evidence=''):
+    # Neutral prompts only: no claim of an outcome or invented game.
+    norm=normalized(clean(evidence))
+    tags=[]
+    tag=re.sub(r'[^\w]','',clean(name))[:40]
+    if tag:tags.append('#'+tag)
+    if re.search(r'\bdesafios?\b',norm):
+        title='Qual é o desafio?'
+        tags.append('#Desafio')
+    elif re.search(r'\bolha\s+(?:essa|esta|aquela)\s+maquina\b',norm):
+        title='Que máquina é essa?'
+    else:
+        title='Momento da live'+(' de '+clean(name)[:35] if name else '')
+    tags.extend(['#Clipes','#Lives'])
+    return title+'\n'+' '.join(tags)
 
 def listing():
     q=Queue()
@@ -74,6 +91,8 @@ def listing():
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             elif r['context']=='transcript_only' or state=='DONE' or (not state and r['id'] in cached):state='MANUAL'
             r['analysis_state']=state or 'PENDING'
+            if r['context'] in ('missing','transcript_only'):
+                r['fallback_caption']=fallback_caption(r['source_name'],r.get('excerpt',''))
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
