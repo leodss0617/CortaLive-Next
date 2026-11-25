@@ -38,10 +38,10 @@ class PublicationUITests(unittest.TestCase):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
     def test_short_speech_and_grounded_topics(self):
-        title,evidence=ui_api.short_context_caption('gabepeixe','Essa corrida vai ser complicada!')
-        self.assertEqual(title.splitlines()[0],'Essa corrida vai ser complicada!')
+        title,evidence=ui_api.short_context_caption('gabepeixe','Essa corrida parece muito complicada!')
+        self.assertEqual(title.splitlines()[0],'Essa corrida parece muito complicada!')
         self.assertIn('#Corrida',title)
-        self.assertEqual(evidence,'Essa corrida vai ser complicada!')
+        self.assertEqual(evidence,'Essa corrida parece muito complicada!')
         self.assertIsNone(ui_api.short_context_caption('gabepeixe','[Música]'))
         self.assertIsNone(ui_api.short_context_caption('gabepeixe','Vamos cheirar, '*20))
     def test_missing_audio_is_not_context_ready(self):
