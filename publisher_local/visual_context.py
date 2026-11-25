@@ -95,7 +95,10 @@ def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=No
             output.unlink(missing_ok=True)
             cmd=['nice','-n','15','env','OMP_THREAD_LIMIT=1',binary,str(frame),str(prefix),'-l','por','--psm','11']
             if tessdata:cmd+=['--tessdata-dir',str(tessdata)]
-            run(cmd+['tsv'],30,check)
+            # Custom tessdata folders contain traineddata, not configs/tsv.
+            run(cmd+['-c','tessedit_create_tsv=1'],30,check)
+            if not output.is_file():
+                raise RuntimeError('Tesseract não gerou TSV; verifique a instalação e o modelo português.')
             result=extract_evidence(output.read_text(encoding='utf-8'))
             progress(index+1,len(frames))
             if result:return result
