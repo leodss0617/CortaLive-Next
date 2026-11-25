@@ -698,7 +698,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             exe('UPDATE clips SET title=? WHERE id=?',(title.strip(),cid))
             return self.out(200,{'ok':True,'title':title.strip()})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/delete',path):
-            cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
+            cid=path.split('/')[3]
+            try:
+                from publisher_local import ui_api
+            except ImportError:ui_api=None
+            if ui_api is not None and DATA.resolve()==ui_api.SOURCE.resolve() and (ui_api.HOME/'queue.sqlite3').is_file():
+                if self.client_address[0] not in ('127.0.0.1','::1'):
+                    return self.out(403,{'error':'Exclusão sincronizada somente no motor local'})
+                try:return self.out(200,ui_api.delete_local(cid))
+                except ValueError as e:return self.out(409,{'error':str(e)})
+                except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
+            c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if c:
                 (DATA/'clips'/c['filename']).unlink(missing_ok=True)
                 exe('DELETE FROM clips WHERE id=?',(cid,))
