@@ -66,6 +66,11 @@ class PublicationUITests(unittest.TestCase):
         self.assertEqual(row['context'],'transcript_only')
         self.assertEqual(row['caption'],'')
         self.assertEqual(row['excerpt'],phrase)
+    def test_fallback_neutral_and_contextual(self):
+        self.assertIn('Qual é o desafio?',ui_api.fallback_caption('gabepeixe','Desafio ainda, eu me desafio.'))
+        self.assertIn('Que máquina é essa?',ui_api.fallback_caption('gabepeixe','Nossa, olha essa máquina no meu frente.'))
+        self.assertIn('Momento da live de gabepeixe',ui_api.fallback_caption('gabepeixe'))
+        self.assertNotIn('130 mil',ui_api.fallback_caption('gabepeixe','Desafio de 130 mil.'))
     def test_pending_audio_not_marked_insufficient(self):
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['analysis_state'],'PENDING')
