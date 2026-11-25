@@ -39,6 +39,22 @@ class ContextWorkerTests(unittest.TestCase):
             audio.assert_called_once()
         self.assertEqual(v.visual_row(self.q,row)['title'],found['title'])
         self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
+    def test_decoding_profile_preserves_live_capture_priority(self):
+        from publisher_local.context_audio import decoding_profile
+        self.q.source.mkdir(exist_ok=True)
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('4','1'))
+            db.execute("INSERT INTO jobs VALUES('CAPTURING')")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('2','2'))
+            db.execute("UPDATE jobs SET state='RECONNECTING'")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('2','2'))
+            db.execute("UPDATE jobs SET state='DONE'")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('4','1'))
     def test_fifo_ignores_score(self):
         self.q.db.execute("UPDATE clips SET score=85 WHERE id='a'")
         self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created) VALUES('b','b.mp4','hash-b',99,90,'b',2)")
