@@ -1,0 +1,58 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from publisher_local.queue_local import Queue
+from publisher_local import context_worker as w
+
+class ContextWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        root=Path(self.tmp.name)
+        self.q=Queue(root/'queue',root/'source')
+        w.init(self.q)
+        self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created) VALUES('a','a.mp4','hash-a',95,90,'a',1)")
+        self.q.db.commit()
+    def tearDown(self):
+        self.q.db.close()
+        self.tmp.cleanup()
+    def test_matching_transcript_skipped(self):
+        self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
+        self.q.db.commit()
+        self.assertIsNone(w.select(self.q,100))
+    def test_old_digest_not_skipped(self):
+        self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','old','Vamos comprar um carro novo no GTA.')")
+        self.q.db.commit()
+        self.assertEqual(w.select(self.q,100)['id'],'a')
+    def test_manual_result_not_repeated(self):
+        row=w.select(self.q,100)
+        w.record(self.q,row,'MANUAL',0,0,100)
+        self.assertIsNone(w.select(self.q,101))
+    def test_retry_delayed(self):
+        row=w.select(self.q,100)
+        w.record(self.q,row,'RETRY',1,400,100)
+        self.assertIsNone(w.select(self.q,399))
+        self.assertEqual(w.select(self.q,400)['id'],'a')
+    def test_stopped_no_audio(self):
+        (self.q.home/'context.stop').touch()
+        with patch.object(w,'analyze') as a:
+            self.assertEqual(w.tick(self.q),'PAUSADO')
+            a.assert_not_called()
+    def test_capture_priority(self):
+        with patch.object(w,'idle',return_value=False),patch.object(w,'analyze') as a:
+            self.assertEqual(w.tick(self.q),'AGUARDANDO_MOTOR_OCIOSO')
+            a.assert_not_called()
+    def test_success_only_records_context(self):
+        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',return_value=True):
+            m.is_file.return_value=True
+            self.assertEqual(w.tick(self.q,100),'CONTEXTO_PRONTO')
+            self.assertIsNone(w.select(self.q,101))
+            self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
+    def test_defer_does_not_consume_attempt(self):
+        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
+            m.is_file.return_value=True
+            self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
+            self.assertEqual(self.q.db.execute('SELECT attempts FROM context_work').fetchone()[0],0)
+
+if __name__=='__main__':unittest.main()
