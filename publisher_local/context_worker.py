@@ -1,11 +1,12 @@
 """Separate audio-only context worker. Never uploads, approves or publishes."""
 import argparse
+import contextlib
 import fcntl
 import os
 import sqlite3
 import subprocess
 import time
-from publisher_local.queue_local import Queue
+from publisher_local.queue_local import Queue,connect_source
 from publisher_local.context_audio import analyze,idle,audio_slot_available,AnalysisDeferred,whisper_binary,MODEL
 from publisher_local.metadata import repetitive,meaningful
 from publisher_local.zernio_send import init_submissions
@@ -27,7 +28,12 @@ def init(q):
 def stopped(q):
     return (q.home/'context.stop').exists()
 
-def select(q,now):
+def source_ids(q):
+    # A successful read is required; never treat a DB error as an empty source.
+    with contextlib.closing(connect_source(q.source)) as db:
+        return {r[0] for r in db.execute('SELECT id FROM clips')}
+
+def select(q,now,visible_ids=None):
     for r in q.db.execute("""SELECT c.id,c.digest,t.text,w.state,w.attempts,w.retry_at
         FROM clips c
         LEFT JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest
@@ -35,6 +41,9 @@ def select(q,now):
         WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         ORDER BY c.created ASC,c.id ASC"""):
+        # Old deletions may leave publisher rows behind. Keep their records for
+        # deduplication, but never let invisible entries block the live queue.
+        if visible_ids is not None and r['id'] not in visible_ids:continue
         if not r['state'] and r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
         if r['state'] in ('DONE','MANUAL','FAILED'):continue
         if r['retry_at'] is not None and r['retry_at']>now:continue
@@ -126,7 +135,8 @@ def tick(q,now=None):
     q.scan()
     migrate_visual(q)
     retry_old_empty_results(q)
-    row=select(q,now)
+    visible_ids=source_ids(q)
+    row=select(q,now,visible_ids)
     if not row:return 'SEM_PENDENCIAS'
     from publisher_local.metadata import source_transcript,reusable_transcript
     # Reuse available engine speech even if the local model is absent.
@@ -143,8 +153,10 @@ def tick(q,now=None):
     record(q,row,'RUNNING',attempts,now+POLL,now)
     try:
         result=analyze_with_visual(q,row)
-    except (AnalysisDeferred,BlockingIOError):
-        record(q,row,'DEFERRED',attempts,now+POLL,now)
+    except (AnalysisDeferred,BlockingIOError) as e:
+        reason='Outro processo mantém o bloqueio de áudio.' if isinstance(e,BlockingIOError) else str(e) or 'Análise temporariamente indisponível.'
+        print('Análise adiada:',row['id'],reason,flush=True)
+        record(q,row,'DEFERRED',attempts,time.time()+POLL,now)
         return 'ANALISE_ADIADA'
     except (OSError,ValueError,RuntimeError,sqlite3.Error,subprocess.SubprocessError) as e:
         attempts+=1
@@ -164,6 +176,11 @@ def show(q):
     print('Motor ocioso:',idle(q))
     print('Análise permitida:',audio_slot_available(q))
     print('Resultados:',dict(q.db.execute('SELECT state,count(*) FROM context_work GROUP BY state').fetchall()))
+    visible=source_ids(q)
+    candidates=q.db.execute("SELECT c.id,c.state,c.score,w.state AS work FROM clips c LEFT JOIN context_work w ON c.id=w.clip_id AND c.digest=w.digest WHERE c.state IN ('REVIEW','READY') AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id) ORDER BY c.created,c.id").fetchall()
+    print('Clipes antigos ignorados:',sum(r['id'] not in visible for r in candidates))
+    for r in candidates:
+        if r['id'] in visible:print('Clipe atual:',r['id'],r['score'],r['work'] or 'PENDING')
 
 def main():
     os.umask(0o077)
