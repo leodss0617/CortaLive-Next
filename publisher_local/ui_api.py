@@ -117,6 +117,23 @@ def delete_local(ident):
             return {'ok':True,'local_only':True}
     finally:q.db.close()
 
+def audio_completion(work_state,transcript):
+    # A title alone is not evidence of completed audio processing.
+    if work_state in ('RUNNING','DEFERRED','RETRY','FAILED','PENDING'):
+        return False
+    return work_state in ('DONE','MANUAL') or bool(clean(transcript))
+
+def audio_ready(q,ident,sha):
+    work=None
+    transcript=''
+    if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
+        row=q.db.execute('SELECT state FROM context_work WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
+        if row:work=row['state']
+    if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_transcripts'").fetchone():
+        row=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
+        if row:transcript=row['text']
+    return audio_completion(work,transcript)
+
 def listing():
     q=Queue()
     try:
@@ -165,9 +182,10 @@ def listing():
             if r['context']=='transcript':
                 concise_transcript(r,cached.get(r['id'],''))
             state=work.get(r['id'])
-            if r['context'] in ('conservative','transcript'):state='READY'
+            r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
+            if r['audio_ready']:
+                state='READY' if r['context'] in ('conservative','title') else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
-            elif r['context']=='transcript_only' or state=='DONE' or (not state and r['id'] in cached):state='MANUAL'
             r['analysis_state']=state or 'PENDING'
             if r['context'] in ('missing','transcript_only'):
                 r['fallback_caption']=fallback_caption(r['source_name'],r.get('excerpt',''))
@@ -212,6 +230,8 @@ def enqueue(ident,b):
             init_submissions(q.db)
             r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
             if not r:raise ValueError('Clipe não encontrado.')
+            if not audio_ready(q,ident,r['digest']):
+                raise ValueError('Aguarde a conclusão da análise do áudio antes de agendar.')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,r['digest'])).fetchone():
                 raise ValueError('Já existe uma tentativa registrada.')
             if r['duration']>float(opts['duration_max']):raise ValueError('Duração não permitida.')
