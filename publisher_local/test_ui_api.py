@@ -50,6 +50,19 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(row['state'],'QUEUED')
             self.assertNotEqual(row.get('context'),'conservative')
         finally:q.db.close()
+    def test_long_transcript_remains_evidence_not_caption(self):
+        phrase='Eu não sabia desse lugar, primeira vez que eu estou vindo na equipe, aquela ele copo tá pedindo para ser roubado e tu achas que eu não vou?'
+        row={'caption':phrase+'\n#Clipes','excerpt':phrase,'context':'transcript'}
+        ui_api.concise_transcript(row,phrase)
+        self.assertEqual(row['context'],'transcript_only')
+        self.assertEqual(row['caption'],'')
+        self.assertEqual(row['excerpt'],phrase)
+    def test_short_complete_quote_preserved(self):
+        phrase='Eu preciso terminar essa missão antes de voltar.'
+        row={'caption':'Trecho da live\n#Clipes','excerpt':phrase,'context':'transcript'}
+        ui_api.concise_transcript(row,phrase)
+        self.assertEqual(row['context'],'transcript')
+        self.assertEqual(row['caption'],'“'+phrase+'”\n#Clipes')
     def test_pending_audio_not_marked_insufficient(self):
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['analysis_state'],'PENDING')
