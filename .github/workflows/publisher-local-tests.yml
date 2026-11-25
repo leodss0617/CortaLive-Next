@@ -1,0 +1,20 @@
+name: Publisher Local offline tests
+on:
+  push:
+    branches: [publisher-local-free]
+    paths: ['publisher_local/**', '.github/workflows/publisher-local-tests.yml']
+  pull_request:
+    paths: ['publisher_local/**', '.github/workflows/publisher-local-tests.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest publisher_local.test_queue publisher_local.test_background -v
+      - run: bash -n publisher_local/service.sh
