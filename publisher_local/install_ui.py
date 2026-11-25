@@ -22,12 +22,13 @@ PREVIOUS_QUOTES='474cfc11d381b9ecf4aa85f936a606295a1c8638'
 PREVIOUS_AUTO_THUMBS='6d80a3da82ad399b83020d172cf17bcded67f5ae'
 PREVIOUS_CONSENT='d637613d397506ca7252ac8f20168059ac4e60ec'
 PREVIOUS_SHORT='625138fd7d10a6ab938f335254ff339a6d909c25'
+PREVIOUS_HOURLY='13ac200de32340c3d18816d18e784a0c831a8f5c'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
-EXISTING=('core/engine.py','web/app.js','web/index.html')
+EXISTING=('core/engine.py','web/app.js','web/index.html','web/style.css')
 NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
@@ -104,7 +105,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass
