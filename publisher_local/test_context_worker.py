@@ -43,22 +43,43 @@ class ContextWorkerTests(unittest.TestCase):
         from publisher_local.context_audio import save_progress
         row=w.select(self.q,100)
         save_progress(self.q,row,30,90,'TRANSCRIBING')
-        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
+        with patch.object(w,'audio_slot_available',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
             m.is_file.return_value=True
             self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
             self.assertEqual(self.q.db.execute('SELECT count(*) FROM context_progress').fetchone()[0],0)
-    def test_capture_priority(self):
-        with patch.object(w,'idle',return_value=False),patch.object(w,'analyze') as a:
-            self.assertEqual(w.tick(self.q),'AGUARDANDO_MOTOR_OCIOSO')
+    def test_render_priority(self):
+        with patch.object(w,'audio_slot_available',return_value=False),patch.object(w,'analyze') as a:
+            self.assertEqual(w.tick(self.q),'AGUARDANDO_RENDERIZACAO')
             a.assert_not_called()
+    def test_capture_and_reconnect_allow_audio_but_rendering_blocks(self):
+        from publisher_local.context_audio import audio_slot_available
+        self.q.source.mkdir(exist_ok=True)
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.execute('CREATE TABLE marks(status TEXT)')
+            for state in ('CAPTURING','RECONNECTING','CONNECTING','QUEUED','ANALYZING'):
+                db.execute('DELETE FROM jobs')
+                db.execute('INSERT INTO jobs VALUES(?)',(state,))
+                db.commit()
+                self.assertTrue(audio_slot_available(self.q),state)
+            db.execute("INSERT INTO marks VALUES('pending')")
+            db.commit()
+            self.assertTrue(audio_slot_available(self.q))
+            db.execute("UPDATE marks SET status='rendering'")
+            db.commit()
+            self.assertFalse(audio_slot_available(self.q))
+            db.execute('DELETE FROM marks')
+            db.execute("UPDATE jobs SET state='RENDERING'")
+            db.commit()
+            self.assertFalse(audio_slot_available(self.q))
     def test_success_only_records_context(self):
-        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',return_value=True):
+        with patch.object(w,'audio_slot_available',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',return_value=True):
             m.is_file.return_value=True
             self.assertEqual(w.tick(self.q,100),'CONTEXTO_PRONTO')
             self.assertIsNone(w.select(self.q,101))
             self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
     def test_defer_does_not_consume_attempt(self):
-        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
+        with patch.object(w,'audio_slot_available',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
             m.is_file.return_value=True
             self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
             self.assertEqual(self.q.db.execute('SELECT attempts FROM context_work').fetchone()[0],0)
