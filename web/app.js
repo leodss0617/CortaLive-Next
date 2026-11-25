@@ -116,7 +116,7 @@ function pubRenderRows(){
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
    const seconds=Math.round(Number(row.duration)||0);
    heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
-   const description=el('p',row.context==='transcript_only'?'Áudio transcrito · descrição precisa de revisão':row.context==='missing'?pubAnalysisLabel(row):row.caption);
+   const description=el('p',(row.context==='transcript_only'||row.context==='missing')?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
    const state=el('small',PUB_STATES[row.state]||row.state);state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
    info.append(heading,description,state);body.append(info);card.append(body);
@@ -215,7 +215,7 @@ async function openPublisherReview(row){
     // The explicitly labelled publish button is the user's per-video confirmation.
     const confirmed=true;
     await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,privacy:privacy.value,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
-    closePublisherReview();notify('Vídeo aprovado. O envio acontecerá em segundo plano.');await loadPublisher()
+    closePublisherReview();notify('Vídeo autorizado. Envio em fila, com intervalo mínimo de 60 minutos.');await loadPublisher()
    }catch(e){notify(e.message,true);submit.disabled=false}
   });
   root.append(submit,btn('Cancelar','btn',closePublisherReview));root.scrollIntoView({block:'start'});
