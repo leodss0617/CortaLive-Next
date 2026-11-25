@@ -54,6 +54,23 @@
       <div class="section-title"><div><h2>Publicações</h2><p>TikTok · @clipesd.s.s</p></div><button type="button" id="publisherRefresh" class="btn">Atualizar</button></div>
       <article class="cloud-panel"><p id="publisherNotice" role="status">Consultando o Publisher local…</p><p id="publisherCounts"></p><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button><p class="help">Somente vídeos revisados e aprovados individualmente serão enviados. Pausar não cancela uma solicitação já iniciada.</p></article>
       <div id="publisherReview" class="cloud-panel hidden"></div>
+      <div class="cloud-panel" style="padding:10px;display:grid;gap:8px">
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+          <label style="min-width:0;font-size:.85em">Situação
+            <select id="publisherFilter" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px">
+              <option value="all">Todos</option><option value="review">Para revisar</option>
+              <option value="analysis">Em análise / fila</option><option value="context">Com contexto</option>
+              <option value="queue">Agendados / enviados</option><option value="published">Publicados</option>
+              <option value="attention">Precisam de atenção</option>
+            </select>
+          </label>
+          <label style="min-width:0;font-size:.85em">Streamer
+            <select id="publisherStreamer" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px"><option value="">Todos os streamers</option></select>
+          </label>
+        </div>
+        <small id="publisherVisibleCount" aria-live="polite"></small>
+        <small class="help">Toque no ícone do clipe para carregar uma miniatura.</small>
+      </div>
       <div id="publisherList" class="clipgrid"></div>
     </section>
     <section id="tab-cloud" class="tabpage hidden">
