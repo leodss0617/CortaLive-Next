@@ -7,7 +7,7 @@ class SafeCaptionTests(unittest.TestCase):
     evidence='Pra eu ter vendido uns outros expórios, mas não tem problema consigo pegar alguns e liberar aquele carro.'
     def test_real_transcript(self):
         out=conservative_caption('gabepeixe',self.evidence)
-        self.assertIn('liberar aquele carro',out['titulo'])
+        self.assertIn('liberar aquele carro',out['titulo'].lower())
         self.assertIn('liberar aquele carro',out['descricao'])
         self.assertNotIn('vender o carro',out['titulo'])
         self.assertIn('#Carros',out['hashtags'])
@@ -18,9 +18,13 @@ class SafeCaptionTests(unittest.TestCase):
     def test_motorcycle_intention(self):
         phrase='Onde eu vou ter que pular com essa moto para fazer essa missão da...'
         out=conservative_caption('gabepeixe',phrase)
-        self.assertIn('pular de moto',out['titulo'])
+        self.assertIn('pular de moto',out['titulo'].lower())
         self.assertIn('#Moto',out['hashtags'])
         self.assertIn('#Missao',out['hashtags'])
+    def test_short_title(self):
+        out=conservative_caption('gabepeixe',self.evidence)
+        self.assertLessEqual(len(out['titulo']),48)
+        self.assertNotIn('Será que vai conseguir',out['titulo'])
     def test_negation(self):
         self.assertIsNone(literal_action('Eu não consigo liberar aquele carro.'))
     def test_no_clear_action(self):
