@@ -44,12 +44,25 @@ def record(q,row,state,attempts,retry_at,now):
                  (row['id'],row['digest'],state,attempts,retry_at,now))
     q.db.commit()
 
+def retry_old_empty_results(q):
+    # One migration only, for unapproved clips with no saved usable speech.
+    with q.db:
+        if q.db.execute("SELECT 1 FROM settings WHERE key='audio_revision_2'").fetchone():return
+        q.db.execute("""DELETE FROM context_work WHERE state='MANUAL'
+            AND EXISTS(SELECT 1 FROM clips c WHERE c.id=context_work.clip_id
+                AND c.digest=context_work.digest AND c.state IN ('REVIEW','READY'))
+            AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=context_work.clip_id)
+            AND NOT EXISTS(SELECT 1 FROM publication_transcripts t WHERE t.clip_id=context_work.clip_id
+                AND t.digest=context_work.digest AND trim(t.text)<>'')""")
+        q.db.execute("INSERT INTO settings(key,value) VALUES('audio_revision_2','1')")
+
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
     if not audio_slot_available(q):return 'AGUARDANDO_RENDERIZACAO'
     if not whisper_binary() or not MODEL.is_file():return 'WHISPER_AUSENTE'
     q.scan()
+    retry_old_empty_results(q)
     row=select(q,now)
     if not row:return 'SEM_PENDENCIAS'
     attempts=row['attempts'] or 0
