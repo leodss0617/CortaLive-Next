@@ -29,6 +29,27 @@ class PublicationUITests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_contextual_caption_only_for_unapproved_matching_clip(self):
+        q=Queue(self.home,self.source)
+        q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
+        sha=q.db.execute('SELECT digest FROM clips WHERE id=?',(self.ident,)).fetchone()[0]
+        q.db.execute('INSERT INTO publication_transcripts VALUES(?,?,?)',(self.ident,sha,'Pra eu ter vendido uns outros expórios, mas não tem problema consigo pegar alguns e liberar aquele carro.'))
+        q.db.commit()
+        try:
+            row=ui_api.listing()['clips'][0]
+            self.assertEqual(row['context'],'conservative')
+            self.assertIn('liberar aquele carro',row['caption'])
+            self.assertIn('#Carros',row['caption'])
+            q.db.execute("UPDATE publication_transcripts SET digest='stale'")
+            q.db.commit()
+            self.assertNotEqual(ui_api.listing()['clips'][0].get('context'),'conservative')
+            q.db.execute('UPDATE publication_transcripts SET digest=?',(sha,))
+            q.db.commit()
+            ui_api.enqueue(self.ident,self.body)
+            row=ui_api.listing()['clips'][0]
+            self.assertEqual(row['state'],'QUEUED')
+            self.assertNotEqual(row.get('context'),'conservative')
+        finally:q.db.close()
     def test_missing_consent(self):
         with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,consent=False))
     def test_privacy_required(self):
