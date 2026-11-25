@@ -17,6 +17,7 @@ PREVIOUS='469d88d8e2fbd30479d9f1290fe25f086927c2bd'
 PREVIOUS_CONTEXT='13d1206eed45b3c2c9bd48ffe46fe5165107a3a9'
 PREVIOUS_CONSERVATIVE='e58bb84a63d1a6fb3207a5ed22b3d7b724d858f2'
 PREVIOUS_STATUS='e8619ac0f553f7c999bbfe0650a9a521e24aca4f'
+PREVIOUS_FILTERS='eb96284d4940cef5e79b8a6ea4ecdec9ae36fa6a'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
@@ -99,7 +100,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass
