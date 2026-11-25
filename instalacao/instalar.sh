@@ -10,7 +10,7 @@ DATA="$HOME/.cortalive-termux"
 PD="$HOME/.cortalive-publisher-local"
 die(){ echo "BLOQUEADO: $*" >&2; exit 1; }
 fresh(){
-  for p in "$LIVE" "$PUB" "$DATA" "$PD"; do
+  for p in "$LIVE" "$PUB" "$DATA" "$PD" "$HOME/.termux/boot/90-cortalive" "$HOME/.termux/boot/97-cortalive-context.sh" "$HOME/.termux/boot/98-cortalive-publisher-local.sh" "$HOME/.termux/boot/99-cortalive-start.sh"; do
     [[ ! -e "$p" && ! -L "$p" ]] || die "Instalação existente: $p. Não sobrescrevemos."
   done
 }
@@ -28,14 +28,14 @@ ACCOUNT="${ACCOUNT#@}"
 ACCOUNT="${ACCOUNT,,}"
 echo '1/6 · Dependências'
 pkg update
-pkg install -y python ffmpeg git curl procps coreutils python-yt-dlp python-lxml python-cryptography
+pkg install -y python python-pip ffmpeg git curl procps coreutils python-yt-dlp python-lxml python-cryptography
 if ! python -m streamlink --version >/dev/null 2>&1; then
   if ! python -m pip install streamlink; then
     echo 'AVISO: Streamlink não instalado. Motor usará yt-dlp quando compatível.'
   fi
 fi
 python -m yt_dlp --version
-ffmpeg -version | head -n 1
+ffmpeg -version | sed -n '1p'
 echo '2/6 · Código estável e testes'
 git -C "$GUIDE" fetch origin publisher-local-free
 git -C "$GUIDE" cat-file -e "$REV^{commit}"
@@ -73,6 +73,12 @@ bash publisher_local/context_service.sh boot
 bash publisher_local/context_service.sh start
 echo '6/6 · Verificação'
 bash "$LIVE/scripts/termux-server.sh" status
-bash publisher_local/context_service.sh status
+for _ in {1..10}; do
+  STATUS="$(bash publisher_local/context_service.sh status)"
+  if grep -q 'ANALISE_AUTOMATICA: ATIVA' <<<"$STATUS"; then break; fi
+  sleep 1
+done
+printf '%s\n' "$STATUS"
+grep -q 'ANALISE_AUTOMATICA: ATIVA' <<<"$STATUS" || die "Analisador não confirmou início. Consulte o diagnóstico."
 echo 'KIT_INSTALADO — abra o APK, pareie em 127.0.0.1:8766 e siga docs/02-instalacao-android.md.'
 echo 'Publicações permanecem pausadas. Configure sua conta conforme docs/03-publicacoes.md.'
