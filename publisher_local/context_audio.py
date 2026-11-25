@@ -18,9 +18,14 @@ def idle(q):
     with contextlib.closing(connect_source(q.source)) as db:
         return not db.execute('SELECT 1 FROM jobs WHERE state IN ('+','.join('?' for _ in ACTIVE)+') LIMIT 1',ACTIVE).fetchone()
 
+def whisper_binary():
+    local=HOME/'bin'/'whisper-cli'
+    if local.is_file() and os.access(local,os.X_OK):return str(local)
+    return shutil.which('whisper-cli')
+
 def analyze(q,ident):
-    binary=shutil.which('whisper-cli')
-    if not binary or not MODEL.is_file():raise RuntimeError('Instale whisper-cpp e o modelo multilíngue primeiro.')
+    binary=whisper_binary()
+    if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
     if not idle(q):raise RuntimeError('Motor ocupado. A análise de áudio espera repouso para preservar a captura.')
     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
     if not row:raise RuntimeError('Clipe fora da fila de revisão.')
@@ -49,7 +54,7 @@ def main():
     p.add_argument('id',nargs='?')
     args=p.parse_args()
     if args.command=='check':
-        print('Whisper:',shutil.which('whisper-cli') or 'não instalado')
+        print('Whisper:',whisper_binary() or 'não instalado')
         print('Modelo:', 'disponível' if MODEL.is_file() else 'não instalado')
         return
     q=Queue()
