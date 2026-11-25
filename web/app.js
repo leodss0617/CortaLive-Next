@@ -33,11 +33,17 @@ async function loadPublisher(){
   const c=d.counts||{};
   by('publisherCounts').textContent='Revisão: '+((c.REVIEW||0)+(c.READY||0))+' · Na fila: '+(c.QUEUED||0)+' · Enviados: '+(c.SUBMITTED||0)+' · Publicados: '+(c.PUBLISHED||0);
   by('publisherPause').textContent=pubPaused?'Retomar envios aprovados':'Pausar envios';by('publisherPause').disabled=false;
-  const list=by('publisherList');list.replaceChildren();
+  const list=by('publisherList');list.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px';list.replaceChildren();
   for(const row of d.clips||[]){
-   const card=el('article',null,'cloud-panel');
-   card.append(el('strong',row.source_name||'Clipe'),el('p',row.caption),el('p',String(row.score)+' pontos · '+(PUB_STATES[row.state]||row.state)));
-   if(row.note)card.append(el('p',row.note,'help'));
+   const card=el('article',null,'cloud-panel publisher-card');
+   card.style.cssText='padding:12px;margin:0;display:flex;flex-direction:column;gap:8px';
+   const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px';
+   heading.append(el('strong',row.source_name||'Clipe'),el('small',Number(row.score).toFixed(1)+' pts'));
+   const description=el('p',row.context==='missing'?'Sem contexto suficiente · revise o áudio':row.caption);
+   description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4';
+   const state=el('small',PUB_STATES[row.state]||row.state);state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
+   card.append(heading,description,state);
+   if(row.note)card.append(el('small',row.note,'help'));
    if(['REVIEW','READY'].includes(row.state))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    list.append(card);
@@ -55,10 +61,13 @@ async function openPublisherReview(row){
   if(!opts.can_post||!opts.noncommercial||!opts.privacy?.length||row.duration>Number(opts.duration_max))throw new Error('Conta ou vídeo indisponível para publicação.');
   root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
   const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
-  const caption=el('textarea');caption.value=row.caption;caption.maxLength=2200;caption.rows=4;caption.style.width='100%';const captionLabel=el('label','Legenda editável');captionLabel.append(caption);root.append(captionLabel);
+  const caption=el('textarea');caption.value=row.context==='missing'?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
+  if(row.context==='missing')root.append(el('small','Ainda não há transcrição ou título contextual. Escreva a descrição após assistir ao vídeo.','help'));
+  else if(row.context==='transcript')root.append(el('small','Sugestão baseada na transcrição automática. Revise eventuais erros.','help'));
+  else if(row.context==='title')root.append(el('small','Sugestão baseada no título existente. Confirme o contexto no vídeo.','help'));
   const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
   for(const level of opts.privacy){const option=el('option',({PUBLIC_TO_EVERYONE:'Público',MUTUAL_FOLLOW_FRIENDS:'Amigos',FOLLOWER_OF_CREATOR:'Seguidores',SELF_ONLY:'Somente eu'})[level]||level);option.value=level;privacy.append(option)}
-  const privacyLabel=el('label','Visibilidade');privacyLabel.append(privacy);root.append(privacyLabel);
+  const privacyLabel=el('label','Visibilidade');privacyLabel.style.display='block';privacy.style.cssText='display:block;width:100%;font:inherit;padding:10px;margin-top:4px;border-radius:10px';privacyLabel.append(privacy);root.append(privacyLabel);
   function check(label,enabled=true){const input=el('input');input.type='checkbox';input.disabled=!enabled;const wrapper=el('label');wrapper.style.display='block';wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);return input}
   const interactions={};for(const [key,label] of [['allow_comment','Permitir comentários'],['allow_duet','Permitir duetos'],['allow_stitch','Permitir costuras']])interactions[key]=check(label,opts.interactions[key]===true);
   root.append(el('p','O vídeo será hospedado pelo Zernio, poderá permanecer armazenado no serviço e será publicado com a visibilidade escolhida. O envio poderá ocorrer posteriormente.','help'));
@@ -69,7 +78,7 @@ async function openPublisherReview(row){
   const music=check('Li e concordo com a política musical');
   const consent=check('Autorizo expressamente a publicação deste vídeo no TikTok pelo Zernio');
   const submit=btn('Aprovar este vídeo e colocar na fila','primary',async()=>{
-   if(!privacy.value||!caption.value.trim()||![reviewed,rights,noncommercial,music,consent].every(x=>x.checked)){notify('Preencha as confirmações e escolha a visibilidade.',true);return}
+   if(!caption.value.trim()){notify('Escreva a descrição do vídeo.',true);caption.focus();return}if(!privacy.value){notify('Escolha a visibilidade.',true);privacy.focus();return}if(![reviewed,rights,noncommercial,music,consent].every(x=>x.checked)){notify('Confirme a revisão e os termos de publicação.',true);return}
    submit.disabled=true;
    try{await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,privacy:privacy.value,reviewed:reviewed.checked,rights:rights.checked,noncommercial:noncommercial.checked,music_confirmed:music.checked,consent:consent.checked,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});closePublisherReview();notify('Vídeo aprovado e registrado na fila.');await loadPublisher()}
    catch(e){notify(e.message,true);submit.disabled=false}
