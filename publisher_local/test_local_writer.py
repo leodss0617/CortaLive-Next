@@ -29,8 +29,17 @@ class WriterTests(unittest.TestCase):
     def test_description_too_many_sentences(self):
         with self.assertRaises(ValueError):parse_line('Ele fala do carro. Depois fala do banco. Ainda fala de outra coisa.','descricao')
     def test_description_plural_grounding(self):
-        data=self.candidate(titulo='Como recuperar os objetos?',descricao='Ele precisa buscar um objeto.')
+        data=self.candidate(titulo='Como pegar os objetos?',descricao='Ele fala em pegar um objeto.')
         self.assertIn('objetos',validate(data,self.text)['titulo'])
+    def test_reject_invented_action_even_with_matching_noun(self):
+        with self.assertRaises(ValueError):
+            validate(self.candidate(titulo='Comprar aquele carro?'),self.text)
+    def test_reject_invented_event(self):
+        with self.assertRaises(ValueError):
+            validate(self.candidate(descricao='Ele fala sobre roubo do carro.'),self.text)
+    def test_reject_meta_description(self):
+        with self.assertRaises(ValueError):
+            validate(self.candidate(descricao='O trecho descreve como liberar o carro.'),self.text)
     def test_blank_output_rejected(self):
         with self.assertRaises(ValueError):parse_line('\n\n\n','titulo')
     def test_cli_end_marker(self):
