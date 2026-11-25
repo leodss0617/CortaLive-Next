@@ -70,7 +70,9 @@ def analyze_with_visual(q,row):
         result=bool(previous['audio_result'])
     else:
         result=analyze(q,row['id'],stop=lambda:stopped(q))
-    if not vision.available(q):return result
+    if not vision.available(q):
+        if previous:raise RuntimeError('Modelo visual indisponível durante análise pendente.')
+        return result
     cached=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(row['id'],row['digest'])).fetchone()
     clip=q.db.execute('SELECT * FROM clips WHERE id=?',(row['id'],)).fetchone()
     if not clip:raise AnalysisDeferred('Clipe removido.')
@@ -111,8 +113,9 @@ def migrate_visual(q):
         try:conservative_caption(row['source_name'],row['text'] or '')
         except ValueError:pass
         else:continue
-        vision.save_visual(q,row,'PENDING',row['state']=='DONE')
-        record(q,row,'DEFERRED',0,0,time.time())
+        with q.db:
+            q.db.execute("INSERT OR REPLACE INTO context_visual VALUES(?,?,?,?,'','','')",(row['id'],row['digest'],'PENDING',int(row['state']=='DONE')))
+            q.db.execute("UPDATE context_work SET state='DEFERRED',attempts=0,retry_at=0,updated=? WHERE clip_id=? AND digest=?",(time.time(),row['id'],row['digest']))
     q.db.execute("INSERT OR REPLACE INTO settings VALUES('visual_revision_1','1')")
     q.db.commit()
 
@@ -127,7 +130,8 @@ def tick(q,now=None):
     if not row:return 'SEM_PENDENCIAS'
     from publisher_local.metadata import source_transcript,reusable_transcript
     # Reuse available engine speech even if the local model is absent.
-    if not whisper_binary() or not MODEL.is_file():
+    pending_visual=vision.visual_row(q,row)
+    if not pending_visual and (not whisper_binary() or not MODEL.is_file()):
         duration=q.db.execute('SELECT duration FROM clips WHERE id=?',(row['id'],)).fetchone()[0]
         if not reusable_transcript(source_transcript(q,row['id']),duration):return 'WHISPER_AUSENTE'
     attempts=row['attempts'] or 0
