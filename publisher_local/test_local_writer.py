@@ -1,6 +1,6 @@
 import json
 import unittest
-from publisher_local.local_writer import validate,prompt
+from publisher_local.local_writer import validate,prompt,parse_line,select_evidence
 
 class WriterTests(unittest.TestCase):
     text='Eu consigo pegar alguns objetos e liberar aquele carro.'
@@ -8,6 +8,14 @@ class WriterTests(unittest.TestCase):
         obj={'titulo':'Como liberar aquele carro?','descricao':'Ele fala em pegar objetos para liberar o carro.','evidencia':'pegar alguns objetos e liberar aquele carro.'}
         obj.update(kwargs)
         return json.dumps(obj,ensure_ascii=False)
+    def test_cli_end_marker(self):
+        self.assertEqual(parse_line('Como liberar aquele carro? [end of text]\n','titulo'),'Como liberar aquele carro?')
+    def test_multiline_rejected(self):
+        with self.assertRaises(ValueError):parse_line('Uma frase válida\nOutra frase','descricao')
+    def test_missing_context_rejected(self):
+        with self.assertRaises(ValueError):parse_line('SEM CONTEXTO','titulo')
+    def test_evidence_selected_from_transcript(self):
+        self.assertIn(select_evidence(self.text),self.text)
     def test_grounded(self):
         self.assertIn('carro',validate(self.candidate(),self.text)['titulo'])
     def test_fabricated_evidence(self):
