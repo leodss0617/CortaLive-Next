@@ -136,6 +136,49 @@ class PublicationUITests(unittest.TestCase):
         data=ui_api.listing()
         self.assertEqual(data['context_service'],'PAUSED')
         self.assertFalse(data['paused'])
+    def test_delete_queued_removes_video_and_cancels_pending(self):
+        ui_api.enqueue(self.ident,self.body)
+        self.assertTrue(ui_api.delete_local(self.ident)['ok'])
+        self.assertFalse((self.source/'clips'/'video.mp4').exists())
+        self.assertEqual(ui_api.listing()['clips'],[])
+        q=Queue(self.home,self.source)
+        try:
+            q.scan()
+            self.assertEqual(q.db.execute('SELECT state FROM clips').fetchone()[0],'DELETED')
+            self.assertEqual(q.db.execute('SELECT state FROM zernio_submissions').fetchone()[0],'CANCELLED')
+        finally:q.db.close()
+    def test_delete_published_keeps_remote_history_and_limits(self):
+        ui_api.enqueue(self.ident,self.body)
+        q=Queue(self.home,self.source)
+        q.db.execute("UPDATE zernio_submissions SET state='PUBLISHED',remote_id='remote',attempted_at=123")
+        q.db.commit();q.db.close()
+        ui_api.delete_local(self.ident)
+        self.assertEqual(ui_api.listing()['counts'],{})
+        q=Queue(self.home,self.source)
+        try:
+            row=q.db.execute('SELECT state,remote_id,attempted_at,payload FROM zernio_submissions').fetchone()
+            self.assertEqual(tuple(row),('PUBLISHED','remote',123,None))
+        finally:q.db.close()
+    def test_delete_inflight_is_blocked(self):
+        ui_api.enqueue(self.ident,self.body)
+        q=Queue(self.home,self.source)
+        q.db.execute("UPDATE zernio_submissions SET state='SUBMITTED'")
+        q.db.commit();q.db.close()
+        with self.assertRaises(ValueError):ui_api.delete_local(self.ident)
+        self.assertTrue((self.source/'clips'/'video.mp4').exists())
+    def test_legacy_deleted_review_not_visible(self):
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute('DELETE FROM clips WHERE id=?',(self.ident,))
+        self.assertEqual(ui_api.listing()['clips'],[])
+    def test_delete_review_clears_cached_transcript(self):
+        q=Queue(self.home,self.source)
+        q.db.execute('CREATE TABLE publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT,text TEXT)')
+        q.db.execute('INSERT INTO publication_transcripts VALUES(?,?,?)',(self.ident,'digest','fala'))
+        q.db.commit();q.db.close()
+        ui_api.delete_local(self.ident)
+        q=Queue(self.home,self.source)
+        try:self.assertEqual(q.db.execute('SELECT count(*) FROM publication_transcripts').fetchone()[0],0)
+        finally:q.db.close()
     def test_missing_consent(self):
         with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,consent=False))
     def test_privacy_required(self):
