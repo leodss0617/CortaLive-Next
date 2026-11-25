@@ -22,6 +22,15 @@ class WriterTests(unittest.TestCase):
         result=prompt('Gabe','Vendi outros objetos. '+evidence+' Ainda preciso buscar mais.',evidence=evidence)
         self.assertIn('Vendi outros objetos.',result)
         self.assertIn('Ainda preciso buscar mais.',result)
+    def test_description_over_100_characters(self):
+        value='Ele explica que precisa buscar outros objetos para conseguir liberar o carro e continuar com o plano que estava discutindo.'
+        self.assertGreater(len(value),100)
+        self.assertEqual(parse_line(value,'descricao'),value)
+    def test_description_too_many_sentences(self):
+        with self.assertRaises(ValueError):parse_line('Ele fala do carro. Depois fala do banco. Ainda fala de outra coisa.','descricao')
+    def test_description_plural_grounding(self):
+        data=self.candidate(titulo='Como recuperar os objetos?',descricao='Ele precisa buscar um objeto.')
+        self.assertIn('objetos',validate(data,self.text)['titulo'])
     def test_blank_output_rejected(self):
         with self.assertRaises(ValueError):parse_line('\n\n\n','titulo')
     def test_cli_end_marker(self):
