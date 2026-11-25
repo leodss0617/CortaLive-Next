@@ -14,6 +14,7 @@ from urllib.request import Request,urlopen
 
 BASE='f3581e848c46cdb49d7539a4eb1db17d0f5db2be'
 PREVIOUS='469d88d8e2fbd30479d9f1290fe25f086927c2bd'
+PREVIOUS_CONTEXT='13d1206eed45b3c2c9bd48ffe46fe5165107a3a9'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
@@ -93,7 +94,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass
