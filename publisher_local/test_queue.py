@@ -24,6 +24,24 @@ class TestLocalQueue(unittest.TestCase):
         (self.source/'clips'/name).write_bytes(data or i.encode())
         self.db.execute('INSERT INTO clips VALUES(?,?,?,?,?,?,?)',(i,name,'Título',score,duration,time.time(),'Streamer'))
         self.db.commit()
+    def test_manual_live_recovers_streamer_from_exact_job(self):
+        self.add('one')
+        self.db.execute("ALTER TABLE clips ADD COLUMN job_id TEXT")
+        self.db.execute("UPDATE clips SET source_name='',job_id='j1'")
+        self.db.execute("CREATE TABLE jobs(id TEXT,url TEXT)")
+        self.db.executemany("INSERT INTO jobs VALUES(?,?)",[('j1','https://kick.com/gabepeixe'),('j2','https://kick.com/outro')])
+        self.db.commit()
+        self.q.scan()
+        self.assertEqual(self.q.rows()[0]['source_name'],'gabepeixe')
+        self.q.db.execute("UPDATE clips SET source_name=''")
+        self.q.db.commit()
+        self.q.scan()
+        self.assertEqual(self.q.rows()[0]['source_name'],'gabepeixe')
+    def test_channel_url_never_guesses_video_id(self):
+        from publisher_local.queue_local import channel_name_from_url
+        for url in ('https://youtube.com/watch?v=abc','https://youtu.be/abc','https://kick.com/video/abc','https://kick.com.evil.example/gabepeixe','https://twitch.tv/videos/123'):
+            self.assertEqual(channel_name_from_url(url),'')
+        self.assertEqual(channel_name_from_url('https://www.tiktok.com/@streamer/live'),'streamer')
     def test_readonly(self):
         with contextlib.closing(connect_source(self.source)) as c:
             with self.assertRaises(sqlite3.OperationalError):c.execute('DELETE FROM clips')
