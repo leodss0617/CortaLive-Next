@@ -50,11 +50,12 @@ function pubGetThumbnail(id){
  return task;
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
+function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
-  (filter==='all'||(filter==='review'&&pubPending(r))||
+  (filter==='all'||(filter==='review'&&pubCanSchedule(r))||
    (filter==='analysis'&&pubPending(r)&&['PENDING','RUNNING','DEFERRED','RETRY'].includes(r.analysis_state))||
-   (filter==='context'&&pubPending(r)&&['conservative','transcript','title'].includes(r.context))||
+   (filter==='context'&&pubCanSchedule(r)&&['conservative','transcript','title'].includes(r.context))||
    (filter==='queue'&&['QUEUED','SUBMITTED'].includes(r.state))||
    (filter==='published'&&r.state==='PUBLISHED')||
    (filter==='attention'&&(['HOLD','FAILED','DRAFT','INVALID','EXPIRED'].includes(r.state)||(pubPending(r)&&['FAILED','MANUAL'].includes(r.analysis_state))))));
@@ -135,10 +136,11 @@ function pubRenderRows(){
    heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
    const description=el('p',(row.context==='transcript_only'||row.context==='missing')?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
-   const state=el('small',PUB_STATES[row.state]||row.state);state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
+   const state=el('small',pubPending(row)?(pubCanSchedule(row)?'Pronto para revisão':pubAnalysisLabel(row)):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
    info.append(heading,description,state);body.append(info);card.append(body);
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
-   if(pubPending(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
+   if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
+   else if(pubPending(row)){const waiting=btn(pubAnalysisLabel(row),'btn',()=>{});waiting.disabled=true;card.append(waiting);}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
    list.append(card);
@@ -180,6 +182,7 @@ async function loadPublisher(){
  finally{pubLoading=false}
 }
 async function openPublisherReview(row){
+ if(!pubCanSchedule(row)){notify('Aguarde a análise do áudio terminar.',true);return;}
  closePublisherReview();const version=pubReviewVersion,root=by('publisherReview');
  root.classList.remove('hidden');root.append(el('p','Consultando as permissões do TikTok…'));
  try{
