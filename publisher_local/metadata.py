@@ -29,6 +29,20 @@ def repetitive(text):
 def usable_segment(text):
     return len(words(text))>=5 and len(set(meaningful(text)))>=4 and not repetitive(text)
 
+def usable_fragments(text):
+    """Salvage distinct complete clauses from noisy speech; don't invent words."""
+    text=str(text or '')
+    if usable_segment(text):return clean(text)
+    parts=re.split(r'(?<=[.!?])\s+|\n+',text)
+    kept=[];seen=set()
+    for part in parts:
+        part=clean(part)
+        key=normalized(part)
+        if key in seen or repetitive(part):continue
+        if len(words(part))>=4 and len(set(meaningful(part)))>=3:
+            kept.append(part);seen.add(key)
+    return ' '.join(kept)
+
 def generic(title,name):
     t=normalized(clean(title))
     n=normalized(clean(name))
