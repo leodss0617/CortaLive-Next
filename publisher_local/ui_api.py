@@ -6,6 +6,7 @@ import time
 from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
 from publisher_local.zernio_send import creator,get_key,init_submissions
 from publisher_local.metadata import context_map
+from publisher_local.safe_caption import conservative_caption
 
 def available(data):
     return data.resolve()==SOURCE.resolve() and (HOME/'zernio.key').is_file()
@@ -25,9 +26,23 @@ def listing():
         pending=[r['id'] for r in clips if r['state'] in ('REVIEW','READY')]
         try:contexts=context_map(q,pending)
         except Exception:contexts={}
+        # Only matching cached audio from this video may provide a contextual suggestion.
+        cached={}
+        if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_transcripts'").fetchone():
+            cached={r['clip_id']:r['text'] for r in q.db.execute("""
+                SELECT t.clip_id,t.text FROM publication_transcripts t
+                JOIN clips c ON c.id=t.clip_id AND c.digest=t.digest
+            """)}
         for r in clips:
-            if r['id'] in pending:
-                r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
+            if r['id'] not in pending:continue
+            r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
+            if r['id'] in cached:
+                try:
+                    suggestion=conservative_caption(r['source_name'],cached[r['id']])
+                except ValueError:
+                    continue
+                r.update(context='conservative',excerpt=suggestion['evidencia'],
+                    caption=suggestion['titulo']+'\n'+suggestion['descricao']+'\n'+suggestion['hashtags'])
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists()}
     finally:q.db.close()
 
