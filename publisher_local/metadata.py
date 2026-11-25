@@ -1,5 +1,6 @@
 """Ground publication captions in the actual clip transcript, never invent events."""
 import contextlib
+from collections import Counter
 import re
 import unicodedata
 
@@ -14,6 +15,20 @@ def words(v):
     return re.findall(r'[a-záéíóúâêôãõç0-9]+',v.casefold())
 def meaningful(v):
     return [w for w in words(v) if len(w)>2 and w not in STOP]
+def repetitive(text):
+    tokens=words(text)
+    if len(tokens)<8:return False
+    counts=Counter(tokens)
+    if len(tokens)>=12 and len(counts)/len(tokens)<0.30:return True
+    for n in (2,3,4):
+        grams=Counter(tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1))
+        if grams and max(grams.values())>=3 and max(grams.values())*n>=0.40*len(tokens):
+            return True
+    return False
+
+def usable_segment(text):
+    return len(words(text))>=5 and len(set(meaningful(text)))>=4 and not repetitive(text)
+
 def generic(title,name):
     t=normalized(clean(title))
     n=normalized(clean(name))
@@ -25,12 +40,13 @@ def suggest(title,name,transcript):
     name=clean(name)[:70]
     title=clean(title)
     transcript=clean(transcript)[:12000]
+    if repetitive(transcript):transcript=''
     # A literal excerpt (not a fabricated event description).
     parts=re.split(r'(?<=[.!?])\s+',transcript)
     if len(parts)==1 and len(words(transcript))>40:
         w=transcript.split()
         parts=[' '.join(w[i:i+18]) for i in range(0,len(w),18)]
-    valid=[p for p in parts if 5<=len(words(p))<=45 and len(set(meaningful(p)))>=4 and len(p)<=320]
+    valid=[p for p in parts if 5<=len(words(p))<=45 and usable_segment(p) and len(p)<=320]
     def score(p):
         return len(set(meaningful(p)))+min(4,len(set(meaningful(p))&set(meaningful(title))))+(1 if '?' in p or '!' in p else 0)
     excerpt=max(valid,key=score,default='')
@@ -73,6 +89,6 @@ def context_map(q,ids):
             local=q.db.execute('SELECT digest FROM clips WHERE id=?',(ident,)).fetchone()
             cached=cache.get(ident)
             text=r['transcript'] or ''
-            if cached and local and cached[0]==local['digest'] and len(meaningful(cached[1]))>len(meaningful(text)):text=cached[1]
+            if cached and local and cached[0]==local['digest'] and not repetitive(cached[1]) and (repetitive(text) or len(set(meaningful(cached[1])))>len(set(meaningful(text)))):text=cached[1]
             result[ident]=suggest(r['title'],r['source_name'],text)
     return result
