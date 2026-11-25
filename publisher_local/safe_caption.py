@@ -47,6 +47,11 @@ def conservative_caption(name,text):
                     evidence=candidate
                     break
     if not phrase:raise ValueError('Não há ação clara no trecho selecionado; revise o vídeo manualmente.')
+    # Remove only redundant location fillers and a clear English vehicle noun.
+    phrase=re.sub(r'\s+(?:aqui|ali|agora)$','',phrase,flags=re.I)
+    phrase=re.sub(r'\b(esse|este|aquele|o|um)\s+car\b',r'\1 carro',phrase,flags=re.I)
+    if not 2<=len(words(phrase))<=7 or len(phrase)>44:
+        raise ValueError('Ação longa ou incompleta; revise o vídeo.')
     tags=[]
     tag=re.sub(r'[^\w]','',clean(name))
     if tag:tags.append('#'+tag)
@@ -64,7 +69,7 @@ def conservative_caption(name,text):
         if any(re.search(r'\b'+re.escape(normalized(t))+r'\b',normalized(evidence)) for t in terms):
             tags.append(label.replace(' ',''))
     tags.extend(['#Clipes','#Lives'])
-    return {'titulo':'Será que vai conseguir '+phrase+'?'+emoji,
+    return {'titulo':phrase[0].upper()+phrase[1:]+'?'+emoji,
             'descricao':'Na conversa, fala-se em '+phrase+'.',
             'hashtags':' '.join(dict.fromkeys(tags[:5])),
             'evidencia':evidence}
