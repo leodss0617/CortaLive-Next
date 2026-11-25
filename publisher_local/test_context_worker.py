@@ -44,6 +44,12 @@ class ContextWorkerTests(unittest.TestCase):
         w.record(self.q,row,'MANUAL',0,0,102)
         w.retry_old_empty_results(self.q)
         self.assertIsNone(w.select(self.q,103))
+    def test_interrupted_work_with_cached_text_is_not_stuck(self):
+        row=w.select(self.q,100)
+        w.record(self.q,row,'RUNNING',0,0,100)
+        self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
+        self.q.db.commit()
+        self.assertEqual(w.select(self.q,101)['id'],'a')
     def test_matching_transcript_skipped(self):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()
