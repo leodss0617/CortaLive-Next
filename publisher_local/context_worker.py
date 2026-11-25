@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import time
 from publisher_local.queue_local import Queue
-from publisher_local.context_audio import analyze,idle,AnalysisDeferred,whisper_binary,MODEL
+from publisher_local.context_audio import analyze,idle,audio_slot_available,AnalysisDeferred,whisper_binary,MODEL
 from publisher_local.metadata import repetitive,meaningful
 from publisher_local.zernio_send import init_submissions
 
@@ -47,7 +47,7 @@ def record(q,row,state,attempts,retry_at,now):
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
-    if not idle(q):return 'AGUARDANDO_MOTOR_OCIOSO'
+    if not audio_slot_available(q):return 'AGUARDANDO_RENDERIZACAO'
     if not whisper_binary() or not MODEL.is_file():return 'WHISPER_AUSENTE'
     q.scan()
     row=select(q,now)
@@ -78,6 +78,7 @@ def show(q):
         except BlockingIOError:running=True
     print('ANALISE_AUTOMATICA:', 'ATIVA' if running and not stopped(q) else 'ENCERRANDO' if running else 'PARADA')
     print('Motor ocioso:',idle(q))
+    print('Análise permitida:',audio_slot_available(q))
     print('Resultados:',dict(q.db.execute('SELECT state,count(*) FROM context_work GROUP BY state').fetchall()))
 
 def main():
