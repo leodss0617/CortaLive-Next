@@ -10,12 +10,82 @@ const notify=(message,isError=false)=>{const toast=by('toast');toast.textContent
 async function api(path,method='GET',data){const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const out=await r.json().catch(()=>({error:'Resposta inválida do servidor'}));if(r.status===401)login();if(!r.ok)throw new Error(out.error||'Falha na comunicação');return out}
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
-const TAB_NAMES=['monitor','live','clips','channels','cloud'];
-function tab(name){if(!TAB_NAMES.includes(name))name='monitor';st.tab=name;try{sessionStorage.setItem('cortalive.activeTab',name)}catch(e){}document.querySelectorAll('[data-menu-tab]').forEach(b=>{const active=b.dataset.menuTab===name;b.classList.toggle('selected',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});if(name==='channels')renderChannels(st.snapshot||{channels:[]});}
+const TAB_NAMES=['monitor','live','clips','channels','cloud','publisher'];
+function tab(name){if(!TAB_NAMES.includes(name))name='monitor';st.tab=name;try{sessionStorage.setItem('cortalive.activeTab',name)}catch(e){}document.querySelectorAll('[data-menu-tab]').forEach(b=>{const active=b.dataset.menuTab===name;b.classList.toggle('selected',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.querySelectorAll('.tabpage').forEach(t=>t.classList.toggle('hidden',t.id!=='tab-'+name));if(name==='live')renderPreviews(st.snapshot||{jobs:[]});if(name==='channels')renderChannels(st.snapshot||{channels:[]});if(name==='publisher')loadPublisher();else closePublisherReview();}
 function openDrawer(){if(st.drawerOpen)return;const drawer=by('sideDrawer'),backdrop=by('menuBackdrop');st.drawerOpen=true;drawer.classList.remove('hidden');backdrop.classList.remove('hidden');drawer.setAttribute('aria-hidden','false');backdrop.setAttribute('aria-hidden','false');by('menuButton').setAttribute('aria-expanded','true');document.body.classList.add('drawer-open');if(!st.drawerHistory){history.pushState({cortaLiveDrawer:true},'','#menu');st.drawerHistory=true}by('menuClose').focus({preventScroll:true})}
 function closeDrawer(fromHistory=false){if(!st.drawerOpen)return;st.drawerOpen=false;by('sideDrawer').classList.add('hidden');by('menuBackdrop').classList.add('hidden');by('sideDrawer').setAttribute('aria-hidden','true');by('menuBackdrop').setAttribute('aria-hidden','true');by('menuButton').setAttribute('aria-expanded','false');document.body.classList.remove('drawer-open');by('menuButton').focus({preventScroll:true});if(st.drawerHistory&&!fromHistory){st.drawerHistory=false;history.back()}else st.drawerHistory=false}
 by('menuButton').addEventListener('click',()=>st.drawerOpen?closeDrawer():openDrawer());by('menuClose').addEventListener('click',()=>closeDrawer());by('menuBackdrop').addEventListener('click',e=>{if(e.target===by('menuBackdrop'))closeDrawer()});
 document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer()}));
+
+const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
+let pubLoading=false,pubPaused=null,pubReviewVersion=0;
+async function pubApi(path,method='GET',data){
+ const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-CortaLive-Publisher':'1'},body:data===undefined?undefined:JSON.stringify(data)});
+ const out=await r.json().catch(()=>({error:'Resposta inválida'}));
+ if(!r.ok)throw new Error(out.error||'Publisher indisponível');return out;
+}
+function closePublisherReview(){pubReviewVersion++;const root=by('publisherReview');root?.replaceChildren();root?.classList.add('hidden')}
+async function loadPublisher(){
+ if(pubLoading)return;pubLoading=true;
+ try{
+  const d=await pubApi('/api/publisher/status');
+  pubPaused=d.paused;by('publisherNotice').textContent=pubPaused?'Envios pausados':'Fila local disponível · apenas clipes aprovados';
+  const c=d.counts||{};
+  by('publisherCounts').textContent='Revisão: '+((c.REVIEW||0)+(c.READY||0))+' · Na fila: '+(c.QUEUED||0)+' · Enviados: '+(c.SUBMITTED||0)+' · Publicados: '+(c.PUBLISHED||0);
+  by('publisherPause').textContent=pubPaused?'Retomar envios aprovados':'Pausar envios';by('publisherPause').disabled=false;
+  const list=by('publisherList');list.replaceChildren();
+  for(const row of d.clips||[]){
+   const card=el('article',null,'cloud-panel');
+   card.append(el('strong',row.source_name||'Clipe'),el('p',row.caption),el('p',String(row.score)+' pontos · '+(PUB_STATES[row.state]||row.state)));
+   if(row.note)card.append(el('p',row.note,'help'));
+   if(['REVIEW','READY'].includes(row.state))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
+   if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
+   list.append(card);
+  }
+  if(!list.children.length)list.append(el('p','Nenhum clipe na fila.','empty'));
+ }catch(e){by('publisherNotice').textContent=e.message;by('publisherPause').disabled=true;by('publisherList').replaceChildren();by('publisherCounts').textContent='';closePublisherReview()}
+ finally{pubLoading=false}
+}
+async function openPublisherReview(row){
+ closePublisherReview();const version=pubReviewVersion,root=by('publisherReview');
+ root.classList.remove('hidden');root.append(el('p','Consultando as permissões do TikTok…'));
+ try{
+  const opts=await pubApi('/api/publisher/options');
+  if(version!==pubReviewVersion||st.tab!=='publisher')return;
+  if(!opts.can_post||!opts.noncommercial||!opts.privacy?.length||row.duration>Number(opts.duration_max))throw new Error('Conta ou vídeo indisponível para publicação.');
+  root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
+  const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
+  const caption=el('textarea');caption.value=row.caption;caption.maxLength=2200;caption.rows=4;caption.style.width='100%';const captionLabel=el('label','Legenda editável');captionLabel.append(caption);root.append(captionLabel);
+  const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
+  for(const level of opts.privacy){const option=el('option',({PUBLIC_TO_EVERYONE:'Público',MUTUAL_FOLLOW_FRIENDS:'Amigos',FOLLOWER_OF_CREATOR:'Seguidores',SELF_ONLY:'Somente eu'})[level]||level);option.value=level;privacy.append(option)}
+  const privacyLabel=el('label','Visibilidade');privacyLabel.append(privacy);root.append(privacyLabel);
+  function check(label,enabled=true){const input=el('input');input.type='checkbox';input.disabled=!enabled;const wrapper=el('label');wrapper.style.display='block';wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);return input}
+  const interactions={};for(const [key,label] of [['allow_comment','Permitir comentários'],['allow_duet','Permitir duetos'],['allow_stitch','Permitir costuras']])interactions[key]=check(label,opts.interactions[key]===true);
+  root.append(el('p','O vídeo será hospedado pelo Zernio, poderá permanecer armazenado no serviço e será publicado com a visibilidade escolhida. O envio poderá ocorrer posteriormente.','help'));
+  const reviewed=check('Assisti e revisei este vídeo inteiro');
+  const rights=check('Tenho autorização sobre as imagens, áudio e conteúdo');
+  const noncommercial=check('Não é publicidade nem promoção comercial');
+  const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
+  const music=check('Li e concordo com a política musical');
+  const consent=check('Autorizo expressamente a publicação deste vídeo no TikTok pelo Zernio');
+  const submit=btn('Aprovar este vídeo e colocar na fila','primary',async()=>{
+   if(!privacy.value||!caption.value.trim()||![reviewed,rights,noncommercial,music,consent].every(x=>x.checked)){notify('Preencha as confirmações e escolha a visibilidade.',true);return}
+   submit.disabled=true;
+   try{await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,privacy:privacy.value,reviewed:reviewed.checked,rights:rights.checked,noncommercial:noncommercial.checked,music_confirmed:music.checked,consent:consent.checked,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});closePublisherReview();notify('Vídeo aprovado e registrado na fila.');await loadPublisher()}
+   catch(e){notify(e.message,true);submit.disabled=false}
+  });
+  root.append(submit,btn('Cancelar','btn',closePublisherReview));root.scrollIntoView({block:'start'});
+ }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
+}
+by('publisherRefresh').addEventListener('click',loadPublisher);
+by('publisherPause').addEventListener('click',async()=>{
+ if(pubPaused===null)return;const desired=!pubPaused;
+ if(!desired&&!confirm('Retomar os envios dos vídeos já aprovados?'))return;
+ by('publisherPause').disabled=true;
+ try{await pubApi('/api/publisher/pause','POST',{paused:desired});await loadPublisher()}catch(e){notify(e.message,true);by('publisherPause').disabled=false}
+});
+setInterval(()=>{if(st.authed&&st.tab==='publisher'&&by('publisherReview').classList.contains('hidden'))loadPublisher()},15000);
+
 let savedTab='monitor';try{const candidate=sessionStorage.getItem('cortalive.activeTab');if(TAB_NAMES.includes(candidate))savedTab=candidate}catch(e){}tab(savedTab);
 function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
 async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcação salva! 45s antes + 45s depois; até 2min30s se continuar.');await refresh()}catch(e){notify(e.message,true)}}
