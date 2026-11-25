@@ -106,7 +106,7 @@ def main():
     if node:
         subprocess.run([node,'--check',str(CLONE/'web/app.js')],check=True,timeout=20)
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_safe_caption','publisher_local.test_context_worker','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
