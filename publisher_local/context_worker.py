@@ -1,0 +1,100 @@
+"""Separate audio-only context worker. Never uploads, approves or publishes."""
+import argparse
+import fcntl
+import os
+import sqlite3
+import subprocess
+import time
+from publisher_local.queue_local import Queue
+from publisher_local.context_audio import analyze,idle,AnalysisDeferred,whisper_binary,MODEL
+from publisher_local.metadata import repetitive,meaningful
+from publisher_local.zernio_send import init_submissions
+
+POLL=60
+MAX_ATTEMPTS=3
+
+def init(q):
+    init_submissions(q.db)
+    q.db.executescript("""
+        CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS context_work(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,state TEXT NOT NULL,
+            attempts INTEGER NOT NULL,retry_at REAL NOT NULL,updated REAL NOT NULL);
+    """)
+    q.db.commit()
+
+def stopped(q):
+    return (q.home/'context.stop').exists()
+
+def select(q,now):
+    for r in q.db.execute("""SELECT c.id,c.digest,t.text,w.state,w.attempts,w.retry_at
+        FROM clips c
+        LEFT JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest
+        LEFT JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest
+        WHERE c.state IN ('REVIEW','READY')
+        AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        ORDER BY c.score DESC,c.created ASC"""):
+        if r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
+        if r['state'] in ('DONE','MANUAL','FAILED'):continue
+        if r['retry_at'] is not None and r['retry_at']>now:continue
+        return r
+    return None
+
+def record(q,row,state,attempts,retry_at,now):
+    q.db.execute("""INSERT OR REPLACE INTO context_work VALUES(?,?,?,?,?,?)""",
+                 (row['id'],row['digest'],state,attempts,retry_at,now))
+    q.db.commit()
+
+def tick(q,now=None):
+    now=time.time() if now is None else now
+    if stopped(q):return 'PAUSADO'
+    if not idle(q):return 'AGUARDANDO_MOTOR_OCIOSO'
+    if not whisper_binary() or not MODEL.is_file():return 'WHISPER_AUSENTE'
+    q.scan()
+    row=select(q,now)
+    if not row:return 'SEM_PENDENCIAS'
+    attempts=row['attempts'] or 0
+    record(q,row,'RUNNING',attempts,now+POLL,now)
+    try:
+        result=analyze(q,row['id'],stop=lambda:stopped(q))
+    except (AnalysisDeferred,BlockingIOError):
+        record(q,row,'DEFERRED',attempts,now+POLL,now)
+        return 'ANALISE_ADIADA'
+    except (OSError,ValueError,RuntimeError,sqlite3.Error,subprocess.SubprocessError) as e:
+        attempts+=1
+        record(q,row,'FAILED' if attempts>=MAX_ATTEMPTS else 'RETRY',attempts,now+300*attempts,now)
+        print('Falha de análise:',type(e).__name__,flush=True)
+        return 'ANALISE_FALHOU'
+    record(q,row,'DONE' if result else 'MANUAL',attempts,0,now)
+    return 'CONTEXTO_PRONTO' if result else 'REVISAO_MANUAL'
+
+def show(q):
+    with (q.home/'context-worker.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            running=False
+        except BlockingIOError:running=True
+    print('ANALISE_AUTOMATICA:', 'ATIVA' if running and not stopped(q) else 'ENCERRANDO' if running else 'PARADA')
+    print('Motor ocioso:',idle(q))
+    print('Resultados:',dict(q.db.execute('SELECT state,count(*) FROM context_work GROUP BY state').fetchall()))
+
+def main():
+    os.umask(0o077)
+    p=argparse.ArgumentParser()
+    p.add_argument('command',choices=['run','once','status'])
+    a=p.parse_args()
+    q=Queue()
+    try:
+        init(q)
+        if a.command=='status':show(q);return
+        with (q.home/'context-worker.lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:print('Analisador já está em execução.');return
+            while not stopped(q):
+                try:print(time.strftime('%Y-%m-%d %H:%M:%S'),tick(q),flush=True)
+                except Exception as e:print('Analisador aguardando:',type(e).__name__,flush=True)
+                if a.command=='once':return
+                for _ in range(POLL):
+                    if stopped(q):return
+                    time.sleep(1)
+    finally:q.db.close()
+if __name__=='__main__':main()
