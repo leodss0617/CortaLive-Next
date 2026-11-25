@@ -117,9 +117,10 @@ def analyze(q,ident,stop=None):
                     cached=blocks.get(index)
                     if cached and cached['frames']==nframes:
                         piece=cached['text']
-                        if piece:
+                        fingerprint=' '.join(words(normalized(piece)))
+                        if piece and fingerprint not in seen:
                             accepted.append(piece)
-                            seen.add(' '.join(words(normalized(piece))))
+                            seen.add(fingerprint)
                         done+=nframes
                         continue
                     part=Path(tmp)/('part-%02d.wav'%index)
@@ -133,7 +134,7 @@ def analyze(q,ident,stop=None):
                     raw=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
                     piece=usable_fragments(raw)
                     fingerprint=' '.join(words(normalized(piece)))
-                    if usable_segment(piece) and fingerprint not in seen:
+                    if piece and fingerprint not in seen:
                         accepted.append(piece)
                         seen.add(fingerprint)
                         print('Bloco aceito.',flush=True)
@@ -143,7 +144,7 @@ def analyze(q,ident,stop=None):
                     check()
                     save_block(q,row,index,nframes,total,piece)
                     done+=nframes
-                    save_progress(q,row,done,total,'TRANSCRIBING' if done<total else 'FINALIZING')
+                    save_progress(q,row,done+sum(b['frames'] for i,b in blocks.items() if i>index),total,'TRANSCRIBING' if done<total else 'FINALIZING')
             text=usable_fragments('\n'.join(accepted))[:12000]
         check()
         if not text or len(set(meaningful(text)))<3:
