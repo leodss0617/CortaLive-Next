@@ -37,6 +37,30 @@ class PublicationUITests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_visual_caption_only_matching_digest_and_complete(self):
+        from publisher_local import visual_context as v
+        self.finish_audio('RUNNING')
+        q=Queue(self.home,self.source)
+        try:
+            q.db.execute("UPDATE clips SET source_name='gabepeixe'")
+            q.db.commit()
+            row=q.db.execute('SELECT * FROM clips').fetchone()
+            v.init_visual(q)
+            v.save_visual(q,row,'DONE',False,{'title':'Um convite para o grupo? 👀','tag':'#Grupo','evidence':'mas me querem no grupo'})
+            item=ui_api.listing()['clips'][0]
+            self.assertEqual(item['context'],'visual')
+            self.assertFalse(item['audio_ready'])
+            with self.assertRaises(ValueError):ui_api.enqueue(self.ident,self.body)
+            self.finish_audio('DONE')
+            item=ui_api.listing()['clips'][0]
+            self.assertTrue(item['audio_ready'])
+            self.assertIn('#loud',item['caption'])
+            self.assertIn('#gta6',item['caption'])
+            self.assertIn('#Grupo',item['caption'])
+            q.db.execute("UPDATE context_visual SET digest='old'")
+            q.db.commit()
+            self.assertNotEqual(ui_api.listing()['clips'][0]['context'],'visual')
+        finally:q.db.close()
     def test_short_speech_and_grounded_topics(self):
         title,evidence=ui_api.short_context_caption('gabepeixe','Essa corrida parece muito complicada!')
         self.assertEqual(title.splitlines()[0],'Essa corrida parece muito complicada!')
