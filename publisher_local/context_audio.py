@@ -10,7 +10,7 @@ import time
 import wave
 from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source,audio_render_busy
-from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive
+from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive,clean,usable_fragments
 from publisher_local.zernio_send import init_submissions
 
 MODEL=HOME/'models'/'ggml-base.bin'
@@ -56,6 +56,24 @@ def save_progress(q,row,done,total,phase):
                  (row['id'],row['digest'],done,total,phase))
     q.db.commit()
 
+def init_blocks(q):
+    q.db.execute("""CREATE TABLE IF NOT EXISTS context_blocks(
+        clip_id TEXT NOT NULL,digest TEXT NOT NULL,block INTEGER NOT NULL,
+        frames INTEGER NOT NULL,total INTEGER NOT NULL,text TEXT NOT NULL,
+        PRIMARY KEY(clip_id,digest,block))""")
+    q.db.commit()
+
+def completed_blocks(q,row,total):
+    init_blocks(q)
+    return {r['block']:r for r in q.db.execute(
+        'SELECT block,frames,text FROM context_blocks WHERE clip_id=? AND digest=? AND total=?',
+        (row['id'],row['digest'],total))}
+
+def save_block(q,row,index,frames,total,text):
+    q.db.execute('INSERT OR REPLACE INTO context_blocks VALUES(?,?,?,?,?,?)',
+                 (row['id'],row['digest'],index,frames,total,text))
+    q.db.commit()
+
 def analyze(q,ident,stop=None):
     binary=whisper_binary()
     if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
@@ -75,7 +93,9 @@ def analyze(q,ident,stop=None):
     if digest(p)!=row['digest']:raise RuntimeError('Arquivo alterado.')
     with (q.home/'context.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        save_progress(q,row,0,0,'EXTRACTING')
+        init_blocks(q)
+        prior=q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(ident,row['digest'])).fetchone()
+        if not prior:save_progress(q,row,0,0,'EXTRACTING')
         with tempfile.TemporaryDirectory(prefix='context-',dir=q.home) as tmp:
             wav=Path(tmp)/'clip.wav';out=Path(tmp)/'transcript'
             guarded_run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','1','-i',str(p),'-map','0:a:0','-t','151','-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],90,check)
@@ -86,39 +106,56 @@ def analyze(q,ident,stop=None):
                 index=0
                 total=audio.getnframes()
                 done=0
-                save_progress(q,row,done,total,'TRANSCRIBING')
+                blocks=completed_blocks(q,row,total)
+                save_progress(q,row,sum(b['frames'] for b in blocks.values()),total,'TRANSCRIBING')
                 while True:
                     frames=audio.readframes(rate*30)
                     if not frames:break
                     check()
                     index+=1
+                    nframes=len(frames)//(audio.getsampwidth()*audio.getnchannels())
+                    cached=blocks.get(index)
+                    if cached and cached['frames']==nframes:
+                        piece=cached['text']
+                        if piece:
+                            accepted.append(piece)
+                            seen.add(' '.join(words(normalized(piece))))
+                        done+=nframes
+                        continue
                     part=Path(tmp)/('part-%02d.wav'%index)
                     prefix=Path(tmp)/('text-%02d'%index)
                     with wave.open(str(part),'wb') as target:
                         target.setparams(audio.getparams())
                         target.writeframes(frames)
                     print('Analisando bloco',index,'de até 30 segundos...',flush=True)
-                    threads='2' if idle(q) else '1'
+                    threads='2'  # one audio worker, low scheduling priority
                     guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-otxt','-of',str(prefix)],360,check)
-                    piece=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
+                    raw=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
+                    piece=usable_fragments(raw)
                     fingerprint=' '.join(words(normalized(piece)))
                     if usable_segment(piece) and fingerprint not in seen:
                         accepted.append(piece)
                         seen.add(fingerprint)
                         print('Bloco aceito.',flush=True)
                     else:
+                        piece=''
                         print('Bloco sem contexto suficiente ou repetitivo; descartado.',flush=True)
-                    done+=len(frames)//(audio.getsampwidth()*audio.getnchannels())
                     check()
+                    save_block(q,row,index,nframes,total,piece)
+                    done+=nframes
                     save_progress(q,row,done,total,'TRANSCRIBING' if done<total else 'FINALIZING')
-            text='\n'.join(accepted)[:12000]
-        if not text or repetitive(text) or len(set(meaningful(text)))<4:
+            text=usable_fragments('\n'.join(accepted))[:12000]
+        check()
+        if not text or len(set(meaningful(text)))<3:
+            q.db.execute('DELETE FROM context_blocks WHERE clip_id=? AND digest=?',(ident,row['digest']))
+            q.db.commit()
             print('CONTEXTO_INSUFICIENTE — revise o áudio manualmente; nenhuma descrição inventada.')
             return False
         check()
         if digest(p)!=row['digest']:raise RuntimeError('Arquivo mudou durante a análise.')
         context_map(q,[ident])
         q.db.execute('INSERT OR REPLACE INTO publication_transcripts(clip_id,digest,text) VALUES(?,?,?)',(ident,row['digest'],text))
+        q.db.execute('DELETE FROM context_blocks WHERE clip_id=? AND digest=?',(ident,row['digest']))
         q.db.commit()
         result=context_map(q,[ident]).get(ident,{})
         print('CONTEXTO_ANALISADO' if result.get('context')=='transcript' else 'CONTEXTO_INSUFICIENTE',ident)
@@ -144,7 +181,7 @@ def main():
             pending=[r['id'] for r in q.db.execute("""SELECT c.id FROM clips c
                 WHERE c.state IN ('REVIEW','READY')
                 AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
-                ORDER BY c.score DESC,c.created ASC""")]
+                ORDER BY c.created ASC,c.id ASC""")]
             contexts=context_map(q,pending)
             ident=next((i for i in pending if contexts.get(i,{}).get('context')!='transcript'),None)
             if not ident:print('Nenhum clipe pendente de análise.');return
