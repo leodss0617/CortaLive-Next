@@ -11,8 +11,8 @@ mkdir -p "$BOOT" "$DIR"
 case "$1" in
  install)
    [[ -f "$DIR/zernio.key" ]] || { echo "Chave Zernio ausente."; exit 1; }
-   if [[ -e "$TARGET" ]]; then echo "Entrada já existe. Não sobrescrita."; exit 0; fi
-   tmp="$(mktemp "$BOOT/.publisher.XXXXXX")"
+   if [[ -e "$TARGET" || -L "$TARGET" ]]; then echo "Entrada já existe. Não sobrescrita."; exit 0; fi
+   tmp="$(mktemp "$DIR/.publisher-boot.XXXXXX")"
    trap 'rm -f "$tmp"' EXIT
    cat > "$tmp" <<'EOF'
 #!/data/data/com.termux/files/usr/bin/bash
@@ -23,8 +23,25 @@ DIR="$HOME/.cortalive-publisher-local"
 [[ -e "$DIR/pause" ]] && exit 0
 bash "$BASE/publisher_local/service.sh" start
 EOF
-   chmod 700 "$tmp"
-   ln "$tmp" "$TARGET"
+   python - "$tmp" "$TARGET" <<'PY'
+import os, sys
+from pathlib import Path
+source, target = map(Path, sys.argv[1:])
+content = source.read_bytes()
+try:
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+except FileExistsError:
+    raise SystemExit("Entrada já existe; não sobrescrita.")
+try:
+    with os.fdopen(fd, "wb") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+        os.fchmod(f.fileno(), 0o700)
+except BaseException:
+    target.unlink(missing_ok=True)
+    raise
+PY
    echo "BOOT_PUBLISHER_INSTALADO — abra Termux:Boot uma vez e confira permissões de bateria."
    ;;
  status)
