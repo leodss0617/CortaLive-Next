@@ -16,5 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest publisher_local.test_queue publisher_local.test_background -v
-      - run: bash -n publisher_local/service.sh
+      - run: python -m unittest publisher_local.test_queue publisher_local.test_background publisher_local.test_ui_api -v
+      - run: bash -n publisher_local/service.sh && bash -n publisher_local/boot.sh
+      - run: python -m py_compile core/engine.py publisher_local/ui_api.py
+      - run: node --check web/app.js
