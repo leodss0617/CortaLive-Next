@@ -50,6 +50,27 @@ class ContextWorkerTests(unittest.TestCase):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()
         self.assertEqual(w.select(self.q,101)['id'],'a')
+    def test_reuses_renderer_transcript_without_whisper(self):
+        import time
+        from publisher_local.context_audio import analyze
+        from publisher_local.queue_local import digest
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4'
+        video.write_bytes(b'fixture only')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
+        self.q.db.commit()
+        speech=('Vamos buscar aquele carro perto da ponte. Precisamos chegar antes do fechamento da garagem. '
+                'Depois podemos devolver a moto para o mecânico e conversar sobre a próxima missão. '
+                'O motorista esqueceu a chave dentro do caminhão.')
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.execute('CREATE TABLE clips(id TEXT,title TEXT,source_name TEXT,transcript TEXT)')
+            db.execute('INSERT INTO clips VALUES(?,?,?,?)',('a','Trecho da transmissão','gabepeixe',speech))
+        with patch('publisher_local.context_audio.whisper_binary',return_value=None),patch('publisher_local.context_audio.guarded_run') as run:
+            self.assertTrue(analyze(self.q,'a'))
+            run.assert_not_called()
+        self.assertEqual(self.q.db.execute('SELECT text FROM publication_transcripts').fetchone()[0],speech)
     def test_matching_transcript_skipped(self):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()
