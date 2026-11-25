@@ -13,13 +13,14 @@ from pathlib import Path
 from urllib.request import Request,urlopen
 
 BASE='f3581e848c46cdb49d7539a4eb1db17d0f5db2be'
+PREVIOUS='469d88d8e2fbd30479d9f1290fe25f086927c2bd'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','web/app.js','web/index.html')
-NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py')
+NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -85,12 +86,17 @@ def main():
         if (CLONE/rel).read_bytes()!=candidate[rel]:raise RuntimeError('Candidato mudou: '+rel)
         if rel.endswith('.py'):compile(candidate[rel],rel,'exec')
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
             b=p.read_bytes()
-            valid=(b==candidate[rel] or (rel in EXISTING and b==git('show',BASE+':'+rel)))
+            valid=b==candidate[rel]
+            if not valid:
+                for rev in (BASE,PREVIOUS):
+                    try:
+                        if b==git('show',rev+':'+rel):valid=True;break
+                    except subprocess.CalledProcessError:pass
             if not valid:raise RuntimeError('Motor local diferente da base testada: '+rel+'. Nenhum arquivo alterado.')
         elif rel in EXISTING:raise RuntimeError('Arquivo original ausente: '+rel)
     if all((LIVE/rel).is_file() and (LIVE/rel).read_bytes()==candidate[rel] for rel in FILES):
