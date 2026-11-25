@@ -33,7 +33,7 @@ def select(q,now):
         WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         ORDER BY c.created ASC,c.id ASC"""):
-        if r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
+        if not r['state'] and r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
         if r['state'] in ('DONE','MANUAL','FAILED'):continue
         if r['retry_at'] is not None and r['retry_at']>now:continue
         return r
@@ -47,14 +47,14 @@ def record(q,row,state,attempts,retry_at,now):
 def retry_old_empty_results(q):
     # One migration only, for unapproved clips with no saved usable speech.
     with q.db:
-        if q.db.execute("SELECT 1 FROM settings WHERE key='audio_revision_2'").fetchone():return
+        if q.db.execute("SELECT 1 FROM settings WHERE key='audio_revision_3'").fetchone():return
         q.db.execute("""DELETE FROM context_work WHERE state='MANUAL'
             AND EXISTS(SELECT 1 FROM clips c WHERE c.id=context_work.clip_id
                 AND c.digest=context_work.digest AND c.state IN ('REVIEW','READY'))
             AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=context_work.clip_id)
             AND NOT EXISTS(SELECT 1 FROM publication_transcripts t WHERE t.clip_id=context_work.clip_id
                 AND t.digest=context_work.digest AND trim(t.text)<>'')""")
-        q.db.execute("INSERT INTO settings(key,value) VALUES('audio_revision_2','1')")
+        q.db.execute("INSERT INTO settings(key,value) VALUES('audio_revision_3','1')")
 
 def tick(q,now=None):
     now=time.time() if now is None else now
