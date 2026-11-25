@@ -17,6 +17,24 @@ class ContextWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.q.db.close()
         self.tmp.cleanup()
+    def test_fifo_ignores_score(self):
+        self.q.db.execute("UPDATE clips SET score=85 WHERE id='a'")
+        self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created) VALUES('b','b.mp4','hash-b',99,90,'b',2)")
+        self.q.db.commit()
+        self.assertEqual(w.select(self.q,100)['id'],'a')
+    def test_resume_retains_matching_blocks(self):
+        from publisher_local.context_audio import save_progress,init_blocks,save_block,completed_blocks
+        row=w.select(self.q,100)
+        init_blocks(self.q)
+        save_block(self.q,row,1,30,90,'Vamos comprar um carro novo.')
+        save_progress(self.q,row,30,90,'TRANSCRIBING')
+        with patch.object(w,'audio_slot_available',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
+            m.is_file.return_value=True
+            self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
+        self.assertEqual(self.q.db.execute('SELECT done_frames FROM context_progress').fetchone()[0],30)
+        self.assertEqual(completed_blocks(self.q,row,90)[1]['frames'],30)
+        self.assertEqual(completed_blocks(self.q,dict(row,digest='changed'),90),{})
+        self.assertEqual(completed_blocks(self.q,row,91),{})
     def test_matching_transcript_skipped(self):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()
