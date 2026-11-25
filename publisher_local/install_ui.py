@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Install ONLY the Publisher UI on the tested local engine baseline; rollback on failure."""
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import Request,urlopen
+
+BASE='f3581e848c46cdb49d7539a4eb1db17d0f5db2be'
+CLONE=Path(__file__).resolve().parent.parent
+LIVE=Path.home()/'CortaLive-Next'
+DATA=Path.home()/'.cortalive-termux'
+PUB=Path.home()/'.cortalive-publisher-local'
+BACKUPS=Path.home()/'CortaLive-Backups'
+EXISTING=('core/engine.py','web/app.js','web/index.html')
+NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py')
+FILES=EXISTING+NEW
+STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
+SUP=LIVE/'scripts/termux-server.sh'
+
+def git(*args):
+    return subprocess.check_output(['git','-C',str(CLONE),*args],stderr=subprocess.DEVNULL)
+
+def sha(b):return hashlib.sha256(b).hexdigest()
+
+def api(path,auth=True):
+    headers={}
+    if auth:headers['Authorization']='Bearer '+(DATA/'token.txt').read_text().strip()
+    with urlopen(Request('http://127.0.0.1:8766'+path,headers=headers),timeout=8) as r:
+        return json.load(r)
+
+def idle():
+    with sqlite3.connect((DATA/'next.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+        n=db.execute('SELECT COUNT(*) FROM jobs WHERE state IN ('+','.join('?' for _ in STATES)+')',STATES).fetchone()[0]
+        m=db.execute("SELECT COUNT(*) FROM marks WHERE status IN ('pending','rendering')").fetchone()[0]
+    status=api('/api/status')
+    if n or m or status.get('active_captures')!=0 or any(j.get('state') in STATES for j in status['jobs']) or any(m.get('status') in ('pending','rendering') for m in status['marks']):
+        raise RuntimeError('Existem lives, tarefas ou marcações ativas. Aguarde repouso.')
+    proc=subprocess.check_output(['ps','-A','-o','args='],text=True,timeout=5)
+    if any(line.strip().split()[0].rsplit('/',1)[-1] in ('ffmpeg','streamlink') for line in proc.splitlines() if line.strip()):
+        raise RuntimeError('FFmpeg ou Streamlink em execução. Aguarde repouso.')
+
+def safe_path(p):
+    if p.is_symlink() or any(parent.is_symlink() for parent in p.parents if parent!=Path('/')):
+        raise RuntimeError('Caminho simbólico não permitido: '+p.name)
+
+def write(p,b,mode):
+    safe_path(p)
+    p.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.publisher-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(b);f.flush();os.fsync(f.fileno());os.fchmod(f.fileno(),mode)
+        os.replace(tmp,p)
+    finally:Path(tmp).unlink(missing_ok=True)
+
+def supervisor(cmd):
+    subprocess.run(['bash',str(SUP),cmd],check=True,timeout=45)
+
+def restore(backup,manifest):
+    for rel in FILES:
+        dst=LIVE/rel
+        entry=manifest[rel]
+        if entry is None:
+            dst.unlink(missing_ok=True)
+        else:
+            data=(backup/rel).read_bytes()
+            if sha(data)!=entry['sha']:raise RuntimeError('Backup não confere: '+rel)
+            write(dst,data,entry['mode'])
+
+def main():
+    os.umask(0o077)
+    if CLONE!=Path.home()/'CortaLive-Publisher-Local' or not SUP.is_file():
+        raise RuntimeError('Caminho do clone ou motor não confere.')
+    if not (PUB/'zernio.key').is_file():raise RuntimeError('Configure o Zernio primeiro.')
+    if git('status','--porcelain','--',*FILES).strip():raise RuntimeError('Arquivos do candidato alterados localmente.')
+    candidate={rel:git('show','HEAD:'+rel) for rel in FILES}
+    for rel in FILES:
+        if (CLONE/rel).read_bytes()!=candidate[rel]:raise RuntimeError('Candidato mudou: '+rel)
+        if rel.endswith('.py'):compile(candidate[rel],rel,'exec')
+    # Run offline tests before stopping the motor.
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','-q'],cwd=CLONE,check=True,timeout=120)
+    for rel in FILES:
+        p=LIVE/rel;safe_path(p)
+        if p.exists():
+            b=p.read_bytes()
+            valid=(b==candidate[rel] or (rel in EXISTING and b==git('show',BASE+':'+rel)))
+            if not valid:raise RuntimeError('Motor local diferente da base testada: '+rel+'. Nenhum arquivo alterado.')
+        elif rel in EXISTING:raise RuntimeError('Arquivo original ausente: '+rel)
+    if all((LIVE/rel).is_file() and (LIVE/rel).read_bytes()==candidate[rel] for rel in FILES):
+        api('/api/publisher/status');print('PUBLISHER_UI_JA_INSTALADA');return
+    idle()
+    BACKUPS.mkdir(mode=0o700,exist_ok=True)
+    backup=Path(tempfile.mkdtemp(prefix='publisher-ui-',dir=BACKUPS))
+    manifest={}
+    for rel in FILES:
+        p=LIVE/rel
+        if p.is_file():
+            b=p.read_bytes();target=backup/rel
+            target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(b)
+            manifest[rel]={'sha':sha(b),'mode':p.stat().st_mode&0o777}
+        else:manifest[rel]=None
+    (backup/'manifest.json').write_text(json.dumps(manifest))
+    print('Backup:',backup,flush=True)
+    idle()
+    stopped=False
+    installed=False
+    try:
+        supervisor('stop');stopped=True
+        # Do not modify a running engine even if the supervisor returned early.
+        for _ in range(10):
+            try:api('/health',False)
+            except OSError:break
+            time.sleep(1)
+        else:raise RuntimeError('Motor ainda responde; instalação interrompida.')
+        installed=True
+        for rel,b in candidate.items():
+            write(LIVE/rel,b,manifest[rel]['mode'] if manifest[rel] else 0o600)
+        supervisor('start')
+        api('/health',False)
+        status=api('/api/publisher/status')
+        if not isinstance(status.get('clips'),list) or not isinstance(status.get('counts'),dict):
+            raise RuntimeError('Resposta da Central inválida.')
+        print('PUBLISHER_UI_OK',json.dumps(status['counts'],ensure_ascii=False))
+        print('Abra novamente o aplicativo e escolha Publicações no menu.')
+    except BaseException:
+        if installed:
+            # Never restore files under an active capture. Stop uses the existing guard.
+            try:supervisor('stop')
+            except Exception:
+                print('Restauração automática bloqueada por motor ativo. Backup preservado:',backup,file=sys.stderr)
+                raise
+            restore(backup,manifest)
+        if stopped:
+            supervisor('start')
+        print('Instalação interrompida; backup:',backup,file=sys.stderr)
+        raise
+
+if __name__=='__main__':
+    try:main()
+    except Exception as e:
+        print('BLOQUEADO:',str(e) if isinstance(e,RuntimeError) else type(e).__name__,file=sys.stderr)
+        sys.exit(1)
