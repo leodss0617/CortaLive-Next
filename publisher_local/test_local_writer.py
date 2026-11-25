@@ -1,6 +1,6 @@
 import json
 import unittest
-from publisher_local.local_writer import validate,prompt,parse_line,select_evidence,writer_command
+from publisher_local.local_writer import validate,prompt,parse_line,select_evidence,writer_command,MODELS
 
 class WriterTests(unittest.TestCase):
     text='Eu consigo pegar alguns objetos e liberar aquele carro.'
@@ -12,6 +12,16 @@ class WriterTests(unittest.TestCase):
         self.assertTrue(prompt('Gabe',self.text).endswith('\n'))
         self.assertNotIn('--reverse-prompt',writer_command('prompt.txt'))
         self.assertNotIn('-r',writer_command('prompt.txt'))
+    def test_model_selection(self):
+        for model in MODELS.values():
+            cmd=writer_command('prompt.txt',model)
+            self.assertEqual(cmd[cmd.index('-m')+1],str(model))
+        self.assertNotEqual(MODELS['0.5b'],MODELS['1.5b'])
+    def test_nearby_context(self):
+        evidence='Eu consigo liberar aquele carro.'
+        result=prompt('Gabe','Vendi outros objetos. '+evidence+' Ainda preciso buscar mais.',evidence=evidence)
+        self.assertIn('Vendi outros objetos.',result)
+        self.assertIn('Ainda preciso buscar mais.',result)
     def test_blank_output_rejected(self):
         with self.assertRaises(ValueError):parse_line('\n\n\n','titulo')
     def test_cli_end_marker(self):
