@@ -1,0 +1,20 @@
+name: Publisher context quality
+on:
+  pull_request:
+    branches: [publisher-local-free]
+permissions:
+  contents: read
+jobs:
+  publisher-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate syntax and publisher regression suite
+        run: |
+          python -m compileall -q publisher_local
+          node --check web/app.js
+          python -m unittest discover -s publisher_local -t . -v
