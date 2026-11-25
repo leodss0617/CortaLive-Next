@@ -111,7 +111,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -133,6 +133,14 @@ def audio_ready(q,ident,sha):
         row=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
         if row:transcript=row['text']
     return audio_completion(work,transcript)
+
+def audio_progress(ready,state,progress):
+    if ready:return 100
+    if state!='RUNNING' or not progress:return 0
+    done,total=progress['done_frames'],progress['total_frames']
+    if total<=0:return 0
+    # 100% is reserved for a completed, schedulable analysis.
+    return max(0,min(99,100*done//total))
 
 def listing():
     q=Queue()
@@ -162,6 +170,13 @@ def listing():
                 JOIN clips c ON c.id=t.clip_id AND c.digest=t.digest
             """)}
         service=context_service_state(q)
+        try:
+            with contextlib.closing(connect_source(q.source)) as src:
+                busy=bool(src.execute("SELECT 1 FROM jobs WHERE state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING') LIMIT 1").fetchone())
+        except sqlite3.Error:busy=None
+        progress={}
+        if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_progress'").fetchone():
+            progress={r['clip_id']:dict(r) for r in q.db.execute('SELECT p.* FROM context_progress p JOIN clips c ON c.id=p.clip_id AND c.digest=p.digest')}
         work={}
         if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
             work={r['clip_id']:r['state'] for r in q.db.execute("""
@@ -187,6 +202,15 @@ def listing():
                 state='READY' if r['context']=='conservative' else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
+            p=progress.get(r['id'])
+            r['analysis_percent']=audio_progress(r['audio_ready'],r['analysis_state'],p)
+            if r['audio_ready']:phase='COMPLETE'
+            elif r['analysis_state']=='FAILED':phase='FAILED'
+            elif service!='ACTIVE':phase=service
+            elif busy and r['analysis_state']!='RUNNING':phase='WAITING_ENGINE'
+            elif r['analysis_state']=='RUNNING':phase=p['phase'] if p else 'STARTING'
+            else:phase=r['analysis_state']
+            r['analysis_phase']=phase
             if r['context'] in ('missing','transcript_only'):
                 r['fallback_caption']=fallback_caption(r['source_name'],r.get('excerpt',''))
             evidence=clean(cached.get(r['id'],''))+' '+clean(r.get('excerpt',''))
