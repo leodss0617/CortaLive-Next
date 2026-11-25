@@ -44,6 +44,32 @@ def fallback_caption(name,evidence=''):
     tags.extend(['#Clipes','#Lives'])
     return title+'\n'+' '.join(tags)
 
+# User-supplied editorial profile, not automatic recognition of a game.
+STREAMER_PROFILES={'gabepeixe':{'organization':'#loud','current_game':'#gta6'}}
+OTHER_GAME=re.compile(r'\b(?:gta\s*(?:5|v|iv|4)|grand\s+theft\s+auto\s*(?:5|v|iv|4)|minecraft|valorant|fortnite|roblox|counter[\s-]*strike|cs2|free\s*fire|league\s+of\s+legends|red\s+dead|warzone|fifa|ea\s+fc)\b')
+def profile_caption(caption,name,evidence=''):
+    key=normalized(clean(name)).lstrip('@')
+    profile=STREAMER_PROFILES.get(key)
+    if not profile or not caption.strip():return caption
+    lines=caption.strip().splitlines()
+    tags=[]
+    if lines and re.fullmatch(r'(?:#[\w]+\s*)+',lines[-1]):
+        tags=lines.pop().split()
+    # A different named game suppresses the configured game suggestion.
+    norm=normalized(clean(evidence+' '+caption))
+    game='' if OTHER_GAME.search(norm) else profile['current_game']
+    preferred=['#'+key,profile['organization']]
+    if game:preferred.append(game)
+    result=[]
+    seen=set()
+    for tag in preferred+tags+['#Clipes','#Lives']:
+        k=tag.casefold()
+        if not game and k=='#gta6':continue
+        if game and k=='#gta':continue
+        if k not in seen:
+            seen.add(k);result.append(tag)
+    return '\n'.join(lines+[' '.join(result[:5])])
+
 def listing():
     q=Queue()
     try:
@@ -93,6 +119,11 @@ def listing():
             r['analysis_state']=state or 'PENDING'
             if r['context'] in ('missing','transcript_only'):
                 r['fallback_caption']=fallback_caption(r['source_name'],r.get('excerpt',''))
+            evidence=clean(cached.get(r['id'],''))+' '+clean(r.get('excerpt',''))
+            if r.get('caption'):
+                r['caption']=profile_caption(r['caption'],r['source_name'],evidence)
+            if r.get('fallback_caption'):
+                r['fallback_caption']=profile_caption(r['fallback_caption'],r['source_name'],evidence)
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
