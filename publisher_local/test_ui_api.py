@@ -149,6 +149,11 @@ class PublicationUITests(unittest.TestCase):
             db.execute("INSERT INTO jobs VALUES('CAPTURING')")
         with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
             item=ui_api.listing()['clips'][0]
+            self.assertEqual(item['analysis_phase'],'PENDING')
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute("UPDATE jobs SET state='RENDERING'")
+        with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
+            item=ui_api.listing()['clips'][0]
             self.assertEqual(item['analysis_phase'],'WAITING_ENGINE')
             self.assertEqual(item['analysis_percent'],0)
             self.assertFalse(item['audio_ready'])
