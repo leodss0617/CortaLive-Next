@@ -11,6 +11,17 @@ from publisher_local.safe_caption import conservative_caption
 def available(data):
     return data.resolve()==SOURCE.resolve() and (HOME/'zernio.key').is_file()
 
+def context_service_state(q):
+    if (q.home/'context.stop').exists():return 'PAUSED'
+    p=q.home/'context-worker.lock'
+    if not p.is_file():return 'OFFLINE'
+    try:
+        with p.open('rb') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return 'ACTIVE'
+    except OSError:return 'UNKNOWN'
+    return 'OFFLINE'
+
 def listing():
     q=Queue()
     try:
@@ -33,6 +44,13 @@ def listing():
                 SELECT t.clip_id,t.text FROM publication_transcripts t
                 JOIN clips c ON c.id=t.clip_id AND c.digest=t.digest
             """)}
+        service=context_service_state(q)
+        work={}
+        if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
+            work={r['clip_id']:r['state'] for r in q.db.execute("""
+                SELECT w.clip_id,w.state FROM context_work w
+                JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest
+            """)}
         for r in clips:
             if r['id'] not in pending:continue
             r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
@@ -40,10 +58,16 @@ def listing():
                 try:
                     suggestion=conservative_caption(r['source_name'],cached[r['id']])
                 except ValueError:
-                    continue
-                r.update(context='conservative',excerpt=suggestion['evidencia'],
-                    caption=suggestion['titulo']+'\n'+suggestion['descricao']+'\n'+suggestion['hashtags'])
-        return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists()}
+                    pass
+                else:
+                    r.update(context='conservative',excerpt=suggestion['evidencia'],
+                        caption=suggestion['titulo']+'\n'+suggestion['descricao']+'\n'+suggestion['hashtags'])
+            state=work.get(r['id'])
+            if r['context'] in ('conservative','transcript'):state='READY'
+            elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
+            elif state=='DONE' or (not state and r['id'] in cached):state='MANUAL'
+            r['analysis_state']=state or 'PENDING'
+        return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
 def options():
