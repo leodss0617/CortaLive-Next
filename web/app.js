@@ -91,7 +91,7 @@ function pubRenderRows(){
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
    const seconds=Math.round(Number(row.duration)||0);
    heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
-   const description=el('p',row.context==='missing'?pubAnalysisLabel(row):row.caption);
+   const description=el('p',row.context==='transcript_only'?'Áudio transcrito · descrição precisa de revisão':row.context==='missing'?pubAnalysisLabel(row):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
    const state=el('small',PUB_STATES[row.state]||row.state);state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
    info.append(heading,description,state);body.append(info);card.append(body);
@@ -135,8 +135,8 @@ async function openPublisherReview(row){
   if(version!==pubReviewVersion||st.tab!=='publisher')return;
   if(!opts.can_post||!opts.noncommercial||!opts.privacy?.length||row.duration>Number(opts.duration_max))throw new Error('Conta ou vídeo indisponível para publicação.');
   root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
-  const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
-  const caption=el('textarea');caption.value=row.context==='missing'?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
+  const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';if(pubThumbs.has(row.id))video.poster=pubThumbs.get(row.id);video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
+  const caption=el('textarea');caption.value=['missing','transcript_only'].includes(row.context)?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
   if(row.context==='missing'){
    const info=el('small',pubAnalysisLabel(row)+'. Você pode consultar a sugestão ou escrever após assistir ao vídeo.','help');
    root.append(info);
@@ -148,6 +148,7 @@ async function openPublisherReview(row){
      const latest=(data.clips||[]).find(x=>x.id===row.id);
      if(!latest||!['REVIEW','READY'].includes(latest.state)){notify('O estado do clipe mudou. Reabra a revisão.',true);return}
      if(latest.context==='missing'){info.textContent=pubAnalysisLabel(latest);return}
+     if(latest.context==='transcript_only'){info.textContent='Áudio transcrito, mas sem sugestão curta confiável. Confira a fala abaixo.';if(latest.excerpt){const details=el('details');details.open=true;details.append(el('summary','Trecho reconhecido automaticamente'),el('p',latest.excerpt,'help'));info.after(details)}refresh.remove();return}
      if(caption.value.trim()&&!confirm('Substituir a descrição que você escreveu pela nova sugestão?'))return;
      caption.value=latest.caption;info.textContent='Sugestão atualizada. Confira o vídeo antes de aprovar.';
      if(latest.excerpt){const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',latest.excerpt,'help'));info.after(details)}
@@ -159,7 +160,10 @@ async function openPublisherReview(row){
    root.append(el('small','Sugestão contextual baseada na fala. Confira o sentido no vídeo antes de aprovar.','help'));
    const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',row.excerpt||'','help'));root.append(details);
   }
-  else if(row.context==='transcript')root.append(el('small','Sugestão baseada na transcrição automática. Revise eventuais erros.','help'));
+  else if(['transcript','transcript_only'].includes(row.context)){
+   root.append(el('small',row.context==='transcript_only'?'Áudio transcrito, mas nenhuma descrição curta confiável. Escreva após conferir o vídeo.':'Trecho curto da transcrição automática. Confirme a fala antes de publicar.','help'));
+   if(row.excerpt){const details=el('details');details.open=row.context==='transcript_only';details.append(el('summary','Trecho reconhecido automaticamente'),el('p',row.excerpt,'help'));root.append(details)}
+  }
   else if(row.context==='title')root.append(el('small','Sugestão baseada no título existente. Confirme o contexto no vídeo.','help'));
   const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
   for(const level of opts.privacy){const option=el('option',({PUBLIC_TO_EVERYONE:'Público',MUTUAL_FOLLOW_FRIENDS:'Amigos',FOLLOWER_OF_CREATOR:'Seguidores',SELF_ONLY:'Somente eu'})[level]||level);option.value=level;privacy.append(option)}
