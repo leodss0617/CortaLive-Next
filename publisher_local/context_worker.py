@@ -32,7 +32,7 @@ def select(q,now):
         LEFT JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest
         WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
-        ORDER BY c.score DESC,c.created ASC"""):
+        ORDER BY c.created ASC,c.id ASC"""):
         if r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
         if r['state'] in ('DONE','MANUAL','FAILED'):continue
         if r['retry_at'] is not None and r['retry_at']>now:continue
@@ -53,7 +53,9 @@ def tick(q,now=None):
     row=select(q,now)
     if not row:return 'SEM_PENDENCIAS'
     attempts=row['attempts'] or 0
-    if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_progress'").fetchone():
+    has_blocks=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_blocks'").fetchone()
+    resume=has_blocks and q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(row['id'],row['digest'])).fetchone()
+    if not resume and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_progress'").fetchone():
         q.db.execute('DELETE FROM context_progress WHERE clip_id=?',(row['id'],))
         q.db.commit()
     record(q,row,'RUNNING',attempts,now+POLL,now)
