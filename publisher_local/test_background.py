@@ -120,6 +120,31 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(self.state(),'PUBLISHED')
     def test_draft_not_published(self):
         self.assertEqual(status_of({'_id':'remote','status':'published','platforms':[{'platform':'tiktok','status':'published','platformSpecificData':{'isDraft':True}}]},'remote')[0],'DRAFT')
+    @patch('publisher_local.background.request')
+    @patch('publisher_local.background.upload',return_value='https://media.zernio.com/a.mp4')
+    @patch('publisher_local.background.creator')
+    def test_draft_and_direct_use_distinct_settings(self,cr,up,req):
+        cr.return_value=('account',self.info)
+        req.return_value={'post':{'_id':'remote','status':'publishing'}}
+        self.settings['draft']=True
+        self.add('a')
+        self.settings.pop('draft')
+        self.add('b')
+        self.q.db.execute("UPDATE clips SET created=? WHERE id='a'",(self.now-1,))
+        self.q.db.commit()
+        process(self.q,'key',self.now)
+        self.assertIs(req.call_args.args[2]['tiktokSettings']['draft'],True)
+        process(self.q,'key',self.now+3601)
+        self.assertNotIn('draft',req.call_args.args[2]['tiktokSettings'])
+    def test_expected_draft_without_confirmation_is_not_published(self):
+        post={'_id':'remote','status':'published','platforms':[{'platform':'tiktok','status':'published'}]}
+        self.assertEqual(status_of(post,'remote',True),('HOLD',None))
+        post['platforms'][0]['platformSpecificData']={'isDraft':True}
+        self.assertEqual(status_of(post,'remote',True),('DRAFT',None))
+        post['status']='publishing'
+        self.assertEqual(status_of(post,'remote',True),('SUBMITTED',None))
+        post['status']='failed'
+        self.assertEqual(status_of(post,'remote',True),('FAILED',None))
     def test_mismatch(self):
         with self.assertRaises(ValueError):status_of({'_id':'other'},'remote')
 

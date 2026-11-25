@@ -20,15 +20,24 @@ def update(q,ident,state,note='',**fields):
     q.db.execute('UPDATE zernio_submissions SET '+','.join(k+'=?' for k in fields)+' WHERE clip_id=?',(*fields.values(),ident))
     q.db.commit()
 
-def status_of(post,remote_id):
+def status_of(post,remote_id,expected_draft=False):
     if str(post.get('_id'))!=str(remote_id):raise ValueError('ID remoto não corresponde')
     platforms=post.get('platforms',[])
     tt=[x for x in platforms if x.get('platform')=='tiktok']
     if len(tt)!=1 or len(platforms)!=1:raise ValueError('Plataforma não confirmada')
     item=tt[0]
     specific=item.get('platformSpecificData') or {}
-    if specific.get('isDraft') or post.get('isDraft'):return 'DRAFT',None
     state=item.get('status')
+    is_draft=specific.get('isDraft') is True or post.get('isDraft') is True
+    if state in ('failed','cancelled') or post.get('status') in ('failed','cancelled'):
+        return 'FAILED',None
+    if is_draft:
+        if item.get('platformPostUrl'):return 'HOLD',None
+        if state=='published' and post.get('status')=='published':return 'DRAFT',None
+        return 'SUBMITTED',None
+    if expected_draft and state=='published' and post.get('status')=='published':
+        # A direct URL or missing draft marker is not proof of inbox delivery.
+        return 'HOLD',None
     if state=='published' and post.get('status')=='published':
         url=item.get('platformPostUrl')
         if url:
@@ -47,8 +56,12 @@ def sync(q,key,now=None):
     for row in rows:
         try:
             post=request(key,'/posts/'+quote(row['remote_id'],safe=''))['post']
-            state,url=status_of(post,row['remote_id'])
-            update(q,row['clip_id'],state,'Status consultado no Zernio',checked_at=now,post_url=url)
+            payload=json.loads(row['payload'] or '{}')
+            expected=payload.get('settings',{}).get('draft') is True
+            state,url=status_of(post,row['remote_id'],expected)
+            note={'DRAFT':'Rascunho entregue; finalize pela caixa de entrada do TikTok',
+                  'HOLD':'Modo de entrega não confirmado; confira o Zernio antes de repetir'}.get(state,'Status consultado no Zernio')
+            update(q,row['clip_id'],state,note,checked_at=now,post_url=url)
         except Exception:
             update(q,row['clip_id'],row['state'],'Consulta pendente; nenhuma republicação',checked_at=now)
 

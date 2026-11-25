@@ -301,6 +301,25 @@ class PublicationUITests(unittest.TestCase):
         self.assertIsNone(row['remote_id'])
         self.assertTrue(json.loads(row['payload'])['settings']['express_consent_given'])
         q.db.close()
+    def test_draft_queue_preserves_caption_and_prevents_duplicate(self):
+        self.finish_audio()
+        body=dict(self.body,delivery_mode='draft',caption='Um convite? 👀\n#Clipes')
+        self.assertEqual(ui_api.enqueue(self.ident,body)['state'],'QUEUED')
+        q=Queue(self.home,self.source)
+        try:
+            payload=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])
+            self.assertIs(payload['settings']['draft'],True)
+            self.assertEqual(ui_api.listing()['clips'][0]['caption'],body['caption'])
+            self.assertEqual(ui_api.listing()['clips'][0]['delivery_mode'],'draft')
+            self.assertNotIn('payload',ui_api.listing()['clips'][0])
+            q.db.execute("UPDATE zernio_submissions SET state='DRAFT'")
+            q.db.commit()
+            self.assertEqual(ui_api.listing()['counts'],{'DRAFT':1})
+            with self.assertRaises(ValueError):ui_api.enqueue(self.ident,self.body)
+        finally:q.db.close()
+    def test_unknown_delivery_mode(self):
+        self.finish_audio()
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,delivery_mode='unknown'))
     def test_pause(self):
         ui_api.set_pause(True)
         self.assertTrue(ui_api.listing()['paused'])
