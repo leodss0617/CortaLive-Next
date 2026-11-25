@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 from publisher_local.queue_local import Queue
-from publisher_local.metadata import suggest,context_map
+from publisher_local.metadata import suggest,context_map,repetitive,usable_segment
 
 class MetadataTests(unittest.TestCase):
     def test_transcript_grounded(self):
@@ -13,6 +13,14 @@ class MetadataTests(unittest.TestCase):
         self.assertIn('#GTA',s['caption'])
         self.assertNotIn('#Minecraft',s['caption'])
         self.assertIn(s['excerpt'],s['caption'])
+    def test_repeated_phrase_is_rejected(self):
+        text='Vamos cheirar, vem Lucia. É muito difícil. '+('Vamos cheirar, '*15)+'Ainda que eu não sei.'
+        self.assertTrue(repetitive(text))
+        self.assertFalse(usable_segment(text))
+        self.assertEqual(suggest('Trecho da transmissão','gabepeixe',text)['context'],'missing')
+    def test_distinct_speech_is_accepted(self):
+        self.assertTrue(usable_segment('Vamos comprar um carro novo no GTA.'))
+        self.assertFalse(repetitive('Vamos comprar um carro novo no GTA.'))
     def test_no_context(self):
         s=suggest('gabepeixe · Trecho da transmissão','gabepeixe','')
         self.assertEqual(s['context'],'missing')
