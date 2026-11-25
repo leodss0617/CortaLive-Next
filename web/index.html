@@ -50,6 +50,12 @@
       <form id="channelForm" class="new-live channel-form"><label for="channelUrl">ADICIONAR CANAL</label><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><p class="help">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</p></form>
       <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
     </section>
+    <section id="tab-publisher" class="tabpage hidden">
+      <div class="section-title"><div><h2>Publicações</h2><p>TikTok · @clipesd.s.s</p></div><button type="button" id="publisherRefresh" class="btn">Atualizar</button></div>
+      <article class="cloud-panel"><p id="publisherNotice" role="status">Consultando o Publisher local…</p><p id="publisherCounts"></p><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button><p class="help">Somente vídeos revisados e aprovados individualmente serão enviados. Pausar não cancela uma solicitação já iniciada.</p></article>
+      <div id="publisherReview" class="cloud-panel hidden"></div>
+      <div id="publisherList" class="clipgrid"></div>
+    </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro"><h1>GitHub Codespaces</h1><p>Abra o motor na nuvem sem procurar nas configurações.</p></div>
       <article class="cloud-panel">
@@ -70,6 +76,7 @@
       <button type="button" data-menu-tab="live"><span class="drawer-icon">▣</span><span>Ao vivo</span><span id="menuLiveCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="clips"><span class="drawer-icon">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="channels"><span class="drawer-icon">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="publisher"><span class="drawer-icon">↑</span><span>Publicações</span></button>
       <button type="button" data-menu-tab="cloud"><span class="drawer-icon">☁</span><span>Nuvem</span></button>
     </nav>
     <div class="drawer-footer"><button type="button" id="openSettings"><span class="drawer-icon">⚙</span><span>Configurações</span></button></div>
