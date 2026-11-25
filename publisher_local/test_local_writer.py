@@ -16,6 +16,14 @@ class WriterTests(unittest.TestCase):
         with self.assertRaises(ValueError):parse_line('\n\n\n','titulo')
     def test_cli_end_marker(self):
         self.assertEqual(parse_line('Como liberar aquele carro? [end of text]\n','titulo'),'Como liberar aquele carro?')
+    def test_quoted_cli_title(self):
+        self.assertEqual(parse_line('\n"Carro para venda?" [end of text]\n\n\n','titulo'),'Carro para venda?')
+    def test_typographic_quotes(self):
+        self.assertEqual(parse_line('“Como liberar o carro?”','titulo'),'Como liberar o carro?')
+    def test_unbalanced_quote_rejected(self):
+        with self.assertRaises(ValueError):parse_line('"Como liberar o carro?','titulo')
+    def test_quoted_multiline_rejected(self):
+        with self.assertRaises(ValueError):parse_line('"Uma frase válida\nOutra frase"','descricao')
     def test_multiline_rejected(self):
         with self.assertRaises(ValueError):parse_line('Uma frase válida\nOutra frase','descricao')
     def test_missing_context_rejected(self):
