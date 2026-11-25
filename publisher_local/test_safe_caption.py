@@ -15,6 +15,12 @@ class SafeCaptionTests(unittest.TestCase):
         self.assertEqual(out['evidencia'],self.evidence)
     def test_other_subject(self):
         self.assertEqual(literal_action('Agora vou resolver esse problema.'),'resolver esse problema')
+    def test_motorcycle_intention(self):
+        phrase='Onde eu vou ter que pular com essa moto para fazer essa missão da...'
+        out=conservative_caption('gabepeixe',phrase)
+        self.assertIn('pular de moto',out['titulo'])
+        self.assertIn('#Moto',out['hashtags'])
+        self.assertIn('#Missao',out['hashtags'])
     def test_negation(self):
         self.assertIsNone(literal_action('Eu não consigo liberar aquele carro.'))
     def test_no_clear_action(self):
