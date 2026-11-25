@@ -79,6 +79,10 @@ class PublicationUITests(unittest.TestCase):
         self.assertIn('Que máquina é essa?',ui_api.fallback_caption('gabepeixe','Nossa, olha essa máquina no meu frente.'))
         self.assertIn('Momento da live de gabepeixe',ui_api.fallback_caption('gabepeixe'))
         self.assertNotIn('130 mil',ui_api.fallback_caption('gabepeixe','Desafio de 130 mil.'))
+    def test_full_transcript_topics(self):
+        self.assertIn('#Moto',ui_api.fallback_caption('gabepeixe','Olha a moto nova.'))
+        self.assertIn('#Missao',ui_api.fallback_caption('gabepeixe','Essa missão está difícil.'))
+        self.assertIn('#Corrida',ui_api.fallback_caption('gabepeixe','Começou a corrida.'))
     def test_streamer_profile_tags(self):
         caption=ui_api.profile_caption('Pular de moto?\n#Gabepeixe #Moto #Clipes #Lives','@Gabepeixe')
         tags=caption.splitlines()[-1].split()
@@ -126,7 +130,7 @@ class PublicationUITests(unittest.TestCase):
         self.assertEqual(ui_api.audio_progress(False,'RUNNING',{'done_frames':960000,'total_frames':2400000}),40)
         self.assertEqual(ui_api.audio_progress(False,'RUNNING',{'done_frames':2400000,'total_frames':2400000}),99)
         self.assertEqual(ui_api.audio_progress(True,'READY',None),100)
-        self.assertEqual(ui_api.audio_progress(False,'DEFERRED',{'done_frames':960000,'total_frames':2400000}),0)
+        self.assertEqual(ui_api.audio_progress(False,'DEFERRED',{'done_frames':960000,'total_frames':2400000}),40)
         self.assertEqual(ui_api.audio_progress(False,'RUNNING',None),0)
     def test_listing_progress_matches_digest(self):
         self.finish_audio('RUNNING')
