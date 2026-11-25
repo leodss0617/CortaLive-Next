@@ -70,6 +70,18 @@ def lexical_keys(text):
     keys.update(w[:-1] for w in list(keys) if len(w)>=5 and w.endswith('s'))
     return keys
 
+# Allow only neutral framing words absent from the evidence. This is deliberately
+# conservative: a lexical guard is not a proof of semantic correctness.
+FRAMING=set('como sera conseguir consegue fala falar conversa momento sobre trecho video explica explicar diz menciona mencionar ideia possibilidade plano durante aparece clipe'.split())
+
+def content_guard(part,evidence):
+    if re.search(r'\b(?:o campo|o trecho descreve|o contexto explora|o narrador|a transcricao)\b',normalized(part)):
+        raise ValueError('Texto metalinguístico, não uma descrição de publicação')
+    source=lexical_keys(evidence)
+    for token in meaningful(normalized(part)):
+        if token not in FRAMING and not (lexical_keys(token)&source):
+            raise ValueError('Palavra de conteúdo sem apoio na evidência: '+token)
+
 def validate(raw,text):
     # Strict parse, with no markdown or additional generated messages.
     try:obj=json.loads(raw.strip())
@@ -86,6 +98,7 @@ def validate(raw,text):
     evidence=lexical_keys(e)
     for label,part in (('título',t),('descrição',d)):
         if not evidence.intersection(lexical_keys(part)):raise ValueError(label+' sem vínculo lexical com a evidência')
+        content_guard(part,e)
     numbers=set(re.findall(r'\b\d+\b',text))
     if not set(re.findall(r'\b\d+\b',t+' '+d))<=numbers:raise ValueError('Número sem evidência')
     return obj
@@ -165,7 +178,7 @@ def draft(q,ident,model=MODEL,save=True):
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser()
-    parser.add_argument('command',choices=['check','draft','compare'])
+    parser.add_argument('command',choices=['check','draft','compare','safe'])
     parser.add_argument('id',nargs='?')
     parser.add_argument('--model',choices=tuple(MODELS),default='0.5b')
     a=parser.parse_args()
@@ -176,6 +189,16 @@ def main():
     if not a.id:raise SystemExit('Informe o ID do clipe.')
     q=Queue()
     try:
+        if a.command=='safe':
+            from publisher_local.safe_caption import safe_preview
+            obj=safe_preview(q,a.id)
+            print('SUGESTAO_CONSERVADORA — confira o vídeo antes de publicar')
+            print('TÍTULO:',obj['titulo'])
+            print('DESCRIÇÃO:',obj['descricao'])
+            print('HASHTAGS:',obj['hashtags'])
+            print('EVIDÊNCIA:',obj['evidencia'])
+            print('Nenhum rascunho alterado ou publicado.')
+            return
         if a.command=='compare':
             failures=0
             for name,model in MODELS.items():
