@@ -46,6 +46,27 @@ def contextual_prompt(evidence):
         if re.search(pattern,norm):return title,tag
     return None
 
+def short_context_caption(name,evidence):
+    # Use a short, complete literal sentence when possible, otherwise a topic
+    # explicitly present in the transcript. Neither asserts an unseen outcome.
+    from publisher_local.metadata import meaningful,repetitive,words,usable_fragments
+    evidence=usable_fragments(evidence)
+    if not evidence:return None
+    for part in re.split(r'(?<=[.!?])\s+|\n+',evidence):
+        part=clean(part)
+        if 12<=len(part)<=44 and 3<=len(words(part))<=9 and len(set(meaningful(part)))>=3 and not repetitive(part) and part.endswith(('!','?','.')):
+            if re.search(r'\b(?:musica|aplausos|risos)\b',normalized(part)):continue
+            title=part.rstrip('.')
+            topic=contextual_prompt(part)
+            tags=['#'+re.sub(r'[^\w]','',name)] if name else []
+            if topic:tags.append(topic[1])
+            tags.extend(['#Clipes','#Lives'])
+            return title[0].upper()+title[1:]+'\n'+' '.join(tags),part
+    topic=contextual_prompt(evidence)
+    if topic:
+        return fallback_caption(name,evidence),evidence[:260]
+    return None
+
 def fallback_caption(name,evidence=''):
     # Neutral prompts only: no claim of an outcome or invented game.
     norm=normalized(clean(evidence))
@@ -210,10 +231,13 @@ def listing():
                         caption=suggestion['titulo']+'\n'+suggestion['hashtags'])
             if r['context']=='transcript':
                 concise_transcript(r,cached.get(r['id'],''))
+            if r['context'] in ('missing','transcript_only') and r['id'] in cached:
+                short=short_context_caption(r['source_name'],cached[r['id']])
+                if short:r.update(context='short_speech',caption=short[0],excerpt=short[1])
             state=work.get(r['id'])
             r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
             if r['audio_ready']:
-                state='READY' if r['context']=='conservative' else 'MANUAL'
+                state='READY' if r['context'] in ('conservative','short_speech','title') else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             p=progress.get(r['id'])
