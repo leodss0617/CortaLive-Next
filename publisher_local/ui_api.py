@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source
+from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source,audio_render_busy
 from publisher_local.zernio_send import creator,get_key,init_submissions
 from publisher_local.metadata import context_map,clean,normalized
 from publisher_local.safe_caption import conservative_caption
@@ -171,8 +171,7 @@ def listing():
             """)}
         service=context_service_state(q)
         try:
-            with contextlib.closing(connect_source(q.source)) as src:
-                busy=bool(src.execute("SELECT 1 FROM jobs WHERE state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING') LIMIT 1").fetchone())
+            busy=audio_render_busy(q.source)
         except sqlite3.Error:busy=None
         progress={}
         if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_progress'").fetchone():
