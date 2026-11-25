@@ -222,7 +222,7 @@ async function openPublisherReview(row){
     }catch(e){notify(e.message,true)}finally{refresh.disabled=false}
    });root.append(refresh);
   }
-  else if(row.context==='visual'){root.append(el('small','Sugestão baseada em texto visível no vídeo. Confira antes de autorizar.','help'));}
+  else if(row.context==='visual'){root.append(studioHelp('Texto reconhecido nas imagens','Sugestão baseada em texto visível no vídeo. Confira antes de autorizar.\n\n'+(row.excerpt||'')));}
   else if(['conservative','short_speech'].includes(row.context)){
    root.append(studioHelp('Sobre a sugestão e a transcrição','Sugestão baseada na fala. Confira o sentido no vídeo antes de aprovar.\n\n'+(row.excerpt||'')));
   }
