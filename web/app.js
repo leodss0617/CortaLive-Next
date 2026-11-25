@@ -35,7 +35,17 @@ document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventList
 const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
 const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise adiada · aguardando motor',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
 const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
-function pubAnalysisLabel(row){return PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio'}
+function pubAnalysisLabel(row){
+ const phases={EXTRACTING:'Extraindo áudio',TRANSCRIBING:'Transcrevendo áudio',FINALIZING:'Finalizando descrição',STARTING:'Iniciando análise',WAITING_ENGINE:'Aguardando motor de cortes livre',OFFLINE:'Analisador parado',PAUSED:'Análise pausada',UNKNOWN:'Estado indisponível'};
+ return phases[row.analysis_phase]||PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio';
+}
+function pubProgress(row){
+ const percent=Math.max(0,Math.min(100,Number(row.analysis_percent)||0));
+ const wrap=el('div',null,'audio-progress'),line=el('div',null,'audio-progress-label');
+ line.append(el('span',row.audio_ready?'Áudio analisado':pubAnalysisLabel(row)),el('strong',percent+'%'));
+ const bar=el('progress');bar.max=100;bar.value=percent;bar.setAttribute('aria-label','Progresso da análise do áudio');
+ wrap.append(line,bar);return wrap;
+}
 let pubLoading=false,pubPaused=null,pubReviewVersion=0,pubRows=[],pubSignature='';
 const pubThumbs=new Map();
 let pubPreviewBusy=false,pubThumbObserver=null,pubThumbQueue=Promise.resolve();
@@ -136,11 +146,11 @@ function pubRenderRows(){
    heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
    const description=el('p',(row.context==='transcript_only'||row.context==='missing')?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
-   const state=el('small',pubPending(row)?(pubCanSchedule(row)?'Pronto para revisão':pubAnalysisLabel(row)):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
-   info.append(heading,description,state);body.append(info);card.append(body);
+   const state=el('small',pubPending(row)?(pubCanSchedule(row)?'Pronto para revisão':''):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
+   info.append(heading,description);if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
-   else if(pubPending(row)){const waiting=btn(pubAnalysisLabel(row),'btn',()=>{});waiting.disabled=true;card.append(waiting);}
+   else if(pubPending(row)){/* Progress and phase replace the redundant disabled button. */}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
    list.append(card);
