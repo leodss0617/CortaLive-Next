@@ -1,6 +1,6 @@
 import json
 import unittest
-from publisher_local.local_writer import validate,prompt,parse_line,select_evidence
+from publisher_local.local_writer import validate,prompt,parse_line,select_evidence,writer_command
 
 class WriterTests(unittest.TestCase):
     text='Eu consigo pegar alguns objetos e liberar aquele carro.'
@@ -8,6 +8,12 @@ class WriterTests(unittest.TestCase):
         obj={'titulo':'Como liberar aquele carro?','descricao':'Ele fala em pegar objetos para liberar o carro.','evidencia':'pegar alguns objetos e liberar aquele carro.'}
         obj.update(kwargs)
         return json.dumps(obj,ensure_ascii=False)
+    def test_no_reverse_prompt_matching_input(self):
+        self.assertTrue(prompt('Gabe',self.text).endswith('\n'))
+        self.assertNotIn('--reverse-prompt',writer_command('prompt.txt'))
+        self.assertNotIn('-r',writer_command('prompt.txt'))
+    def test_blank_output_rejected(self):
+        with self.assertRaises(ValueError):parse_line('\n\n\n','titulo')
     def test_cli_end_marker(self):
         self.assertEqual(parse_line('Como liberar aquele carro? [end of text]\n','titulo'),'Como liberar aquele carro?')
     def test_multiline_rejected(self):
