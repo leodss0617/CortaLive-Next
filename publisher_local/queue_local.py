@@ -19,6 +19,15 @@ def connect_source(source):
     db.row_factory=sqlite3.Row
     return db
 
+def audio_render_busy(source):
+    """Only active rendering blocks low-priority audio work, not live capture."""
+    with contextlib.closing(connect_source(source)) as db:
+        if db.execute("SELECT 1 FROM jobs WHERE state='RENDERING' LIMIT 1").fetchone():
+            return True
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='marks'").fetchone():
+            return bool(db.execute("SELECT 1 FROM marks WHERE status='rendering' LIMIT 1").fetchone())
+        return False
+
 def clip_path(source,name):
     root=(source/'clips').resolve()
     if not isinstance(name,str) or Path(name).name!=name or not name.lower().endswith('.mp4'):
