@@ -11,6 +11,25 @@ case "$1" in
    nohup nice -n 15 python -m publisher_local.context_worker run >>"$DIR/context-worker.log" 2>&1 </dev/null &
    echo "Análise automática solicitada. Confira o status."
    ;;
+ reload)
+   touch "$DIR/context.stop"
+   python - "$DIR" <<'PY'
+import fcntl,sys,time
+from pathlib import Path
+p=Path(sys.argv[1])/'context-worker.lock'
+with p.open('a') as lock:
+    deadline=time.monotonic()+90
+    while True:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic()>=deadline:
+                raise SystemExit('Analisador ainda encerrando. Execute reload novamente.')
+            time.sleep(1)
+PY
+   exec bash publisher_local/context_service.sh start
+   ;;
  stop)
    touch "$DIR/context.stop"
    echo "Analisador pausado; captura e publicações não foram alteradas."
@@ -51,5 +70,5 @@ else:
     print("BOOT_CONTEXTO_CONFIGURADO")
 PY
    ;;
- *) echo "Use start, stop, status, once ou boot"; exit 2;;
+ *) echo "Use start, stop, reload, status, once ou boot"; exit 2;;
 esac
