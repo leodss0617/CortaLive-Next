@@ -1,10 +1,12 @@
 """Local UI adapter; no network publication in the engine request thread."""
+import contextlib
+import sqlite3
 import fcntl
 import json
 import os
 import re
 import time
-from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
+from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source
 from publisher_local.zernio_send import creator,get_key,init_submissions
 from publisher_local.metadata import context_map,clean,normalized
 from publisher_local.safe_caption import conservative_caption
@@ -70,6 +72,51 @@ def profile_caption(caption,name,evidence=''):
             seen.add(k);result.append(tag)
     return '\n'.join(lines+[' '.join(result[:5])])
 
+def delete_local(ident):
+    """Delete local media and hide the publication; never call remote APIs."""
+    q=Queue()
+    try:
+        with (q.home/'submit.lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise ValueError('Publicador ocupado. Tente novamente após o envio.')
+            init_submissions(q.db)
+            sub=q.db.execute('SELECT state FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone()
+            if sub and sub['state'] in ('HOLD','SUBMITTED'):
+                raise ValueError('Envio ainda não confirmado. Aguarde ou confira o Zernio antes de excluir.')
+            local=q.db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
+            with contextlib.closing(sqlite3.connect((q.source/'next.sqlite3').resolve().as_uri()+'?mode=rw',uri=True,timeout=8)) as src:
+                src.row_factory=sqlite3.Row
+                with src:
+                    src.execute('BEGIN IMMEDIATE')
+                    source=src.execute('SELECT id,filename FROM clips WHERE id=?',(ident,)).fetchone()
+                    row=source or local
+                    if row:
+                        name=row['filename']
+                        from pathlib import Path
+                        if Path(name).name!=name or not name.lower().endswith('.mp4'):
+                            raise ValueError('Nome de arquivo inválido.')
+                        file=(q.source/'clips').resolve()/name
+                        if file.is_symlink():raise ValueError('Arquivo simbólico não permitido.')
+                        if src.execute('SELECT 1 FROM clips WHERE filename=? AND id<>?',(name,ident)).fetchone():
+                            raise ValueError('Arquivo usado por outro clipe.')
+                        if file.exists():
+                            p=clip_path(q.source,name)
+                            if not source and (not local or digest(p)!=local['digest']):
+                                raise ValueError('Arquivo não corresponde ao registro.')
+                            p.unlink()
+                    src.execute('DELETE FROM clips WHERE id=?',(ident,))
+            # Keep a small tombstone and attempted_at for deduplication / hourly limits.
+            # Never erase remote IDs or reset publication history to an eligible state.
+            with q.db:
+                q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
+                q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
+                q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
+                for table in ('publication_transcripts','context_work','writer_drafts'):
+                    if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                        q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
+            return {'ok':True,'local_only':True}
+    finally:q.db.close()
+
 def listing():
     q=Queue()
     try:
@@ -77,11 +124,16 @@ def listing():
         rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
           coalesce(s.state,c.state) AS state,s.note,s.post_url
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
-          ORDER BY c.created DESC LIMIT 100""").fetchall()
-        counts=dict(q.db.execute("""SELECT coalesce(s.state,c.state),count(*)
-          FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
-          GROUP BY coalesce(s.state,c.state)""").fetchall())
-        clips=[dict(r) for r in rows]
+          WHERE c.state<>'DELETED' ORDER BY c.created DESC""").fetchall()
+        # Reconcile older deletions made before the synchronized endpoint.
+        # A failed source read is an error, not evidence of deleted clips.
+        with contextlib.closing(connect_source(q.source)) as source:
+            source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
+        visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD')]
+        counts={}
+        for row in visible:counts[row['state']]=counts.get(row['state'],0)+1
+        # Separate caps: published history cannot crowd out the active queue.
+        clips=[r for r in visible if r['state']!='PUBLISHED'][:100]+[r for r in visible if r['state']=='PUBLISHED'][:100]
         pending=[r['id'] for r in clips if r['state'] in ('REVIEW','READY')]
         try:contexts=context_map(q,pending)
         except Exception:contexts={}
