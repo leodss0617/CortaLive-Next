@@ -97,11 +97,31 @@ def analyze_with_visual(q,row):
     vision.save_visual(q,row,'DONE',result,found)
     return bool(result or found)
 
+def migrate_visual(q):
+    if not vision.available(q):return
+    if q.db.execute("SELECT 1 FROM settings WHERE key='visual_revision_1'").fetchone():return
+    from publisher_local.safe_caption import conservative_caption
+    rows=q.db.execute("""SELECT c.id,c.digest,c.source_name,t.text,w.state,w.attempts
+        FROM clips c JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest
+        LEFT JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest
+        WHERE c.state IN ('REVIEW','READY') AND w.state IN ('MANUAL','DONE')
+        AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        AND NOT EXISTS (SELECT 1 FROM context_visual v WHERE v.clip_id=c.id AND v.digest=c.digest)""").fetchall()
+    for row in rows:
+        try:conservative_caption(row['source_name'],row['text'] or '')
+        except ValueError:pass
+        else:continue
+        vision.save_visual(q,row,'PENDING',row['state']=='DONE')
+        record(q,row,'DEFERRED',0,0,time.time())
+    q.db.execute("INSERT OR REPLACE INTO settings VALUES('visual_revision_1','1')")
+    q.db.commit()
+
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
     if not audio_slot_available(q):return 'AGUARDANDO_RENDERIZACAO'
     q.scan()
+    migrate_visual(q)
     retry_old_empty_results(q)
     row=select(q,now)
     if not row:return 'SEM_PENDENCIAS'
