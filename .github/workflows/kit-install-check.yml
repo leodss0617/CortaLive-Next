@@ -1,0 +1,33 @@
+name: Kit Android - verificacao offline
+on:
+  pull_request:
+    branches: [main]
+    paths: ['instalacao/**', 'docs/**', 'README.md', '.github/workflows/kit-install-check.yml']
+permissions:
+  contents: read
+jobs:
+  validate-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verificar scripts e protecao de instalacoes existentes
+        shell: bash
+        run: |
+          bash -n instalacao/instalar.sh instalacao/diagnostico.sh
+          python -m compileall -q instalacao
+          TEMP_HOME="$(mktemp -d)"
+          HOME="$TEMP_HOME" bash instalacao/instalar.sh --check
+          mkdir "$TEMP_HOME/CortaLive-Next"
+          if HOME="$TEMP_HOME" bash instalacao/instalar.sh --check; then exit 1; fi
+          rmdir "$TEMP_HOME/CortaLive-Next"
+          mkdir -p "$TEMP_HOME/.termux/boot"
+          touch "$TEMP_HOME/.termux/boot/90-cortalive"
+          if HOME="$TEMP_HOME" bash instalacao/instalar.sh --check; then exit 1; fi
+      - name: Verificar revisao fixa e personalizacao de conta
+        shell: bash
+        run: |
+          git fetch origin publisher-local-free
+          python instalacao/test_kit.py
