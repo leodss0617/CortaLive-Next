@@ -30,17 +30,32 @@ def concise_transcript(row,text=''):
     evidence=clean(row.get('excerpt',''))
     row.update(context='transcript_only',caption='',excerpt=evidence)
 
+def contextual_prompt(evidence):
+    # Specific grounded topics, no invented actions or outcomes.
+    norm=normalized(clean(evidence))
+    for pattern,title,tag in (
+        (r'\b(?:desafio|desafios|desafiar)\b','Qual é o desafio?','#Desafio'),
+        (r'\bolha\s+(?:essa|esta|aquela)\s+maquina\b','Que máquina é essa?','#Gameplay'),
+        (r'\b(?:missao|missoes)\b','Qual é a missão?','#Missao'),
+        (r'\b(?:moto|motos|motocicleta)\b','O que acontece com a moto?','#Moto'),
+        (r'\b(?:carro|carros|veiculo|veiculos)\b','E esse carro?','#Carros'),
+        (r'\b(?:corrida|corridas)\b','Como vai essa corrida?','#Corrida'),
+        (r'\b(?:moeda virtual|dinheiro|pagamento)\b','Qual é a questão do dinheiro?','#Gameplay'),
+        (r'\b(?:rpg|roleplay|gta)\b','O que acontece no jogo?','#Gameplay'),
+    ):
+        if re.search(pattern,norm):return title,tag
+    return None
+
 def fallback_caption(name,evidence=''):
     # Neutral prompts only: no claim of an outcome or invented game.
     norm=normalized(clean(evidence))
     tags=[]
     tag=re.sub(r'[^\w]','',clean(name))[:40]
     if tag:tags.append('#'+tag)
-    if re.search(r'\bdesafios?\b',norm):
-        title='Qual é o desafio?'
-        tags.append('#Desafio')
-    elif re.search(r'\bolha\s+(?:essa|esta|aquela)\s+maquina\b',norm):
-        title='Que máquina é essa?'
+    prompt=contextual_prompt(evidence)
+    if prompt:
+        title,topic=prompt
+        tags.append(topic)
     else:
         title='Momento da live'+(' de '+clean(name)[:35] if name else '')
     tags.extend(['#Clipes','#Lives'])
@@ -211,7 +226,7 @@ def listing():
             else:phase=r['analysis_state']
             r['analysis_phase']=phase
             if r['context'] in ('missing','transcript_only'):
-                r['fallback_caption']=fallback_caption(r['source_name'],r.get('excerpt',''))
+                r['fallback_caption']=fallback_caption(r['source_name'],cached.get(r['id'],'')+' '+r.get('excerpt',''))
             evidence=clean(cached.get(r['id'],''))+' '+clean(r.get('excerpt',''))
             if r.get('caption'):
                 r['caption']=profile_caption(r['caption'],r['source_name'],evidence)
