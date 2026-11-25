@@ -6,9 +6,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source
-from publisher_local.metadata import context_map,meaningful
+from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive
 from publisher_local.zernio_send import init_submissions
 
 MODEL=HOME/'models'/'ggml-base.bin'
@@ -36,16 +37,42 @@ def analyze(q,ident):
         with tempfile.TemporaryDirectory(prefix='context-',dir=q.home) as tmp:
             wav=Path(tmp)/'clip.wav';out=Path(tmp)/'transcript'
             subprocess.run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-i',str(p),'-map','0:a:0','-t','151','-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],check=True,timeout=90)
-            if not idle(q):raise RuntimeError('Motor voltou a trabalhar. Análise adiada.')
-            subprocess.run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(wav),'-l','pt','-t','2','-ng','-otxt','-of',str(out)],check=True,timeout=900,stdout=subprocess.DEVNULL)
-            text=out.with_suffix('.txt').read_text(encoding='utf-8').strip()[:12000]
-        if len(meaningful(text))<5:raise RuntimeError('Áudio sem fala reconhecível. Revise manualmente.')
+            accepted=[]
+            seen=set()
+            with wave.open(str(wav),'rb') as audio:
+                rate=audio.getframerate()
+                index=0
+                while True:
+                    frames=audio.readframes(rate*30)
+                    if not frames:break
+                    if not idle(q):raise RuntimeError('Motor voltou a trabalhar. Análise adiada.')
+                    index+=1
+                    part=Path(tmp)/('part-%02d.wav'%index)
+                    prefix=Path(tmp)/('text-%02d'%index)
+                    with wave.open(str(part),'wb') as target:
+                        target.setparams(audio.getparams())
+                        target.writeframes(frames)
+                    print('Analisando bloco',index,'de até 30 segundos...',flush=True)
+                    subprocess.run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t','2','-ng','-otxt','-of',str(prefix)],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    piece=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
+                    fingerprint=' '.join(words(normalized(piece)))
+                    if usable_segment(piece) and fingerprint not in seen:
+                        accepted.append(piece)
+                        seen.add(fingerprint)
+                        print('Bloco aceito.',flush=True)
+                    else:
+                        print('Bloco sem contexto suficiente ou repetitivo; descartado.',flush=True)
+            text='\n'.join(accepted)[:12000]
+        if not text or repetitive(text) or len(set(meaningful(text)))<4:
+            print('CONTEXTO_INSUFICIENTE — revise o áudio manualmente; nenhuma descrição inventada.')
+            return
         if digest(p)!=row['digest']:raise RuntimeError('Arquivo mudou durante a análise.')
         context_map(q,[ident])
         q.db.execute('INSERT OR REPLACE INTO publication_transcripts(clip_id,digest,text) VALUES(?,?,?)',(ident,row['digest'],text))
         q.db.commit()
-        print('CONTEXTO_ANALISADO',ident)
-        print(context_map(q,[ident]).get(ident,{}).get('caption',''))
+        result=context_map(q,[ident]).get(ident,{})
+        print('CONTEXTO_ANALISADO' if result.get('context')=='transcript' else 'CONTEXTO_INSUFICIENTE',ident)
+        print(result.get('caption','') if result.get('context')=='transcript' else 'Revise o vídeo e escreva a descrição manualmente.')
 
 def main():
     os.umask(0o077)
