@@ -23,7 +23,17 @@ const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada'
 function pubAnalysisLabel(row){return PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio'}
 let pubLoading=false,pubPaused=null,pubReviewVersion=0,pubRows=[],pubSignature='';
 const pubThumbs=new Map();
-let pubPreviewBusy=false;
+let pubPreviewBusy=false,pubThumbObserver=null,pubThumbQueue=Promise.resolve();
+const pubThumbPending=new Map();
+function pubGetThumbnail(id){
+ if(pubThumbs.has(id))return Promise.resolve(pubThumbs.get(id));
+ if(pubThumbPending.has(id))return pubThumbPending.get(id);
+ const task=pubThumbQueue.then(()=>pubThumbnail(id));
+ pubThumbQueue=task.catch(()=>{});
+ pubThumbPending.set(id,task);
+ task.then(()=>pubThumbPending.delete(id),()=>pubThumbPending.delete(id));
+ return task;
+}
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
@@ -64,7 +74,7 @@ async function pubThumbnail(id){
 function pubPreviewButton(row){
  const button=btn('▶','btn',async()=>{
   button.disabled=true;
-  try{const url=await pubThumbnail(row.id);show(url)}
+  try{const url=await pubGetThumbnail(row.id);show(url)}
   catch(e){notify(e.message,true)}
   finally{button.disabled=false}
  });
@@ -72,6 +82,10 @@ function pubPreviewButton(row){
  button.style.cssText='width:62px;min-width:62px;height:92px;padding:0;overflow:hidden;border-radius:9px;background:#0b1521';
  function show(url){const image=el('img');image.src=url;image.alt='Prévia do clipe';image.style.cssText='width:100%;height:100%;object-fit:contain';button.replaceChildren(image)}
  if(pubThumbs.has(row.id))show(pubThumbs.get(row.id));
+ else{
+  button.dataset.thumbId=row.id;
+  if(pubThumbObserver)pubThumbObserver.observe(button);
+ }
  return button;
 }
 function pubRenderRows(){
@@ -80,6 +94,17 @@ function pubRenderRows(){
  const signature=JSON.stringify([filter,streamer,rows]);
  if(signature===pubSignature)return;
  pubSignature=signature;
+ if(pubThumbObserver)pubThumbObserver.disconnect();
+ if(typeof IntersectionObserver!=='undefined'){
+  pubThumbObserver=new IntersectionObserver(entries=>{
+   for(const entry of entries){
+    if(!entry.isIntersecting)continue;
+    const button=entry.target;
+    pubThumbObserver.unobserve(button);
+    if(st.tab==='publisher'&&button.isConnected)button.click();
+   }
+  },{rootMargin:'0px',threshold:0.15});
+ }
  list.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px';list.replaceChildren();
  by('publisherVisibleCount').textContent=rows.length+' de '+pubRows.length+' clipes carregados';
  for(const row of rows){
@@ -136,6 +161,7 @@ async function openPublisherReview(row){
   if(!opts.can_post||!opts.noncommercial||!opts.privacy?.length||row.duration>Number(opts.duration_max))throw new Error('Conta ou vídeo indisponível para publicação.');
   root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
   const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';if(pubThumbs.has(row.id))video.poster=pubThumbs.get(row.id);video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
+  if(!pubThumbs.has(row.id))pubGetThumbnail(row.id).then(url=>{if(version===pubReviewVersion&&video.isConnected&&video.paused)video.poster=url}).catch(()=>{});
   const caption=el('textarea');caption.value=['missing','transcript_only'].includes(row.context)?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
   if(row.context==='missing'){
    const info=el('small',pubAnalysisLabel(row)+'. Você pode consultar a sugestão ou escrever após assistir ao vídeo.','help');
