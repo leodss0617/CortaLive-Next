@@ -11,7 +11,7 @@ from publisher_local.zernio_send import creator, get_key, init_submissions, requ
 POLL=300
 DAY=86400
 INTERVAL=3600
-DAILY_LIMIT=3
+DAILY_LIMIT=15  # Local ceiling; creator preflight and provider quotas still apply.
 
 def update(q,ident,state,note='',**fields):
     if not set(fields)<= {'remote_id','checked_at','post_url','attempted_at'}:raise ValueError('Campo inválido')
@@ -58,7 +58,7 @@ def process(q,key,now=None):
     if count>=DAILY_LIMIT or (last and now-last<INTERVAL):return
     if q.db.execute("SELECT 1 FROM zernio_submissions WHERE state='HOLD' LIMIT 1").fetchone():return
     row=q.db.execute("""SELECT s.*,c.filename,c.duration FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
-      WHERE s.state='QUEUED' ORDER BY s.approved_at LIMIT 1""").fetchone()
+      WHERE s.state='QUEUED' ORDER BY c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""").fetchone()
     if not row:return
     ident=row['clip_id']
     if not row['approved_at'] or now-row['approved_at']>DAY:
@@ -116,6 +116,7 @@ def tick(q):
 def show(q):
     init_submissions(q.db)
     print('Publicador:', 'PAUSADO' if (q.home/'pause').exists() else 'HABILITADO (apenas vídeos aprovados)')
+    print('Intervalo mínimo: 60 minutos | teto local: 15 tentativas por 24h | ordem de criação')
     for row in q.db.execute("""SELECT c.id,c.score,c.caption,coalesce(s.state,c.state) AS state,s.remote_id,s.post_url,s.note
        FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id ORDER BY c.created DESC"""):
         print(row['id'],row['state'],row['score'],row['caption'])
