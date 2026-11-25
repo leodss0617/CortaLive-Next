@@ -21,7 +21,7 @@ DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','web/app.js','web/index.html')
-NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py')
+NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -87,7 +87,7 @@ def main():
         if (CLONE/rel).read_bytes()!=candidate[rel]:raise RuntimeError('Candidato mudou: '+rel)
         if rel.endswith('.py'):compile(candidate[rel],rel,'exec')
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_safe_caption','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
