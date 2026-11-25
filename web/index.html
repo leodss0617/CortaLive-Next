@@ -58,7 +58,7 @@
             <select id="publisherFilter" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px">
               <option value="all">Todos</option><option value="review">Para revisar</option>
               <option value="analysis">Em análise / fila</option><option value="context">Com contexto</option>
-              <option value="queue">Agendados / enviados</option><option value="published">Publicados</option>
+              <option value="queue">Agendados / enviados</option>
               <option value="attention">Precisam de atenção</option>
             </select>
           </label>
@@ -69,6 +69,11 @@
         <div class="studio-label-row"><small id="publisherVisibleCount" aria-live="polite"></small><details class="studio-help"><summary aria-label="Sobre as miniaturas" title="Sobre as miniaturas">?</summary><div class="studio-help-body">Miniaturas carregadas conforme você percorre a lista. Toque para tentar novamente.</div></details></div>
       </div>
       <div id="publisherList" class="clipgrid"></div>
+    </section>
+    <section id="tab-sent" class="tabpage hidden">
+      <div class="section-title"><div class="studio-heading"><h2>Enviados</h2><details class="studio-help"><summary aria-label="Sobre os enviados">?</summary><div class="studio-help-body">Somente vídeos confirmados como publicados. Excluir do celular libera o arquivo local e retira o item deste histórico. A publicação no TikTok permanece.</div></details></div><button type="button" id="sentRefresh" class="btn">Atualizar</button></div>
+      <small id="sentVisibleCount" aria-live="polite"></small>
+      <div id="sentList" class="clipgrid"></div>
     </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro studio-heading"><h1>Motor na nuvem</h1><details class="studio-help"><summary aria-label="Sobre Codespaces" title="Sobre Codespaces">?</summary><div class="studio-help-body">Abra o motor no GitHub Codespaces sem procurar nas configurações. A disponibilidade depende da instância e dos limites da conta.</div></details></div>
@@ -89,6 +94,7 @@
       <button type="button" data-menu-tab="clips"><span class="drawer-icon">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="channels"><span class="drawer-icon">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="publisher"><span class="drawer-icon">↑</span><span>Publicações</span></button>
+      <button type="button" data-menu-tab="sent"><span class="drawer-icon">✓</span><span>Enviados</span></button>
       <button type="button" data-menu-tab="cloud"><span class="drawer-icon">☁</span><span>Nuvem</span></button>
     </nav>
     <div class="drawer-footer"><button type="button" id="openSettings"><span class="drawer-icon">⚙</span><span>Configurações</span></button></div>
