@@ -9,7 +9,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source
+from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source,audio_render_busy
 from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive
 from publisher_local.zernio_send import init_submissions
 
@@ -19,6 +19,9 @@ ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'
 def idle(q):
     with contextlib.closing(connect_source(q.source)) as db:
         return not db.execute('SELECT 1 FROM jobs WHERE state IN ('+','.join('?' for _ in ACTIVE)+') LIMIT 1',ACTIVE).fetchone()
+
+def audio_slot_available(q):
+    return not audio_render_busy(q.source)
 
 def whisper_binary():
     local=HOME/'bin'/'whisper-cli'
@@ -59,7 +62,7 @@ def analyze(q,ident,stop=None):
     init_submissions(q.db)
     def check():
         if stop is not None and stop():raise AnalysisDeferred('Análise pausada.')
-        if not idle(q):raise AnalysisDeferred('Motor ocupado; análise adiada.')
+        if not audio_slot_available(q):raise AnalysisDeferred('Renderização de cortes ativa; análise adiada.')
         if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone():
             raise AnalysisDeferred('Clipe já aprovado; análise adiada.')
         with contextlib.closing(connect_source(q.source)) as db:
@@ -95,7 +98,8 @@ def analyze(q,ident,stop=None):
                         target.setparams(audio.getparams())
                         target.writeframes(frames)
                     print('Analisando bloco',index,'de até 30 segundos...',flush=True)
-                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t','2','-ng','-otxt','-of',str(prefix)],240,check)
+                    threads='2' if idle(q) else '1'
+                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-otxt','-of',str(prefix)],360,check)
                     piece=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
                     fingerprint=' '.join(words(normalized(piece)))
                     if usable_segment(piece) and fingerprint not in seen:
