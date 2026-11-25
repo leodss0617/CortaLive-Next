@@ -1,0 +1,76 @@
+"""Local UI adapter; no network publication in the engine request thread."""
+import fcntl
+import json
+import os
+import time
+from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
+from publisher_local.zernio_send import creator,get_key,init_submissions
+
+def available(data):
+    return data.resolve()==SOURCE.resolve() and (HOME/'zernio.key').is_file()
+
+def listing():
+    q=Queue()
+    try:
+        init_submissions(q.db)
+        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
+          coalesce(s.state,c.state) AS state,s.note,s.post_url
+          FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
+          ORDER BY c.created DESC LIMIT 100""").fetchall()
+        counts=dict(q.db.execute("""SELECT coalesce(s.state,c.state),count(*)
+          FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
+          GROUP BY coalesce(s.state,c.state)""").fetchall())
+        return {'clips':[dict(r) for r in rows],'counts':counts,'paused':(HOME/'pause').exists()}
+    finally:q.db.close()
+
+def options():
+    account,info=creator(get_key())
+    limits=info.get('postingLimits',{})
+    return {'account':str(account),'username':'clipesd.s.s',
+        'can_post':info.get('creator',{}).get('canPostMore') is True,
+        'privacy':[x['value'] for x in info.get('privacyLevels',[]) if isinstance(x,dict) and x.get('value')],
+        'duration_max':limits.get('maxVideoDurationSec'),
+        'interactions':{k:limits.get('interactionSettings',{}).get(k,{}).get('enabled') is True
+                        for k in ('allow_comment','allow_duet','allow_stitch')},
+        'noncommercial':any(x.get('value')=='none' for x in info.get('commercialContentTypes',[]) if isinstance(x,dict))}
+
+def enqueue(ident,b):
+    if any(b.get(k) is not True for k in ('reviewed','rights','consent','noncommercial','music_confirmed')):
+        raise ValueError('Revise o vídeo, direitos, termos musicais e confirme o envio.')
+    caption=b.get('caption')
+    if not isinstance(caption,str) or not caption.strip() or len(caption)>2200:
+        raise ValueError('Legenda inválida.')
+    if not isinstance(b.get('privacy'),str):raise ValueError('Selecione a privacidade.')
+    opts=options()
+    if not opts['can_post'] or not opts['noncommercial'] or b['privacy'] not in opts['privacy']:
+        raise ValueError('Permissões mudaram. Reabra a revisão.')
+    if b.get('account')!=opts['account']:raise ValueError('Conta mudou. Reabra a revisão.')
+    settings={'privacy_level':b['privacy']}
+    for k,v in opts['interactions'].items():
+        if type(b.get(k)) is not bool or (b[k] and not v):raise ValueError('Interações inválidas.')
+        settings[k]=b[k]
+    with (HOME/'submit.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        q=Queue()
+        try:
+            init_submissions(q.db)
+            r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
+            if not r:raise ValueError('Clipe não encontrado.')
+            if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,r['digest'])).fetchone():
+                raise ValueError('Já existe uma tentativa registrada.')
+            if r['duration']>float(opts['duration_max']):raise ValueError('Duração não permitida.')
+            p=clip_path(q.source,r['filename'])
+            if digest(p)!=r['digest']:raise ValueError('Arquivo alterado.')
+            settings.update(content_preview_confirmed=True,express_consent_given=True)
+            payload=json.dumps({'account':opts['account'],'caption':caption.strip(),'settings':settings},ensure_ascii=False)
+            q.db.execute('INSERT INTO zernio_submissions(clip_id,digest,state,payload,approved_at) VALUES(?,?,?,?,?)',
+                         (ident,r['digest'],'QUEUED',payload,time.time()))
+            q.db.commit()
+            return {'state':'QUEUED'}
+        finally:q.db.close()
+
+def set_pause(paused):
+    if paused is True:(HOME/'pause').touch()
+    elif paused is False:(HOME/'pause').unlink(missing_ok=True)
+    else:raise ValueError('Estado inválido.')
+    return {'paused':paused}
