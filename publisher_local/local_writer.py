@@ -192,9 +192,9 @@ def main():
                 print('TEMPO (s):',round(time.monotonic()-start,1),flush=True)
             if failures:
                 from publisher_local.metadata import suggest
-                row=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=?',(a.id,)).fetchone()
-                clip=q.db.execute('SELECT source_name FROM clips WHERE id=?',(a.id,)).fetchone()
-                if row and clip:
+                row=q.db.execute('SELECT text,digest FROM publication_transcripts WHERE clip_id=?',(a.id,)).fetchone()
+                clip=q.db.execute('SELECT source_name,digest FROM clips WHERE id=?',(a.id,)).fetchone()
+                if row and clip and row['digest']==clip['digest']:
                     fallback=suggest('',clip['source_name'],row['text'])
                     if fallback.get('context')=='transcript':
                         print('ALTERNATIVA EXTRATIVA — apenas trecho transcrito para revisão:')
