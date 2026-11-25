@@ -18,6 +18,11 @@ class MetadataTests(unittest.TestCase):
         self.assertTrue(repetitive(text))
         self.assertFalse(usable_segment(text))
         self.assertEqual(suggest('Trecho da transmissão','gabepeixe',text)['context'],'missing')
+    def test_salvage_good_sentence_from_repetition(self):
+        from publisher_local.metadata import usable_fragments
+        text='Vamos comprar um carro novo no GTA. '+('Vamos cheirar, '*20)+'Vamos cheirar.'
+        result=usable_fragments(text)
+        self.assertEqual(result,'Vamos comprar um carro novo no GTA.')
     def test_distinct_speech_is_accepted(self):
         self.assertTrue(usable_segment('Vamos comprar um carro novo no GTA.'))
         self.assertFalse(repetitive('Vamos comprar um carro novo no GTA.'))
