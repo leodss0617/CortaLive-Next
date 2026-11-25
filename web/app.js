@@ -161,12 +161,12 @@ function pubRenderRows(){
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
    else if(pubPending(row)){/* Progress and phase replace the redundant disabled button. */}
-   if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. O alcance não é acompanhado aqui.','help'));}
+   if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. ','help'));}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
    list.append(card);
  }
- if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado salvo.':'Nenhum clipe neste filtro.','empty'));
+ if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado ou rascunho entregue salvo.':'Nenhum clipe neste filtro.','empty'));
 }
 function pubUpdateStreamers(){
  const select=by('publisherStreamer'),previous=select.value;

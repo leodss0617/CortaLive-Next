@@ -32,8 +32,15 @@ def status_of(post,remote_id,expected_draft=False):
     if state in ('failed','cancelled') or post.get('status') in ('failed','cancelled'):
         return 'FAILED',None
     if is_draft:
-        if item.get('platformPostUrl'):return 'HOLD',None
-        if state=='published' and post.get('status')=='published':return 'DRAFT',None
+        if state=='published' and post.get('status')=='published':
+            # Zernio resolves the URL only after the creator posts publicly.
+            url=item.get('platformPostUrl')
+            if url:
+                u=urlsplit(url)
+                if u.scheme=='https' and u.hostname in ('www.tiktok.com','tiktok.com') and '/video/' in u.path:
+                    return 'PUBLISHED',url
+                return 'HOLD',None
+            return 'DRAFT',None
         return 'SUBMITTED',None
     if expected_draft and state=='published' and post.get('status')=='published':
         # A direct URL or missing draft marker is not proof of inbox delivery.
@@ -51,7 +58,7 @@ def status_of(post,remote_id,expected_draft=False):
 def sync(q,key,now=None):
     now=time.time() if now is None else now
     rows=q.db.execute("""SELECT * FROM zernio_submissions
-      WHERE remote_id IS NOT NULL AND (state='SUBMITTED' OR (state='PUBLISHED' AND post_url IS NULL))
+      WHERE remote_id IS NOT NULL AND (state='SUBMITTED' OR state='DRAFT' OR (state='PUBLISHED' AND post_url IS NULL))
       AND coalesce(checked_at,0)<=? ORDER BY coalesce(checked_at,0) LIMIT 3""",(now-POLL,)).fetchall()
     for row in rows:
         try:

@@ -141,10 +141,22 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(status_of(post,'remote',True),('HOLD',None))
         post['platforms'][0]['platformSpecificData']={'isDraft':True}
         self.assertEqual(status_of(post,'remote',True),('DRAFT',None))
+        post['platforms'][0]['platformPostUrl']='https://www.tiktok.com/@test/video/123'
+        self.assertEqual(status_of(post,'remote',True),('PUBLISHED','https://www.tiktok.com/@test/video/123'))
+        post['platforms'][0].pop('platformPostUrl')
         post['status']='publishing'
         self.assertEqual(status_of(post,'remote',True),('SUBMITTED',None))
         post['status']='failed'
         self.assertEqual(status_of(post,'remote',True),('FAILED',None))
+    @patch('publisher_local.background.request')
+    def test_draft_delivery_later_becomes_public(self,req):
+        self.settings['draft']=True
+        self.add(state='DRAFT')
+        self.q.db.execute("UPDATE zernio_submissions SET remote_id='remote'")
+        self.q.db.commit()
+        req.return_value={'post':{'_id':'remote','status':'published','platforms':[{'platform':'tiktok','status':'published','platformSpecificData':{'isDraft':True},'platformPostUrl':'https://www.tiktok.com/@test/video/123'}]}}
+        sync(self.q,'key',self.now)
+        self.assertEqual(self.state(),'PUBLISHED')
     def test_mismatch(self):
         with self.assertRaises(ValueError):status_of({'_id':'other'},'remote')
 
