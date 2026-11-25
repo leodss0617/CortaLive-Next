@@ -66,7 +66,7 @@ def listing():
                     pass
                 else:
                     r.update(context='conservative',excerpt=suggestion['evidencia'],
-                        caption=suggestion['titulo']+'\n'+suggestion['descricao']+'\n'+suggestion['hashtags'])
+                        caption=suggestion['titulo']+'\n'+suggestion['hashtags'])
             if r['context']=='transcript':
                 concise_transcript(r,cached.get(r['id'],''))
             state=work.get(r['id'])
