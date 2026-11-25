@@ -7,6 +7,8 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+from urllib.parse import urlsplit
 import sqlite3
 import time
 from pathlib import Path
@@ -27,6 +29,39 @@ def audio_render_busy(source):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='marks'").fetchone():
             return bool(db.execute("SELECT 1 FROM marks WHERE status='rendering' LIMIT 1").fetchone())
         return False
+
+def channel_name_from_url(url):
+    try:
+        p=urlsplit(url or '')
+        if p.scheme!='https' or p.username or p.password or p.port not in (None,443):return ''
+        host=(p.hostname or '').lower()
+        parts=[x for x in p.path.split('/') if x]
+        if not parts:return ''
+        name=''
+        if host in ('kick.com','www.kick.com','twitch.tv','www.twitch.tv','m.twitch.tv') and len(parts)==1:
+            if parts[0].lower() not in ('directory','videos','categories','discover','search','settings','downloads','subscriptions','inventory','turbo','following','about','privacy','terms','clips'):name=parts[0]
+        elif host in ('youtube.com','www.youtube.com','m.youtube.com','tiktok.com','www.tiktok.com','m.tiktok.com'):
+            if parts[0].startswith('@') and (len(parts)==1 or (len(parts)==2 and parts[1]=='live')):name=parts[0][1:]
+        return name if re.fullmatch(r'[A-Za-z0-9_.-]{2,70}',name) else ''
+    except (TypeError,ValueError):return ''
+
+def source_identity(db,row):
+    """Use only clip metadata or the exact parent job; never a global last streamer."""
+    row=dict(row)
+    name=str(row.get('source_name') or '').strip()
+    if name and name.casefold() not in ('clipe','origem não identificada'):return name[:70]
+    job=row.get('job_id')
+    if not job:return ''
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'channel_streams' in tables:
+        rows=db.execute("SELECT DISTINCT channel_name FROM channel_streams WHERE job_id=? AND trim(channel_name)<>''",(job,)).fetchall()
+        if len(rows)==1:return str(rows[0][0]).strip()[:70]
+    if 'jobs' in tables:
+        cols={r[1] for r in db.execute('PRAGMA table_info(jobs)')}
+        if {'id','url'}<=cols:
+            parent=db.execute('SELECT url FROM jobs WHERE id=?',(job,)).fetchone()
+            if parent:return channel_name_from_url(parent[0])
+    return ''
 
 def clip_path(source,name):
     root=(source/'clips').resolve()
@@ -60,11 +95,15 @@ class Queue:
     def scan(self):
         since=float(self.db.execute("SELECT value FROM settings WHERE key='since'").fetchone()[0])
         with contextlib.closing(connect_source(self.source)) as src:
-            rows=src.execute("""SELECT id,filename,title,score,duration,created,source_name
+            rows=[dict(r) for r in src.execute("""SELECT *
               FROM clips WHERE created>=? AND score>=85 AND duration BETWEEN 89 AND 151
-              ORDER BY created ASC""",(since,)).fetchall()
+              ORDER BY created ASC,id ASC""",(since,))]
+            for row in rows:row['source_name']=source_identity(src,row)
         for row in rows:
-            if self.db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():continue
+            if self.db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():
+                if row['source_name']:
+                    self.db.execute("UPDATE clips SET source_name=? WHERE id=? AND state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada'))",(row['source_name'],row['id']))
+                continue
             try:
                 p=clip_path(self.source,row['filename'])
                 st=p.stat()
