@@ -35,6 +35,15 @@ class ContextWorkerTests(unittest.TestCase):
         self.assertEqual(completed_blocks(self.q,row,90)[1]['frames'],30)
         self.assertEqual(completed_blocks(self.q,dict(row,digest='changed'),90),{})
         self.assertEqual(completed_blocks(self.q,row,91),{})
+    def test_empty_old_result_retried_only_once(self):
+        row=w.select(self.q,100)
+        w.record(self.q,row,'MANUAL',0,0,100)
+        self.assertIsNone(w.select(self.q,101))
+        w.retry_old_empty_results(self.q)
+        self.assertEqual(w.select(self.q,101)['id'],'a')
+        w.record(self.q,row,'MANUAL',0,0,102)
+        w.retry_old_empty_results(self.q)
+        self.assertIsNone(w.select(self.q,103))
     def test_matching_transcript_skipped(self):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()
