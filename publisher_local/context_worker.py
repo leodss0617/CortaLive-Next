@@ -10,7 +10,7 @@ from publisher_local.context_audio import analyze,idle,AnalysisDeferred,whisper_
 from publisher_local.metadata import repetitive,meaningful
 from publisher_local.zernio_send import init_submissions
 
-POLL=60
+POLL=15
 MAX_ATTEMPTS=3
 
 def init(q):
@@ -53,6 +53,9 @@ def tick(q,now=None):
     row=select(q,now)
     if not row:return 'SEM_PENDENCIAS'
     attempts=row['attempts'] or 0
+    if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_progress'").fetchone():
+        q.db.execute('DELETE FROM context_progress WHERE clip_id=?',(row['id'],))
+        q.db.commit()
     record(q,row,'RUNNING',attempts,now+POLL,now)
     try:
         result=analyze(q,row['id'],stop=lambda:stopped(q))
@@ -90,10 +93,13 @@ def main():
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:print('Analisador já está em execução.');return
             while not stopped(q):
-                try:print(time.strftime('%Y-%m-%d %H:%M:%S'),tick(q),flush=True)
+                result=None
+                try:
+                    result=tick(q)
+                    print(time.strftime('%Y-%m-%d %H:%M:%S'),result,flush=True)
                 except Exception as e:print('Analisador aguardando:',type(e).__name__,flush=True)
                 if a.command=='once':return
-                for _ in range(POLL):
+                for _ in range(2 if result in ('CONTEXTO_PRONTO','REVISAO_MANUAL') else POLL):
                     if stopped(q):return
                     time.sleep(1)
     finally:q.db.close()
