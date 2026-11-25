@@ -90,12 +90,28 @@ class PublicationUITests(unittest.TestCase):
         q=Queue(self.home,self.source)
         q.db.execute("UPDATE clips SET source_name='gabepeixe'")
         q.db.commit();q.db.close()
+        # The source DB also supplies the title and streamer to context_map.
+        # Use a generic title so this fixture actually exercises the fallback.
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute("UPDATE clips SET title='Trecho da transmissão',source_name='gabepeixe' WHERE id=?",(self.ident,))
         row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['context'],'missing')
         self.assertIn('#loud',row['fallback_caption'])
         self.assertIn('#gta6',row['fallback_caption'])
         ui_api.enqueue(self.ident,self.body)
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['state'],'QUEUED')
+        self.assertNotIn('fallback_caption',row)
+    def test_profile_applies_to_existing_contextual_title(self):
+        q=Queue(self.home,self.source)
+        q.db.execute("UPDATE clips SET source_name='gabepeixe'")
+        q.db.commit();q.db.close()
+        with sqlite3.connect(self.source/'next.sqlite3') as db:
+            db.execute("UPDATE clips SET title='Pular de moto',source_name='gabepeixe' WHERE id=?",(self.ident,))
+        row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['context'],'title')
+        self.assertIn('#loud',row['caption'])
+        self.assertIn('#gta6',row['caption'])
         self.assertNotIn('fallback_caption',row)
     def test_pending_audio_not_marked_insufficient(self):
         row=ui_api.listing()['clips'][0]
