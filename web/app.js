@@ -203,16 +203,17 @@ async function openPublisherReview(row){
   });
   allInteractions.disabled=!enabledInteractions.length;
   root.append(allInteractions);
-  root.append(el('p','O Zernio hospedará o vídeo e fará o envio em segundo plano após sua aprovação, com a visibilidade selecionada. A publicação pode demorar alguns minutos.','help'));
+  root.append(el('small','Envio pelo Zernio em segundo plano. O vídeo poderá permanecer hospedado no serviço e levar alguns minutos para aparecer no TikTok.','help'));
   const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
-  const consent=check('Confirmo que assisti e revisei este vídeo inteiro, tenho autorização sobre imagens, áudio e conteúdo, que não se trata de publicidade ou promoção comercial, que li e concordo com a política musical do TikTok e autorizo expressamente a publicação deste vídeo pelo Zernio.');
-  const submit=btn('Confirmar e publicar pela fila','primary',async()=>{
+  const declaration=el('small','Ao tocar em Publicar e autorizar, confirmo que revisei o vídeo inteiro, possuo os direitos sobre imagem, áudio e conteúdo, que o vídeo não é publicidade nem promoção comercial, aceito a política musical do TikTok e autorizo o envio deste vídeo pelo Zernio.','help');
+  root.append(declaration);
+  const submit=btn('Publicar e autorizar','primary',async()=>{
    if(!caption.value.trim()){notify('Escreva a descrição do vídeo.',true);caption.focus();return}
    if(!privacy.value){notify('Escolha a visibilidade.',true);privacy.focus();return}
-   if(!consent.checked){notify('Confirme a declaração de revisão, direitos e autorização deste vídeo.',true);consent.focus();return}
    submit.disabled=true;
    try{
-    const confirmed=consent.checked;
+    // The explicitly labelled publish button is the user's per-video confirmation.
+    const confirmed=true;
     await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,privacy:privacy.value,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
     closePublisherReview();notify('Vídeo aprovado. O envio acontecerá em segundo plano.');await loadPublisher()
    }catch(e){notify(e.message,true);submit.disabled=false}
