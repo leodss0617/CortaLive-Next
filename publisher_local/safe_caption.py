@@ -10,9 +10,9 @@ MODALS=re.compile(r'\b(consigo|consegue|conseguimos|vou|vamos|vai|quero|queremos
 
 def literal_action(evidence):
     for match in MODALS.finditer(evidence):
-        before=words(normalized(evidence[max(0,match.start()-40):match.start()]))[-3:]
+        before=normalized(evidence[max(0,match.start()-40):match.start()])
         body=match.group(2).strip()
-        if any(w in ('nao','nunca','nem') for w in before+words(normalized(body))):
+        if re.search(r'\b(?:nao|nunca|nem)(?:\s+(?:mais|mesmo|ainda))?\s*$',before) or any(w in ('nao','nunca','nem') for w in words(normalized(body))):
             continue
         # Prefer the final coordinated action, avoiding unclear earlier nouns.
         phrase=re.split(r'\s+e\s+',body,flags=re.I)[-1].strip()
