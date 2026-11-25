@@ -183,18 +183,27 @@ def listing():
     try:
         init_submissions(q.db)
         rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
-          coalesce(s.state,c.state) AS state,s.note,s.post_url
+          coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
         # Reconcile older deletions made before the synchronized endpoint.
         # A failed source read is an error, not evidence of deleted clips.
         with contextlib.closing(connect_source(q.source)) as source:
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
-        visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD')]
+        visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT')]
+        for row in visible:
+            raw=row.pop('payload',None)
+            try:payload=json.loads(raw or '{}')
+            except (ValueError,TypeError):payload={}
+            if not isinstance(payload,dict):payload={}
+            settings=payload.get('settings')
+            row['delivery_mode']='draft' if row['state']=='DRAFT' or isinstance(settings,dict) and settings.get('draft') is True else 'direct'
+            if row['delivery_mode']=='draft' and isinstance(payload.get('caption'),str):
+                row['caption']=payload['caption']
         counts={}
         for row in visible:counts[row['state']]=counts.get(row['state'],0)+1
         # Separate caps: published history cannot crowd out the active queue.
-        clips=[r for r in visible if r['state']!='PUBLISHED'][:100]+[r for r in reversed(visible) if r['state']=='PUBLISHED'][:100]
+        clips=[r for r in visible if r['state'] not in ('PUBLISHED','DRAFT')][:100]+[r for r in reversed(visible) if r['state'] in ('PUBLISHED','DRAFT')][:100]
         pending=[r['id'] for r in clips if r['state'] in ('REVIEW','READY')]
         try:contexts=context_map(q,pending)
         except Exception:contexts={}
@@ -287,7 +296,10 @@ def enqueue(ident,b):
     if not opts['can_post'] or not opts['noncommercial'] or b['privacy'] not in opts['privacy']:
         raise ValueError('Permissões mudaram. Reabra a revisão.')
     if b.get('account')!=opts['account']:raise ValueError('Conta mudou. Reabra a revisão.')
+    mode=b.get('delivery_mode','direct')
+    if mode not in ('direct','draft'):raise ValueError('Modo de envio inválido.')
     settings={'privacy_level':b['privacy']}
+    if mode=='draft':settings['draft']=True
     for k,v in opts['interactions'].items():
         if type(b.get(k)) is not bool or (b[k] and not v):raise ValueError('Interações inválidas.')
         settings[k]=b[k]

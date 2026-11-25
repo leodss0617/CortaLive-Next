@@ -17,7 +17,7 @@ function studioHelp(label,content,key=''){
 }
 function publisherMetrics(counts){
  const metrics=by('publisherCounts');metrics.replaceChildren();
- for(const [label,n] of [['Revisão',(counts.REVIEW||0)+(counts.READY||0)],['Na fila',counts.QUEUED||0],['Enviados',counts.SUBMITTED||0],['Publicados',counts.PUBLISHED||0]]){
+ for(const [label,n] of [['Revisão',(counts.REVIEW||0)+(counts.READY||0)],['Na fila',counts.QUEUED||0],['Enviados',(counts.SUBMITTED||0)+(counts.DRAFT||0)],['Publicados',counts.PUBLISHED||0]]){
   const tile=el('div',null,'publisher-metric');tile.append(el('strong',String(n)),el('small',label));metrics.append(tile);
  }
 }
@@ -32,7 +32,7 @@ function closeDrawer(fromHistory=false){if(!st.drawerOpen)return;st.drawerOpen=f
 by('menuButton').addEventListener('click',()=>st.drawerOpen?closeDrawer():openDrawer());by('menuClose').addEventListener('click',()=>closeDrawer());by('menuBackdrop').addEventListener('click',e=>{if(e.target===by('menuBackdrop'))closeDrawer()});
 document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer()}));
 
-const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
+const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho entregue · finalize no TikTok',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
 const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise adiada · aguardando renderização',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
 const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
 function pubAnalysisLabel(row){
@@ -58,6 +58,16 @@ function pubGetThumbnail(id){
  pubThumbPending.set(id,task);
  task.then(()=>pubThumbPending.delete(id),()=>pubThumbPending.delete(id));
  return task;
+}
+async function pubCopyCaption(value){
+ const text=String(value||'').trim();
+ if(!text){notify('Descrição indisponível.',true);return;}
+ try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);notify('Descrição e hashtags copiadas.');return;}}catch(e){}
+ const field=el('textarea');field.value=text;field.readOnly=true;field.style.cssText='position:fixed;left:0;top:0;opacity:0.01;width:1px;height:1px';document.body.append(field);
+ field.focus();field.select();field.setSelectionRange(0,text.length);
+ let ok=false;try{ok=document.execCommand('copy')}catch(e){}finally{field.remove()}
+ if(ok)notify('Descrição e hashtags copiadas.');
+ else {window.prompt('Copie a descrição e cole no TikTok:',text);}
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true}
@@ -117,7 +127,7 @@ function pubPreviewButton(row){
 function pubRenderRows(){
  const sent=st.tab==='sent';
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
- const pool=pubRows.filter(r=>sent?r.state==='PUBLISHED':r.state!=='PUBLISHED');
+ const pool=pubRows.filter(r=>sent?['PUBLISHED','DRAFT'].includes(r.state):!['PUBLISHED','DRAFT'].includes(r.state));
  const rows=pubFilterRows(pool,filter,streamer);
  const signature=JSON.stringify([sent,filter,streamer,rows]);
  if(signature===pubSignature)return;
@@ -151,11 +161,12 @@ function pubRenderRows(){
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
    else if(pubPending(row)){/* Progress and phase replace the redundant disabled button. */}
+   if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. ','help'));}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
    list.append(card);
  }
- if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado salvo.':'Nenhum clipe neste filtro.','empty'));
+ if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado ou rascunho entregue salvo.':'Nenhum clipe neste filtro.','empty'));
 }
 function pubUpdateStreamers(){
  const select=by('publisherStreamer'),previous=select.value;
@@ -231,6 +242,10 @@ async function openPublisherReview(row){
    if(row.excerpt)root.append(studioHelp('Trecho reconhecido automaticamente',row.excerpt));
   }
   else if(row.context==='title')root.append(el('small','Sugestão baseada no título existente. Confirme o contexto no vídeo.','help'));
+  root.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(caption.value)));
+  const mode=el('select');for(const [value,label] of [['direct','Publicação automática direta'],['draft','Rascunho assistido no TikTok']]){const item=el('option',label);item.value=value;mode.append(item)}
+  const modeLabel=el('label','Modo de publicação');modeLabel.style.display='block';mode.style.cssText='display:block;width:100%;font:inherit;padding:10px;margin-top:4px;border-radius:10px';modeLabel.append(mode);root.append(modeLabel);
+  const modeHelp=el('small','O vídeo será publicado pelo Zernio quando chegar a vez na fila.','help');root.append(modeHelp);
   const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
   for(const level of opts.privacy){const option=el('option',({PUBLIC_TO_EVERYONE:'Público',MUTUAL_FOLLOW_FRIENDS:'Amigos',FOLLOWER_OF_CREATOR:'Seguidores',SELF_ONLY:'Somente eu'})[level]||level);option.value=level;privacy.append(option)}
   const privacyLabel=el('label','Visibilidade');privacyLabel.style.display='block';privacy.style.cssText='display:block;width:100%;font:inherit;padding:10px;margin-top:4px;border-radius:10px';privacyLabel.append(privacy);root.append(privacyLabel);
@@ -254,10 +269,11 @@ async function openPublisherReview(row){
    try{
     // The explicitly labelled publish button is the user's per-video confirmation.
     const confirmed=true;
-    await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,privacy:privacy.value,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
-    closePublisherReview();notify('Vídeo autorizado. Envio em fila, com intervalo mínimo de 60 minutos.');await loadPublisher()
+    await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,delivery_mode:mode.value,privacy:privacy.value,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
+    const draft=mode.value==='draft';closePublisherReview();notify(draft?'Rascunho autorizado e colocado na fila. A descrição fica disponível para copiar.':'Vídeo autorizado. Envio em fila, com intervalo mínimo de 60 minutos.');await loadPublisher()
    }catch(e){notify(e.message,true);submit.disabled=false}
   });
+  mode.addEventListener('change',()=>{const draft=mode.value==='draft';submit.textContent=draft?'Autorizar envio do rascunho':'Autorizar e agendar';modeHelp.textContent=draft?'O vídeo será enviado à caixa de entrada. Copie a descrição pronta e escolha a visibilidade e interações finais no TikTok.':'O vídeo será publicado pelo Zernio quando chegar a vez na fila.';declaration.textContent=(draft?'Ao tocar em Autorizar envio do rascunho':'Ao tocar em Autorizar e agendar')+', confirmo que revisei o vídeo inteiro, possuo os direitos de imagem, áudio e conteúdo, que não é publicidade nem promoção comercial, aceito a política musical e autorizo este envio pelo Zernio.';});
   root.append(submit,btn('Cancelar','btn',closePublisherReview));root.scrollIntoView({block:'start'});
  }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
 }
