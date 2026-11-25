@@ -211,3 +211,6 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 .clip-preview.has-thumbnail{position:relative;overflow:hidden;padding:0;background:#08080e}
 .clip-preview.has-thumbnail img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .clip-thumb-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:#101018b8;color:#fff;font-size:20px;pointer-events:none}
+
+/* Measured audio analysis progress */
+.audio-progress{display:grid;gap:6px;padding:8px 0 3px}.audio-progress-label{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}.audio-progress-label strong{color:#cbbaff;font-size:13px;font-variant-numeric:tabular-nums;flex-shrink:0}.audio-progress progress{appearance:none;-webkit-appearance:none;display:block;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;background:#302d40;accent-color:#a993ff}.audio-progress progress::-webkit-progress-bar{background:#302d40;border-radius:8px}.audio-progress progress::-webkit-progress-value{background:#a993ff;border-radius:8px}.audio-progress progress::-moz-progress-bar{background:#a993ff;border-radius:8px}
