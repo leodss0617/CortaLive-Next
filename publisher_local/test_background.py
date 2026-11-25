@@ -37,6 +37,14 @@ class BackgroundTests(unittest.TestCase):
     def state(self,ident='a'):
         return self.q.db.execute('SELECT state FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone()[0]
     @patch('publisher_local.background.upload')
+    def test_deleted_source_never_uploaded(self,up):
+        self.add()
+        self.db.execute('DELETE FROM clips WHERE id=?',('a',))
+        self.db.commit()
+        process(self.q,'key',self.now)
+        self.assertEqual(self.state(),'INVALID')
+        up.assert_not_called()
+    @patch('publisher_local.background.upload')
     def test_no_consent(self,up):
         self.add(consent=False)
         process(self.q,'key',self.now)
