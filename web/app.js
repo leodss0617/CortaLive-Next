@@ -18,6 +18,9 @@ by('menuButton').addEventListener('click',()=>st.drawerOpen?closeDrawer():openDr
 document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer()}));
 
 const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
+const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise adiada · aguardando motor',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
+const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
+function pubAnalysisLabel(row){return PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio'}
 let pubLoading=false,pubPaused=null,pubReviewVersion=0;
 async function pubApi(path,method='GET',data){
  const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-CortaLive-Publisher':'1'},body:data===undefined?undefined:JSON.stringify(data)});
@@ -29,7 +32,7 @@ async function loadPublisher(){
  if(pubLoading)return;pubLoading=true;
  try{
   const d=await pubApi('/api/publisher/status');
-  pubPaused=d.paused;by('publisherNotice').textContent=pubPaused?'Envios pausados':'Fila local disponível · apenas clipes aprovados';
+  pubPaused=d.paused;by('publisherNotice').textContent=(pubPaused?'Envios pausados':'Fila local disponível · apenas clipes aprovados')+' · '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
   const c=d.counts||{};
   by('publisherCounts').textContent='Revisão: '+((c.REVIEW||0)+(c.READY||0))+' · Na fila: '+(c.QUEUED||0)+' · Enviados: '+(c.SUBMITTED||0)+' · Publicados: '+(c.PUBLISHED||0);
   by('publisherPause').textContent=pubPaused?'Retomar envios aprovados':'Pausar envios';by('publisherPause').disabled=false;
@@ -38,8 +41,9 @@ async function loadPublisher(){
    const card=el('article',null,'cloud-panel publisher-card');
    card.style.cssText='padding:12px;margin:0;display:flex;flex-direction:column;gap:8px';
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px';
-   heading.append(el('strong',row.source_name||'Clipe'),el('small',Number(row.score).toFixed(1)+' pts'));
-   const description=el('p',row.context==='missing'?'Sem contexto suficiente · revise o áudio':row.caption);
+   const seconds=Math.round(Number(row.duration)||0);
+   heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
+   const description=el('p',row.context==='missing'?pubAnalysisLabel(row):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4';
    const state=el('small',PUB_STATES[row.state]||row.state);state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
    card.append(heading,description,state);
@@ -62,7 +66,24 @@ async function openPublisherReview(row){
   root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
   const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
   const caption=el('textarea');caption.value=row.context==='missing'?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
-  if(row.context==='missing')root.append(el('small','Ainda não há transcrição ou título contextual. Escreva a descrição após assistir ao vídeo.','help'));
+  if(row.context==='missing'){
+   const info=el('small',pubAnalysisLabel(row)+'. Você pode consultar a sugestão ou escrever após assistir ao vídeo.','help');
+   root.append(info);
+   const refresh=btn('Buscar descrição atualizada','btn',async()=>{
+    refresh.disabled=true;
+    try{
+     const data=await pubApi('/api/publisher/status');
+     if(version!==pubReviewVersion)return;
+     const latest=(data.clips||[]).find(x=>x.id===row.id);
+     if(!latest||!['REVIEW','READY'].includes(latest.state)){notify('O estado do clipe mudou. Reabra a revisão.',true);return}
+     if(latest.context==='missing'){info.textContent=pubAnalysisLabel(latest);return}
+     if(caption.value.trim()&&!confirm('Substituir a descrição que você escreveu pela nova sugestão?'))return;
+     caption.value=latest.caption;info.textContent='Sugestão atualizada. Confira o vídeo antes de aprovar.';
+     if(latest.excerpt){const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',latest.excerpt,'help'));info.after(details)}
+     refresh.remove();
+    }catch(e){notify(e.message,true)}finally{refresh.disabled=false}
+   });root.append(refresh);
+  }
   else if(row.context==='conservative'){
    root.append(el('small','Sugestão contextual baseada na fala. Confira o sentido no vídeo antes de aprovar.','help'));
    const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',row.excerpt||'','help'));root.append(details);
