@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source
@@ -24,10 +25,39 @@ def whisper_binary():
     if local.is_file() and os.access(local,os.X_OK):return str(local)
     return shutil.which('whisper-cli')
 
-def analyze(q,ident):
+class AnalysisDeferred(RuntimeError):
+    pass
+
+def guarded_run(cmd,timeout,check):
+    check()
+    with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as child:
+        deadline=time.monotonic()+timeout
+        try:
+            while child.poll() is None:
+                check()
+                if time.monotonic()>=deadline:raise subprocess.TimeoutExpired(cmd,timeout)
+                time.sleep(1)
+            if child.returncode:raise subprocess.CalledProcessError(child.returncode,cmd)
+            check()
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:child.wait(timeout=3)
+                except subprocess.TimeoutExpired:child.kill();child.wait()
+
+def analyze(q,ident,stop=None):
     binary=whisper_binary()
     if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
-    if not idle(q):raise RuntimeError('Motor ocupado. A análise de áudio espera repouso para preservar a captura.')
+    init_submissions(q.db)
+    def check():
+        if stop is not None and stop():raise AnalysisDeferred('Análise pausada.')
+        if not idle(q):raise AnalysisDeferred('Motor ocupado; análise adiada.')
+        if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone():
+            raise AnalysisDeferred('Clipe já aprovado; análise adiada.')
+        with contextlib.closing(connect_source(q.source)) as db:
+            if not db.execute('SELECT 1 FROM clips WHERE id=?',(ident,)).fetchone():
+                raise AnalysisDeferred('Clipe removido.')
+    check()
     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
     if not row:raise RuntimeError('Clipe fora da fila de revisão.')
     p=clip_path(q.source,row['filename'])
@@ -36,7 +66,7 @@ def analyze(q,ident):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix='context-',dir=q.home) as tmp:
             wav=Path(tmp)/'clip.wav';out=Path(tmp)/'transcript'
-            subprocess.run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-i',str(p),'-map','0:a:0','-t','151','-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],check=True,timeout=90)
+            guarded_run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','1','-i',str(p),'-map','0:a:0','-t','151','-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],90,check)
             accepted=[]
             seen=set()
             with wave.open(str(wav),'rb') as audio:
@@ -45,7 +75,7 @@ def analyze(q,ident):
                 while True:
                     frames=audio.readframes(rate*30)
                     if not frames:break
-                    if not idle(q):raise RuntimeError('Motor voltou a trabalhar. Análise adiada.')
+                    check()
                     index+=1
                     part=Path(tmp)/('part-%02d.wav'%index)
                     prefix=Path(tmp)/('text-%02d'%index)
@@ -53,7 +83,7 @@ def analyze(q,ident):
                         target.setparams(audio.getparams())
                         target.writeframes(frames)
                     print('Analisando bloco',index,'de até 30 segundos...',flush=True)
-                    subprocess.run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t','2','-ng','-otxt','-of',str(prefix)],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t','2','-ng','-otxt','-of',str(prefix)],240,check)
                     piece=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
                     fingerprint=' '.join(words(normalized(piece)))
                     if usable_segment(piece) and fingerprint not in seen:
@@ -65,7 +95,8 @@ def analyze(q,ident):
             text='\n'.join(accepted)[:12000]
         if not text or repetitive(text) or len(set(meaningful(text)))<4:
             print('CONTEXTO_INSUFICIENTE — revise o áudio manualmente; nenhuma descrição inventada.')
-            return
+            return False
+        check()
         if digest(p)!=row['digest']:raise RuntimeError('Arquivo mudou durante a análise.')
         context_map(q,[ident])
         q.db.execute('INSERT OR REPLACE INTO publication_transcripts(clip_id,digest,text) VALUES(?,?,?)',(ident,row['digest'],text))
@@ -73,6 +104,7 @@ def analyze(q,ident):
         result=context_map(q,[ident]).get(ident,{})
         print('CONTEXTO_ANALISADO' if result.get('context')=='transcript' else 'CONTEXTO_INSUFICIENTE',ident)
         print(result.get('caption','') if result.get('context')=='transcript' else 'Revise o vídeo e escreva a descrição manualmente.')
+        return result.get('context')=='transcript'
 
 def main():
     os.umask(0o077)
