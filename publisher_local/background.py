@@ -1,11 +1,12 @@
 """Independent background queue. No publication without recorded per-video consent."""
 import argparse
+import contextlib
 import fcntl
 import json
 import os
 import time
 from urllib.parse import quote,urlsplit
-from publisher_local.queue_local import Queue, HOME, clip_path, digest
+from publisher_local.queue_local import Queue, HOME, clip_path, digest, connect_source
 from publisher_local.zernio_send import creator, get_key, init_submissions, request, upload
 
 POLL=300
@@ -58,9 +59,13 @@ def process(q,key,now=None):
     if count>=DAILY_LIMIT or (last and now-last<INTERVAL):return
     if q.db.execute("SELECT 1 FROM zernio_submissions WHERE state='HOLD' LIMIT 1").fetchone():return
     row=q.db.execute("""SELECT s.*,c.filename,c.duration FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
-      WHERE s.state='QUEUED' ORDER BY c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""").fetchone()
+      WHERE s.state='QUEUED' AND c.state<>'DELETED' ORDER BY c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""").fetchone()
     if not row:return
     ident=row['clip_id']
+    with contextlib.closing(connect_source(q.source)) as source:
+        exists=source.execute('SELECT 1 FROM clips WHERE id=? AND filename=?',(ident,row['filename'])).fetchone()
+    if not exists:
+        update(q,ident,'INVALID','Clipe excluído do motor local');return
     if not row['approved_at'] or now-row['approved_at']>DAY:
         update(q,ident,'EXPIRED','A aprovação expirou; revisar novamente');return
     try:
