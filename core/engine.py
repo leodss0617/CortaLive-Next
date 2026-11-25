@@ -574,6 +574,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path in ('/api/publisher/status','/api/publisher/options'):
+            return self.publisher_request(path)
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -600,6 +602,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not c:return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})
+    def publisher_request(self,path,b=None):
+        # Publisher remains optional and exclusively available to the local authenticated Termux engine.
+        if self.client_address[0] not in ('127.0.0.1','::1') or not self.auth():
+            return self.out(403,{'error':'Publisher disponível somente no motor local'})
+        if b is not None:
+            origin=self.headers.get('Origin','')
+            host=self.headers.get('Host','')
+            if self.headers.get('X-CortaLive-Publisher')!='1' or origin not in ('http://'+host,'https://'+host):
+                return self.out(403,{'error':'Origem de solicitação inválida'})
+        try:
+            from publisher_local import ui_api
+            if not ui_api.available(DATA):
+                return self.out(503,{'error':'Configure o Publisher local primeiro'})
+            if path=='/api/publisher/status' and b is None:return self.out(200,ui_api.listing())
+            if path=='/api/publisher/options' and b is None:return self.out(200,ui_api.options())
+            if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
+            if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
+        except ValueError as e:return self.out(400,{'error':str(e)[:160]})
+        except Exception:return self.out(503,{'error':'Publisher indisponível ou ocupado; tente novamente'})
+        return self.out(404,{'error':'Rota não encontrada'})
     def local_controller_request(self,cs):
         return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
     def do_POST(self):
@@ -613,6 +636,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if path.startswith('/api/publisher/'):return self.publisher_request(path,b)
         if path=='/api/channels':
             try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
             except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
