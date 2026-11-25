@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import json
 import os
+import time
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.parse import urlsplit, quote
 from publisher_local.queue_local import Queue, HOME, clip_path, digest
@@ -55,10 +56,17 @@ def upload(key,p):
             if r.status not in (200,201,204):raise RuntimeError('Upload não confirmado')
     return public
 
+def init_submissions(db):
+    db.execute('CREATE TABLE IF NOT EXISTS zernio_submissions(clip_id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote_id TEXT)')
+    columns={r[1] for r in db.execute('PRAGMA table_info(zernio_submissions)')}
+    for name,typ in [('payload','TEXT'),('approved_at','REAL'),('attempted_at','REAL'),('checked_at','REAL DEFAULT 0'),('post_url','TEXT'),('note','TEXT DEFAULT \'\'')]:
+        if name not in columns:db.execute('ALTER TABLE zernio_submissions ADD COLUMN '+name+' '+typ)
+    db.commit()
+
 def main():
     os.umask(0o077)
     ap=argparse.ArgumentParser()
-    ap.add_argument('command',choices=['check','submit'])
+    ap.add_argument('command',choices=['check','submit','enqueue'])
     ap.add_argument('clip_id',nargs='?')
     args=ap.parse_args()
     key=get_key()
@@ -79,8 +87,7 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         q=Queue()
         try:
-            q.db.execute('CREATE TABLE IF NOT EXISTS zernio_submissions(clip_id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote_id TEXT)')
-            q.db.commit()
+            init_submissions(q.db)
             row=q.db.execute('SELECT * FROM clips WHERE id=?',(args.clip_id,)).fetchone()
             if not row or row['state'] not in ('REVIEW','READY'):raise ValueError('Clipe indisponível')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(row['id'],row['digest'])).fetchone():
@@ -95,8 +102,12 @@ def main():
             caption=input('Legenda (Enter para manter a sugerida): ').strip() or row['caption']
             if len(caption)>2200:raise ValueError('Legenda muito longa')
             for i,level in enumerate(levels,1):print(i,level)
-            n=int(input('Selecione a privacidade, sem opção pré-selecionada: '))
-            if not 1<=n<=len(levels):raise ValueError('Privacidade inválida')
+            while True:
+                answer=input('Selecione a privacidade pelo número (0 cancela): ').strip()
+                if answer=='0':return
+                if answer.isdecimal() and 1<=int(answer)<=len(levels):
+                    n=int(answer);break
+                print('Escolha um número válido.')
             settings={'privacy_level':levels[n-1]}
             for field,label in [('allow_comment','Permitir comentários'),('allow_duet','Permitir duetos'),('allow_stitch','Permitir costuras')]:
                 item=limits.get('interactionSettings',{}).get(field)
@@ -107,15 +118,22 @@ def main():
             if ask('Este vídeo contém publicidade, parceria paga ou promoção comercial?'):
                 print('Use o compositor do Zernio para configurar a divulgação comercial. Nada enviado.');return
             print('Conta: @'+USERNAME,'| Privacidade:',settings['privacy_level'],'| Legenda:',caption)
-            print('O arquivo será hospedado em URL pública pelo Zernio e poderá ficar armazenado no serviço. O envio publica o vídeo no TikTok.')
+            print('O arquivo será hospedado em URL pública pelo Zernio e poderá ficar armazenado no serviço. '+('O worker publicará quando chegar a vez deste vídeo.' if args.command=='enqueue' else 'O envio publica o vídeo no TikTok.'))
             print('Confirme a política de compartilhamento musical e os termos do TikTok: https://www.tiktok.com/legal/page/global/music-usage-confirmation/en')
             if input('Se revisou e consente expressamente com este envio, digite PUBLICAR: ').strip()!='PUBLICAR':return
             if digest(p)!=row['digest']:raise ValueError('Arquivo mudou após revisão')
             # Durable hold before any transfer; ambiguous network outcomes are never blindly retried.
-            q.db.execute('INSERT INTO zernio_submissions VALUES(?,?,?,NULL)',(row['id'],row['digest'],'HOLD'))
+            settings.update(content_preview_confirmed=True,express_consent_given=True)
+            if args.command=='enqueue':
+                payload=json.dumps({'account':str(account),'caption':caption,'settings':settings},ensure_ascii=False)
+                q.db.execute('INSERT INTO zernio_submissions(clip_id,digest,state,payload,approved_at) VALUES(?,?,?,?,?)',
+                             (row['id'],row['digest'],'QUEUED',payload,time.time()))
+                q.db.commit()
+                print('APROVADO_NA_FILA — o vídeo ainda não foi enviado.')
+                return
+            q.db.execute('INSERT INTO zernio_submissions(clip_id,digest,state,attempted_at) VALUES(?,?,?,?)',(row['id'],row['digest'],'HOLD',time.time()))
             q.db.commit()
             public=upload(key,p)
-            settings.update(content_preview_confirmed=True,express_consent_given=True)
             data=request(key,'/posts',{'content':caption,'mediaItems':[{'type':'video','url':public}],
                 'platforms':[{'platform':'tiktok','accountId':account}],'tiktokSettings':settings,'publishNow':True})
             post=data['post']
