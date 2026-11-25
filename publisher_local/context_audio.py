@@ -10,7 +10,7 @@ import time
 import wave
 from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source,audio_render_busy
-from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive,clean,usable_fragments
+from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive,clean,usable_fragments,source_transcript,reusable_transcript
 from publisher_local.zernio_send import init_submissions
 
 MODEL=HOME/'models'/'ggml-base.bin'
@@ -22,6 +22,11 @@ def idle(q):
 
 def audio_slot_available(q):
     return not audio_render_busy(q.source)
+
+def decoding_profile(q):
+    # Device benchmark: 4 threads / beam 1 was fastest while idle.
+    # Keep the previously tested two-thread profile when capture is active.
+    return ('4','1') if idle(q) else ('2','2')
 
 def whisper_binary():
     local=HOME/'bin'/'whisper-cli'
@@ -75,8 +80,6 @@ def save_block(q,row,index,frames,total,text):
     q.db.commit()
 
 def analyze(q,ident,stop=None):
-    binary=whisper_binary()
-    if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
     init_submissions(q.db)
     def check():
         if stop is not None and stop():raise AnalysisDeferred('Análise pausada.')
@@ -93,6 +96,16 @@ def analyze(q,ident,stop=None):
     if digest(p)!=row['digest']:raise RuntimeError('Arquivo alterado.')
     with (q.home/'context.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        original=source_transcript(q,ident)
+        if reusable_transcript(original,row['duration']):
+            check()
+            context_map(q,[ident])
+            q.db.execute('INSERT OR REPLACE INTO publication_transcripts VALUES(?,?,?)',(ident,row['digest'],original))
+            q.db.commit()
+            print('TRANSCRICAO_ORIGINAL_REUTILIZADA',ident,flush=True)
+            return True
+        binary=whisper_binary()
+        if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
         init_blocks(q)
         prior=q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(ident,row['digest'])).fetchone()
         if not prior:save_progress(q,row,0,0,'EXTRACTING')
@@ -129,8 +142,8 @@ def analyze(q,ident,stop=None):
                         target.setparams(audio.getparams())
                         target.writeframes(frames)
                     print('Analisando bloco',index,'de até 30 segundos...',flush=True)
-                    threads='2'  # one audio worker, low scheduling priority
-                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-otxt','-of',str(prefix)],360,check)
+                    threads,beam=decoding_profile(q)
+                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-bs',beam,'-bo',beam,'-otxt','-of',str(prefix)],360,check)
                     raw=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
                     piece=usable_fragments(raw)
                     fingerprint=' '.join(words(normalized(piece)))
@@ -146,6 +159,7 @@ def analyze(q,ident,stop=None):
                     done+=nframes
                     save_progress(q,row,done+sum(b['frames'] for i,b in blocks.items() if i>index),total,'TRANSCRIBING' if done<total else 'FINALIZING')
             text=usable_fragments('\n'.join(accepted))[:12000]
+        if len(set(meaningful(original)))>len(set(meaningful(text))):text=original[:12000]
         check()
         if not text or len(set(meaningful(text)))<3:
             q.db.execute('DELETE FROM context_blocks WHERE clip_id=? AND digest=?',(ident,row['digest']))

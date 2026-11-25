@@ -46,6 +46,27 @@ def contextual_prompt(evidence):
         if re.search(pattern,norm):return title,tag
     return None
 
+def short_context_caption(name,evidence):
+    # Use a short, complete literal sentence when possible, otherwise a topic
+    # explicitly present in the transcript. Neither asserts an unseen outcome.
+    from publisher_local.metadata import meaningful,repetitive,words,usable_fragments
+    evidence=usable_fragments(evidence)
+    if not evidence:return None
+    for part in re.split(r'(?<=[.!?])\s+|\n+',evidence):
+        part=clean(part)
+        if 12<=len(part)<=44 and 3<=len(words(part))<=9 and len(set(meaningful(part)))>=3 and not repetitive(part) and part.endswith(('!','?','.')):
+            if re.search(r'\b(?:musica|aplausos|risos)\b',normalized(part)):continue
+            title=part.rstrip('.')
+            topic=contextual_prompt(part)
+            tags=['#'+re.sub(r'[^\w]','',name)] if name else []
+            if topic:tags.append(topic[1])
+            tags.extend(['#Clipes','#Lives'])
+            return title[0].upper()+title[1:]+'\n'+' '.join(tags),part
+    topic=contextual_prompt(evidence)
+    if topic:
+        return fallback_caption(name,evidence),evidence[:260]
+    return None
+
 def fallback_caption(name,evidence=''):
     # Neutral prompts only: no claim of an outcome or invented game.
     norm=normalized(clean(evidence))
@@ -126,7 +147,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -184,6 +205,9 @@ def listing():
                 SELECT t.clip_id,t.text FROM publication_transcripts t
                 JOIN clips c ON c.id=t.clip_id AND c.digest=t.digest
             """)}
+        visual={}
+        if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_visual'").fetchone():
+            visual={v['clip_id']:dict(v) for v in q.db.execute("SELECT v.* FROM context_visual v JOIN clips c ON c.id=v.clip_id AND c.digest=v.digest WHERE v.state='DONE' AND v.title<>''")}
         service=context_service_state(q)
         try:
             busy=audio_render_busy(q.source)
@@ -210,10 +234,16 @@ def listing():
                         caption=suggestion['titulo']+'\n'+suggestion['hashtags'])
             if r['context']=='transcript':
                 concise_transcript(r,cached.get(r['id'],''))
+            if r['context'] in ('missing','transcript_only') and r['id'] in cached:
+                short=short_context_caption(r['source_name'],cached[r['id']])
+                if short:r.update(context='short_speech',caption=short[0],excerpt=short[1])
+            v=visual.get(r['id'])
+            if v and r['context']!='conservative':
+                r.update(context='visual',caption=v['title']+'\n'+v['tag']+' #Clipes #Lives',excerpt=v['evidence'])
             state=work.get(r['id'])
             r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
             if r['audio_ready']:
-                state='READY' if r['context']=='conservative' else 'MANUAL'
+                state='READY' if r['context'] in ('conservative','short_speech','visual') else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             p=progress.get(r['id'])

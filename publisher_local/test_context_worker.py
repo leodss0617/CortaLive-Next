@@ -17,6 +17,44 @@ class ContextWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.q.db.close()
         self.tmp.cleanup()
+    def test_visual_fallback_resumes_without_repeating_audio(self):
+        from publisher_local import visual_context as v
+        from publisher_local.queue_local import digest
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4'
+        video.write_bytes(b'fixture')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
+        self.q.db.commit()
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE clips(id TEXT)')
+            db.execute("INSERT INTO clips VALUES('a')")
+            db.execute('CREATE TABLE jobs(state TEXT)')
+        row=w.select(self.q,100)
+        found={'title':'Um convite para o grupo? 👀','tag':'#Grupo','evidence':'mas me querem no grupo'}
+        with patch.object(v,'available',return_value=True),patch.object(w,'analyze',return_value=False) as audio,patch.object(v,'inspect_video',side_effect=[w.AnalysisDeferred(),found]):
+            with self.assertRaises(w.AnalysisDeferred):w.analyze_with_visual(self.q,row)
+            self.assertEqual(v.visual_row(self.q,row)['state'],'PENDING')
+            self.assertTrue(w.analyze_with_visual(self.q,row))
+            audio.assert_called_once()
+        self.assertEqual(v.visual_row(self.q,row)['title'],found['title'])
+        self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
+    def test_decoding_profile_preserves_live_capture_priority(self):
+        from publisher_local.context_audio import decoding_profile
+        self.q.source.mkdir(exist_ok=True)
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('4','1'))
+            db.execute("INSERT INTO jobs VALUES('CAPTURING')")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('2','2'))
+            db.execute("UPDATE jobs SET state='RECONNECTING'")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('2','2'))
+            db.execute("UPDATE jobs SET state='DONE'")
+            db.commit()
+            self.assertEqual(decoding_profile(self.q),('4','1'))
     def test_fifo_ignores_score(self):
         self.q.db.execute("UPDATE clips SET score=85 WHERE id='a'")
         self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created) VALUES('b','b.mp4','hash-b',99,90,'b',2)")
@@ -44,6 +82,33 @@ class ContextWorkerTests(unittest.TestCase):
         w.record(self.q,row,'MANUAL',0,0,102)
         w.retry_old_empty_results(self.q)
         self.assertIsNone(w.select(self.q,103))
+    def test_interrupted_work_with_cached_text_is_not_stuck(self):
+        row=w.select(self.q,100)
+        w.record(self.q,row,'RUNNING',0,0,100)
+        self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
+        self.q.db.commit()
+        self.assertEqual(w.select(self.q,101)['id'],'a')
+    def test_reuses_renderer_transcript_without_whisper(self):
+        import time
+        from publisher_local.context_audio import analyze
+        from publisher_local.queue_local import digest
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4'
+        video.write_bytes(b'fixture only')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
+        self.q.db.commit()
+        speech=('Vamos buscar aquele carro perto da ponte. Precisamos chegar antes do fechamento da garagem. '
+                'Depois podemos devolver a moto para o mecânico e conversar sobre a próxima missão. '
+                'O motorista esqueceu a chave dentro do caminhão.')
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.execute('CREATE TABLE clips(id TEXT,title TEXT,source_name TEXT,transcript TEXT)')
+            db.execute('INSERT INTO clips VALUES(?,?,?,?)',('a','Trecho da transmissão','gabepeixe',speech))
+        with patch('publisher_local.context_audio.whisper_binary',return_value=None),patch('publisher_local.context_audio.guarded_run') as run:
+            self.assertTrue(analyze(self.q,'a'))
+            run.assert_not_called()
+        self.assertEqual(self.q.db.execute('SELECT text FROM publication_transcripts').fetchone()[0],speech)
     def test_matching_transcript_skipped(self):
         self.q.db.execute("INSERT INTO publication_transcripts VALUES('a','hash-a','Vamos comprar um carro novo no GTA.')")
         self.q.db.commit()

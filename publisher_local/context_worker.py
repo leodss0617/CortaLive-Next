@@ -9,6 +9,7 @@ from publisher_local.queue_local import Queue
 from publisher_local.context_audio import analyze,idle,audio_slot_available,AnalysisDeferred,whisper_binary,MODEL
 from publisher_local.metadata import repetitive,meaningful
 from publisher_local.zernio_send import init_submissions
+from publisher_local import visual_context as vision
 
 POLL=15
 MAX_ATTEMPTS=3
@@ -21,6 +22,7 @@ def init(q):
             attempts INTEGER NOT NULL,retry_at REAL NOT NULL,updated REAL NOT NULL);
     """)
     q.db.commit()
+    vision.init_visual(q)
 
 def stopped(q):
     return (q.home/'context.stop').exists()
@@ -33,7 +35,7 @@ def select(q,now):
         WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         ORDER BY c.created ASC,c.id ASC"""):
-        if r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
+        if not r['state'] and r['text'] and not repetitive(r['text']) and len(set(meaningful(r['text'])))>=4:continue
         if r['state'] in ('DONE','MANUAL','FAILED'):continue
         if r['retry_at'] is not None and r['retry_at']>now:continue
         return r
@@ -47,24 +49,91 @@ def record(q,row,state,attempts,retry_at,now):
 def retry_old_empty_results(q):
     # One migration only, for unapproved clips with no saved usable speech.
     with q.db:
-        if q.db.execute("SELECT 1 FROM settings WHERE key='audio_revision_2'").fetchone():return
+        if q.db.execute("SELECT 1 FROM settings WHERE key='audio_revision_3'").fetchone():return
         q.db.execute("""DELETE FROM context_work WHERE state='MANUAL'
             AND EXISTS(SELECT 1 FROM clips c WHERE c.id=context_work.clip_id
                 AND c.digest=context_work.digest AND c.state IN ('REVIEW','READY'))
             AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=context_work.clip_id)
             AND NOT EXISTS(SELECT 1 FROM publication_transcripts t WHERE t.clip_id=context_work.clip_id
                 AND t.digest=context_work.digest AND trim(t.text)<>'')""")
-        q.db.execute("INSERT INTO settings(key,value) VALUES('audio_revision_2','1')")
+        q.db.execute("INSERT INTO settings(key,value) VALUES('audio_revision_3','1')")
+
+def analyze_with_visual(q,row):
+    from publisher_local.context_audio import guarded_run,save_progress
+    from publisher_local.queue_local import clip_path,digest,connect_source
+    from publisher_local.safe_caption import conservative_caption
+    import contextlib
+    previous=vision.visual_row(q,row)
+    if previous and previous['state']=='DONE':
+        return bool(previous['audio_result'] or previous['title'])
+    if previous:
+        result=bool(previous['audio_result'])
+    else:
+        result=analyze(q,row['id'],stop=lambda:stopped(q))
+    if not vision.available(q):
+        if previous:raise RuntimeError('Modelo visual indisponível durante análise pendente.')
+        return result
+    cached=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(row['id'],row['digest'])).fetchone()
+    clip=q.db.execute('SELECT * FROM clips WHERE id=?',(row['id'],)).fetchone()
+    if not clip:raise AnalysisDeferred('Clipe removido.')
+    if not previous and cached:
+        try:conservative_caption(clip['source_name'],cached['text'])
+        except ValueError:pass
+        else:
+            vision.save_visual(q,row,'DONE',result)
+            return result
+    def check():
+        if stopped(q) or not audio_slot_available(q):raise AnalysisDeferred('Análise visual adiada.')
+        if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe já aprovado.')
+        with contextlib.closing(connect_source(q.source)) as db:
+            if not db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe removido.')
+    check()
+    p=clip_path(q.source,clip['filename'])
+    if digest(p)!=row['digest']:raise RuntimeError('Arquivo alterado.')
+    vision.save_visual(q,row,'PENDING',result)
+    save_progress(q,row,0,0,'VISUAL')
+    found=vision.inspect_video(p,q.home,guarded_run,check,
+        progress=lambda done,total:save_progress(q,row,done,total,'VISUAL'),tessdata=vision.model_dir(q))
+    check()
+    if digest(p)!=row['digest']:raise RuntimeError('Arquivo alterado.')
+    vision.save_visual(q,row,'DONE',result,found)
+    return bool(result or found)
+
+def migrate_visual(q):
+    if not vision.available(q):return
+    if q.db.execute("SELECT 1 FROM settings WHERE key='visual_revision_1'").fetchone():return
+    from publisher_local.safe_caption import conservative_caption
+    rows=q.db.execute("""SELECT c.id,c.digest,c.source_name,t.text,w.state,w.attempts
+        FROM clips c JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest
+        LEFT JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest
+        WHERE c.state IN ('REVIEW','READY') AND w.state IN ('MANUAL','DONE')
+        AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        AND NOT EXISTS (SELECT 1 FROM context_visual v WHERE v.clip_id=c.id AND v.digest=c.digest)""").fetchall()
+    for row in rows:
+        try:conservative_caption(row['source_name'],row['text'] or '')
+        except ValueError:pass
+        else:continue
+        with q.db:
+            q.db.execute("INSERT OR REPLACE INTO context_visual VALUES(?,?,?,?,'','','')",(row['id'],row['digest'],'PENDING',int(row['state']=='DONE')))
+            q.db.execute("UPDATE context_work SET state='DEFERRED',attempts=0,retry_at=0,updated=? WHERE clip_id=? AND digest=?",(time.time(),row['id'],row['digest']))
+    q.db.execute("INSERT OR REPLACE INTO settings VALUES('visual_revision_1','1')")
+    q.db.commit()
 
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
     if not audio_slot_available(q):return 'AGUARDANDO_RENDERIZACAO'
-    if not whisper_binary() or not MODEL.is_file():return 'WHISPER_AUSENTE'
     q.scan()
+    migrate_visual(q)
     retry_old_empty_results(q)
     row=select(q,now)
     if not row:return 'SEM_PENDENCIAS'
+    from publisher_local.metadata import source_transcript,reusable_transcript
+    # Reuse available engine speech even if the local model is absent.
+    pending_visual=vision.visual_row(q,row)
+    if not pending_visual and (not whisper_binary() or not MODEL.is_file()):
+        duration=q.db.execute('SELECT duration FROM clips WHERE id=?',(row['id'],)).fetchone()[0]
+        if not reusable_transcript(source_transcript(q,row['id']),duration):return 'WHISPER_AUSENTE'
     attempts=row['attempts'] or 0
     has_blocks=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_blocks'").fetchone()
     resume=has_blocks and q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(row['id'],row['digest'])).fetchone()
@@ -73,7 +142,7 @@ def tick(q,now=None):
         q.db.commit()
     record(q,row,'RUNNING',attempts,now+POLL,now)
     try:
-        result=analyze(q,row['id'],stop=lambda:stopped(q))
+        result=analyze_with_visual(q,row)
     except (AnalysisDeferred,BlockingIOError):
         record(q,row,'DEFERRED',attempts,now+POLL,now)
         return 'ANALISE_ADIADA'
