@@ -43,6 +43,19 @@ def usable_fragments(text):
             kept.append(part);seen.add(key)
     return ' '.join(kept)
 
+def source_transcript(q,ident):
+    """The renderer already transcribes the exact exported clip, when available."""
+    from publisher_local.queue_local import connect_source
+    with contextlib.closing(connect_source(q.source)) as db:
+        cols={r[1] for r in db.execute('PRAGMA table_info(clips)')}
+        if 'transcript' not in cols:return ''
+        row=db.execute('SELECT transcript FROM clips WHERE id=?',(ident,)).fetchone()
+    return usable_fragments(row[0] or '') if row else ''
+
+def reusable_transcript(text,duration):
+    # Avoid skipping an entire two-minute clip for a single short sentence.
+    return not repetitive(text) and len(words(text))>=max(24,int(duration/4)) and len(set(meaningful(text)))>=12
+
 def generic(title,name):
     t=normalized(clean(title))
     n=normalized(clean(name))
@@ -89,7 +102,7 @@ def suggest(title,name,transcript):
 def context_map(q,ids):
     """Read-only source, compatibility with older schemas, local transcript cache bound to digest."""
     if not ids:return {}
-    from publisher_local.queue_local import connect_source
+    from publisher_local.queue_local import connect_source,source_identity
     q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
     q.db.commit()
     cache={r['clip_id']:(r['digest'],r['text']) for r in q.db.execute('SELECT * FROM publication_transcripts')}
@@ -98,11 +111,11 @@ def context_map(q,ids):
         cols={r[1] for r in db.execute('PRAGMA table_info(clips)')}
         transcript='transcript' if 'transcript' in cols else "'' AS transcript"
         for ident in ids:
-            r=db.execute('SELECT title,source_name,'+transcript+' FROM clips WHERE id=?',(ident,)).fetchone()
+            r=db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
             if not r:continue
             local=q.db.execute('SELECT digest FROM clips WHERE id=?',(ident,)).fetchone()
             cached=cache.get(ident)
-            text=r['transcript'] or ''
+            text=(r['transcript'] or '') if 'transcript' in cols else ''
             if cached and local and cached[0]==local['digest'] and not repetitive(cached[1]) and (repetitive(text) or len(set(meaningful(cached[1])))>len(set(meaningful(text)))):text=cached[1]
-            result[ident]=suggest(r['title'],r['source_name'],text)
+            result[ident]=suggest(r['title'],source_identity(db,r),text)
     return result
