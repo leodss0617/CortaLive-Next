@@ -184,7 +184,7 @@ def listing():
             state=work.get(r['id'])
             r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
             if r['audio_ready']:
-                state='READY' if r['context'] in ('conservative','title') else 'MANUAL'
+                state='READY' if r['context']=='conservative' else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             if r['context'] in ('missing','transcript_only'):
