@@ -1,0 +1,62 @@
+"""Conservative publication suggestions from literal action phrases, no model calls."""
+import re
+from publisher_local.metadata import clean,normalized,words,repetitive,suggest,TOPICS
+from publisher_local.queue_local import clip_path,digest
+
+# A small general vocabulary of common spoken intentions. Unknown actions are
+# left for manual review rather than guessed from a noisy transcript.
+ACTIONS=set('liberar comprar vender buscar pegar recuperar encontrar resolver terminar começar ganhar perder voltar chegar abrir fechar trocar consertar entregar ajudar sair entrar jogar passar salvar pagar escolher preparar fazer conseguir'.split())
+MODALS=re.compile(r'\b(consigo|consegue|conseguimos|vou|vamos|vai|quero|queremos|preciso|precisamos|pretendo)\s+([^.!?;:,]{4,120})',re.I)
+
+def literal_action(evidence):
+    for match in MODALS.finditer(evidence):
+        before=words(normalized(evidence[max(0,match.start()-40):match.start()]))[-3:]
+        body=match.group(2).strip()
+        if any(w in ('nao','nunca','nem') for w in before+words(normalized(body))):
+            continue
+        # Prefer the final coordinated action, avoiding unclear earlier nouns.
+        phrase=re.split(r'\s+e\s+',body,flags=re.I)[-1].strip()
+        tokens=words(normalized(phrase))
+        if not 2<=len(tokens)<=7 or tokens[0] not in ACTIONS or len(phrase)>65:
+            continue
+        if any(w in ('se','quando','porque','mas','porem','talvez','ou') for w in tokens):
+            continue
+        if not re.fullmatch(r'[\wÀ-ÿ]+(?:\s+[\wÀ-ÿ]+){1,6}',phrase):
+            continue
+        if tokens[-1] in ('o','a','os','as','um','uma','de','do','da','para','com','e'):
+            continue
+        return phrase
+    return None
+
+def conservative_caption(name,text):
+    text=clean(text)
+    if repetitive(text):raise ValueError('Transcrição repetitiva; revise o vídeo.')
+    evidence=suggest('',name,text).get('excerpt','')
+    phrase=literal_action(evidence)
+    if not phrase:raise ValueError('Não há ação clara no trecho selecionado; revise o vídeo manualmente.')
+    tags=[]
+    tag=re.sub(r'[^\w]','',clean(name))
+    if tag:tags.append('#'+tag)
+    norm=normalized(phrase)
+    emoji=''
+    if re.search(r'\bcarros?\b',norm):
+        tags.append('#Carros')
+        emoji=' 🚗'
+    for label,terms in TOPICS.items():
+        if any(re.search(r'\b'+re.escape(normalized(t))+r'\b',normalized(evidence)) for t in terms):
+            tags.append(label.replace(' ',''))
+    tags.extend(['#Clipes','#Lives'])
+    return {'titulo':'Será que vai conseguir '+phrase+'?'+emoji,
+            'descricao':'Na conversa, fala-se em '+phrase+'.',
+            'hashtags':' '.join(dict.fromkeys(tags[:5])),
+            'evidencia':evidence}
+
+def safe_preview(q,ident):
+    row=q.db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
+    if not row:raise ValueError('Clipe não encontrado.')
+    cached=q.db.execute('SELECT text,digest FROM publication_transcripts WHERE clip_id=?',(ident,)).fetchone()
+    if not cached or cached['digest']!=row['digest']:
+        raise ValueError('Transcrição ausente ou de outra versão do vídeo.')
+    if digest(clip_path(q.source,row['filename']))!=row['digest']:
+        raise ValueError('Vídeo alterado.')
+    return conservative_caption(row['source_name'],cached['text'])
