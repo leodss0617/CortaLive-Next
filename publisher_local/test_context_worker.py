@@ -39,6 +39,14 @@ class ContextWorkerTests(unittest.TestCase):
         with patch.object(w,'analyze') as a:
             self.assertEqual(w.tick(self.q),'PAUSADO')
             a.assert_not_called()
+    def test_progress_reset_for_new_attempt(self):
+        from publisher_local.context_audio import save_progress
+        row=w.select(self.q,100)
+        save_progress(self.q,row,30,90,'TRANSCRIBING')
+        with patch.object(w,'idle',return_value=True),patch.object(w,'whisper_binary',return_value='whisper'),patch.object(w,'MODEL') as m,patch.object(self.q,'scan'),patch.object(w,'analyze',side_effect=w.AnalysisDeferred):
+            m.is_file.return_value=True
+            self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
+            self.assertEqual(self.q.db.execute('SELECT count(*) FROM context_progress').fetchone()[0],0)
     def test_capture_priority(self):
         with patch.object(w,'idle',return_value=False),patch.object(w,'analyze') as a:
             self.assertEqual(w.tick(self.q),'AGUARDANDO_MOTOR_OCIOSO')
