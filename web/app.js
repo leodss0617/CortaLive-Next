@@ -162,9 +162,9 @@ async function openPublisherReview(row){
   root.replaceChildren(el('h3','Revisar vídeo · @'+opts.username));
   const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';if(pubThumbs.has(row.id))video.poster=pubThumbs.get(row.id);video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
   if(!pubThumbs.has(row.id))pubGetThumbnail(row.id).then(url=>{if(version===pubReviewVersion&&video.isConnected&&video.paused)video.poster=url}).catch(()=>{});
-  const caption=el('textarea');caption.value=['missing','transcript_only'].includes(row.context)?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
+  const caption=el('textarea');caption.value=['missing','transcript_only'].includes(row.context)?(row.fallback_caption||''):row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
   if(row.context==='missing'){
-   const info=el('small',pubAnalysisLabel(row)+'. Você pode consultar a sugestão ou escrever após assistir ao vídeo.','help');
+   const info=el('small',pubAnalysisLabel(row)+'. O título provisório pode ser editado ou substituído pela análise.','help');
    root.append(info);
    const refresh=btn('Buscar descrição atualizada','btn',async()=>{
     refresh.disabled=true;
@@ -187,7 +187,7 @@ async function openPublisherReview(row){
    const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',row.excerpt||'','help'));root.append(details);
   }
   else if(['transcript','transcript_only'].includes(row.context)){
-   root.append(el('small',row.context==='transcript_only'?'Áudio transcrito, mas nenhuma descrição curta confiável. Escreva após conferir o vídeo.':'Trecho curto da transcrição automática. Confirme a fala antes de publicar.','help'));
+   root.append(el('small',row.context==='transcript_only'?'Sugestão provisória: confirme ou edite após conferir o vídeo.':'Trecho curto da transcrição automática. Confirme a fala antes de publicar.','help'));
    if(row.excerpt){const details=el('details');details.open=row.context==='transcript_only';details.append(el('summary','Trecho reconhecido automaticamente'),el('p',row.excerpt,'help'));root.append(details)}
   }
   else if(row.context==='title')root.append(el('small','Sugestão baseada no título existente. Confirme o contexto no vídeo.','help'));
@@ -205,9 +205,9 @@ async function openPublisherReview(row){
   root.append(allInteractions);
   root.append(el('small','Envio pelo Zernio em segundo plano. O vídeo poderá permanecer hospedado no serviço e levar alguns minutos para aparecer no TikTok.','help'));
   const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
-  const declaration=el('small','Ao tocar em Publicar e autorizar, confirmo que revisei o vídeo inteiro, possuo os direitos sobre imagem, áudio e conteúdo, que o vídeo não é publicidade nem promoção comercial, aceito a política musical do TikTok e autorizo o envio deste vídeo pelo Zernio.','help');
+  const declaration=el('small','Ao tocar em Autorizar e agendar, confirmo que revisei o vídeo inteiro, possuo os direitos sobre imagem, áudio e conteúdo, que o vídeo não é publicidade nem promoção comercial, aceito a política musical do TikTok e autorizo o envio deste vídeo pelo Zernio.','help');
   root.append(declaration);
-  const submit=btn('Publicar e autorizar','primary',async()=>{
+  const submit=btn('Autorizar e agendar','primary',async()=>{
    if(!caption.value.trim()){notify('Escreva a descrição do vídeo.',true);caption.focus();return}
    if(!privacy.value){notify('Escolha a visibilidade.',true);privacy.focus();return}
    submit.disabled=true;
