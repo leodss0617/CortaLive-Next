@@ -38,8 +38,10 @@ class PublicationUITests(unittest.TestCase):
         try:
             row=ui_api.listing()['clips'][0]
             self.assertEqual(row['context'],'conservative')
-            self.assertIn('liberar aquele carro',row['caption'])
+            self.assertIn('liberar aquele carro',row['caption'].lower())
             self.assertIn('#Carros',row['caption'])
+            self.assertEqual(len(row['caption'].splitlines()),2)
+            self.assertNotIn('Na conversa, fala-se',row['caption'])
             q.db.execute("UPDATE publication_transcripts SET digest='stale'")
             q.db.commit()
             self.assertNotEqual(ui_api.listing()['clips'][0].get('context'),'conservative')
