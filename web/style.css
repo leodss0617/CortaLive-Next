@@ -206,3 +206,8 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 @media(max-width:620px){.shell{padding:10px 12px calc(22px + env(safe-area-inset-bottom,0px))}.topbar{margin-bottom:12px;padding-bottom:10px}.brand-icon{width:34px;height:34px;font-size:17px}.brand strong{font-size:18px}.brand small{font-size:7px}.server-status{max-width:26vw}.intro h1{font-size:22px}.section-title h2{font-size:17px}.new-live{padding:12px}.metrics article{padding:8px}.metrics strong,.publisher-metric strong{font-size:19px}.metrics span,.publisher-metric small{font-size:10px}.url-form{gap:7px}.primary{width:100%}.studio-help-body{font-size:12px}.studio-help>summary{width:30px;height:30px}.section-title .limit{display:inline}.clipgrid{gap:9px}.clip .clip-actions .btn,.clip .clip-actions a{padding:8px;font-size:11px}.publisher-card .primary{width:100%}.channel-actions .btn{font-size:11px;padding:9px}.livegrid{grid-template-columns:minmax(0,1fr)}footer{display:flex}}
 @media(max-width:360px){.publisher-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.server-status{max-width:22vw}.brand{gap:5px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+/* Reuse decoded publication frames in the clip gallery. */
+.clip-preview.has-thumbnail{position:relative;overflow:hidden;padding:0;background:#08080e}
+.clip-preview.has-thumbnail img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.clip-thumb-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:#101018b8;color:#fff;font-size:20px;pointer-events:none}
