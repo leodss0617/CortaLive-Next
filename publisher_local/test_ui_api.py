@@ -50,6 +50,29 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(row['state'],'QUEUED')
             self.assertNotEqual(row.get('context'),'conservative')
         finally:q.db.close()
+    def test_pending_audio_not_marked_insufficient(self):
+        row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['analysis_state'],'PENDING')
+    def test_worker_manual_and_stale_running(self):
+        q=Queue(self.home,self.source)
+        try:
+            q.db.execute('CREATE TABLE context_work(clip_id TEXT PRIMARY KEY,digest TEXT,state TEXT,attempts INTEGER,retry_at REAL,updated REAL)')
+            sha=q.db.execute('SELECT digest FROM clips WHERE id=?',(self.ident,)).fetchone()[0]
+            q.db.execute('INSERT INTO context_work VALUES(?,?,?,?,?,?)',(self.ident,sha,'RUNNING',0,0,0))
+            q.db.commit()
+            self.assertEqual(ui_api.listing()['clips'][0]['analysis_state'],'DEFERRED')
+            q.db.execute("UPDATE context_work SET state='MANUAL'")
+            q.db.commit()
+            self.assertEqual(ui_api.listing()['clips'][0]['analysis_state'],'MANUAL')
+            q.db.execute("UPDATE context_work SET digest='old'")
+            q.db.commit()
+            self.assertEqual(ui_api.listing()['clips'][0]['analysis_state'],'PENDING')
+        finally:q.db.close()
+    def test_context_pause_independent_of_publishing(self):
+        (self.home/'context.stop').touch()
+        data=ui_api.listing()
+        self.assertEqual(data['context_service'],'PAUSED')
+        self.assertFalse(data['paused'])
     def test_missing_consent(self):
         with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,consent=False))
     def test_privacy_required(self):
