@@ -71,6 +71,32 @@ class PublicationUITests(unittest.TestCase):
         self.assertIn('Que máquina é essa?',ui_api.fallback_caption('gabepeixe','Nossa, olha essa máquina no meu frente.'))
         self.assertIn('Momento da live de gabepeixe',ui_api.fallback_caption('gabepeixe'))
         self.assertNotIn('130 mil',ui_api.fallback_caption('gabepeixe','Desafio de 130 mil.'))
+    def test_streamer_profile_tags(self):
+        caption=ui_api.profile_caption('Pular de moto?\n#Gabepeixe #Moto #Clipes #Lives','@Gabepeixe')
+        tags=caption.splitlines()[-1].split()
+        self.assertEqual(tags,['#gabepeixe','#loud','#gta6','#Moto','#Clipes'])
+        self.assertEqual(caption,ui_api.profile_caption(caption,'gabepeixe'))
+    def test_profile_other_game_suppresses_default(self):
+        caption=ui_api.profile_caption('Construir uma casa?\n#Minecraft #gta6','gabepeixe','Jogando Minecraft')
+        self.assertIn('#loud',caption)
+        self.assertNotIn('#gta6',caption)
+        self.assertIn('#Minecraft',caption)
+        self.assertNotIn('#gta6',ui_api.profile_caption('Uma missão?','gabepeixe','GTA V'))
+    def test_profile_does_not_tag_other_streamer(self):
+        caption='Pular de moto?\n#Clipes'
+        self.assertEqual(ui_api.profile_caption(caption,'outro'),caption)
+        self.assertEqual(ui_api.profile_caption('','gabepeixe'),'')
+    def test_profile_applies_to_provisional_caption_only_before_approval(self):
+        q=Queue(self.home,self.source)
+        q.db.execute("UPDATE clips SET source_name='gabepeixe'")
+        q.db.commit();q.db.close()
+        row=ui_api.listing()['clips'][0]
+        self.assertIn('#loud',row['fallback_caption'])
+        self.assertIn('#gta6',row['fallback_caption'])
+        ui_api.enqueue(self.ident,self.body)
+        row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['state'],'QUEUED')
+        self.assertNotIn('fallback_caption',row)
     def test_pending_audio_not_marked_insufficient(self):
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['analysis_state'],'PENDING')
