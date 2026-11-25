@@ -26,6 +26,14 @@ class PublicationUITests(unittest.TestCase):
         self.body={'account':'target','caption':'Legenda','privacy':'PUBLIC_TO_EVERYONE','reviewed':True,'rights':True,'consent':True,'noncommercial':True,'music_confirmed':True,'allow_comment':True,'allow_duet':False,'allow_stitch':False}
         self.patches=[patch.object(ui_api,'HOME',self.home),patch.object(ui_api,'Queue',side_effect=lambda:Queue(self.home,self.source)),patch.object(ui_api,'options',return_value=self.opts)]
         for p in self.patches:p.start()
+    def finish_audio(self,state='MANUAL',sha=None):
+        q=Queue(self.home,self.source)
+        try:
+            q.db.execute('CREATE TABLE IF NOT EXISTS context_work(clip_id TEXT PRIMARY KEY,digest TEXT,state TEXT,attempts INTEGER,retry_at REAL,updated REAL)')
+            if sha is None:sha=q.db.execute('SELECT digest FROM clips WHERE id=?',(self.ident,)).fetchone()[0]
+            q.db.execute('INSERT OR REPLACE INTO context_work VALUES(?,?,?,?,?,?)',(self.ident,sha,state,0,0,0))
+            q.db.commit()
+        finally:q.db.close()
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
@@ -98,6 +106,7 @@ class PublicationUITests(unittest.TestCase):
         self.assertEqual(row['context'],'missing')
         self.assertIn('#loud',row['fallback_caption'])
         self.assertIn('#gta6',row['fallback_caption'])
+        self.finish_audio()
         ui_api.enqueue(self.ident,self.body)
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['state'],'QUEUED')
@@ -113,6 +122,20 @@ class PublicationUITests(unittest.TestCase):
         self.assertIn('#loud',row['caption'])
         self.assertIn('#gta6',row['caption'])
         self.assertNotIn('fallback_caption',row)
+    def test_pending_and_failed_audio_cannot_schedule(self):
+        for state in (None,'RUNNING','RETRY','DEFERRED','FAILED'):
+            if state:self.finish_audio(state)
+            self.assertFalse(ui_api.listing()['clips'][0]['audio_ready'])
+            with self.assertRaisesRegex(ValueError,'análise do áudio'):
+                ui_api.enqueue(self.ident,self.body)
+    def test_stale_audio_cannot_schedule(self):
+        self.finish_audio('DONE','old')
+        self.assertFalse(ui_api.listing()['clips'][0]['audio_ready'])
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,self.body)
+    def test_completed_without_reliable_caption_can_schedule_after_review(self):
+        self.finish_audio('MANUAL')
+        self.assertTrue(ui_api.listing()['clips'][0]['audio_ready'])
+        self.assertEqual(ui_api.enqueue(self.ident,self.body)['state'],'QUEUED')
     def test_pending_audio_not_marked_insufficient(self):
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['analysis_state'],'PENDING')
@@ -137,6 +160,7 @@ class PublicationUITests(unittest.TestCase):
         self.assertEqual(data['context_service'],'PAUSED')
         self.assertFalse(data['paused'])
     def test_delete_queued_removes_video_and_cancels_pending(self):
+        self.finish_audio()
         ui_api.enqueue(self.ident,self.body)
         self.assertTrue(ui_api.delete_local(self.ident)['ok'])
         self.assertFalse((self.source/'clips'/'video.mp4').exists())
@@ -148,6 +172,7 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT state FROM zernio_submissions').fetchone()[0],'CANCELLED')
         finally:q.db.close()
     def test_delete_published_keeps_remote_history_and_limits(self):
+        self.finish_audio()
         ui_api.enqueue(self.ident,self.body)
         q=Queue(self.home,self.source)
         q.db.execute("UPDATE zernio_submissions SET state='PUBLISHED',remote_id='remote',attempted_at=123")
@@ -160,6 +185,7 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(tuple(row),('PUBLISHED','remote',123,None))
         finally:q.db.close()
     def test_delete_inflight_is_blocked(self):
+        self.finish_audio()
         ui_api.enqueue(self.ident,self.body)
         q=Queue(self.home,self.source)
         q.db.execute("UPDATE zernio_submissions SET state='SUBMITTED'")
@@ -188,6 +214,7 @@ class PublicationUITests(unittest.TestCase):
     def test_account_mismatch(self):
         with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,account='other'))
     def test_approval_only_queues(self):
+        self.finish_audio()
         self.assertEqual(ui_api.enqueue(self.ident,self.body)['state'],'QUEUED')
         self.assertEqual(ui_api.listing()['counts'],{'QUEUED':1})
         with self.assertRaises(ValueError):ui_api.enqueue(self.ident,self.body)
