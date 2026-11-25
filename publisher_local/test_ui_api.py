@@ -1,0 +1,55 @@
+import json
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from publisher_local.queue_local import Queue
+from publisher_local import ui_api
+
+class PublicationUITests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.home=Path(self.tmp.name)/'queue'
+        self.source=Path(self.tmp.name)/'source'
+        (self.source/'clips').mkdir(parents=True)
+        self.q=Queue(self.home,self.source)
+        db=sqlite3.connect(self.source/'next.sqlite3')
+        db.execute('CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,created REAL,source_name TEXT)')
+        self.ident='a'*32
+        (self.source/'clips'/'video.mp4').write_bytes(b'test media')
+        db.execute('INSERT INTO clips VALUES(?,?,?,?,?,?,?)',(self.ident,'video.mp4','Titulo',95,90,time.time()+1,'origem'))
+        db.commit();db.close()
+        self.q.scan();self.q.db.close()
+        self.opts={'account':'target','username':'clipesd.s.s','can_post':True,'privacy':['PUBLIC_TO_EVERYONE'],'duration_max':600,'interactions':{'allow_comment':True,'allow_duet':False,'allow_stitch':False},'noncommercial':True}
+        self.body={'account':'target','caption':'Legenda','privacy':'PUBLIC_TO_EVERYONE','reviewed':True,'rights':True,'consent':True,'noncommercial':True,'music_confirmed':True,'allow_comment':True,'allow_duet':False,'allow_stitch':False}
+        self.patches=[patch.object(ui_api,'HOME',self.home),patch.object(ui_api,'Queue',side_effect=lambda:Queue(self.home,self.source)),patch.object(ui_api,'options',return_value=self.opts)]
+        for p in self.patches:p.start()
+    def tearDown(self):
+        for p in reversed(self.patches):p.stop()
+        self.tmp.cleanup()
+    def test_missing_consent(self):
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,consent=False))
+    def test_privacy_required(self):
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,privacy=''))
+    def test_disabled_interaction(self):
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,allow_duet=True))
+    def test_account_mismatch(self):
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,dict(self.body,account='other'))
+    def test_approval_only_queues(self):
+        self.assertEqual(ui_api.enqueue(self.ident,self.body)['state'],'QUEUED')
+        self.assertEqual(ui_api.listing()['counts'],{'QUEUED':1})
+        with self.assertRaises(ValueError):ui_api.enqueue(self.ident,self.body)
+        q=Queue(self.home,self.source)
+        row=q.db.execute('SELECT * FROM zernio_submissions').fetchone()
+        self.assertIsNone(row['remote_id'])
+        self.assertTrue(json.loads(row['payload'])['settings']['express_consent_given'])
+        q.db.close()
+    def test_pause(self):
+        ui_api.set_pause(True)
+        self.assertTrue(ui_api.listing()['paused'])
+        ui_api.set_pause(False)
+        self.assertFalse(ui_api.listing()['paused'])
+
+if __name__=='__main__':unittest.main()
