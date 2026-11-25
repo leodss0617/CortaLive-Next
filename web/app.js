@@ -63,6 +63,10 @@ async function openPublisherReview(row){
   const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.style.width='100%';video.style.maxHeight='55vh';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';root.append(video);
   const caption=el('textarea');caption.value=row.context==='missing'?'':row.caption;caption.placeholder='Descreva o momento real e adicione hashtags relacionadas';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';const captionLabel=el('label','Descrição da publicação');captionLabel.style.display='block';captionLabel.append(caption);root.append(captionLabel);
   if(row.context==='missing')root.append(el('small','Ainda não há transcrição ou título contextual. Escreva a descrição após assistir ao vídeo.','help'));
+  else if(row.context==='conservative'){
+   root.append(el('small','Sugestão contextual baseada na fala. Confira o sentido no vídeo antes de aprovar.','help'));
+   const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',row.excerpt||'','help'));root.append(details);
+  }
   else if(row.context==='transcript')root.append(el('small','Sugestão baseada na transcrição automática. Revise eventuais erros.','help'));
   else if(row.context==='title')root.append(el('small','Sugestão baseada no título existente. Confirme o contexto no vídeo.','help'));
   const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
