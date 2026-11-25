@@ -111,7 +111,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -136,7 +136,7 @@ def audio_ready(q,ident,sha):
 
 def audio_progress(ready,state,progress):
     if ready:return 100
-    if state!='RUNNING' or not progress:return 0
+    if state not in ('RUNNING','DEFERRED','RETRY') or not progress:return 0
     done,total=progress['done_frames'],progress['total_frames']
     if total<=0:return 0
     # 100% is reserved for a completed, schedulable analysis.
@@ -149,7 +149,7 @@ def listing():
         rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
           coalesce(s.state,c.state) AS state,s.note,s.post_url
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
-          WHERE c.state<>'DELETED' ORDER BY c.created DESC""").fetchall()
+          WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
         # Reconcile older deletions made before the synchronized endpoint.
         # A failed source read is an error, not evidence of deleted clips.
         with contextlib.closing(connect_source(q.source)) as source:
@@ -158,7 +158,7 @@ def listing():
         counts={}
         for row in visible:counts[row['state']]=counts.get(row['state'],0)+1
         # Separate caps: published history cannot crowd out the active queue.
-        clips=[r for r in visible if r['state']!='PUBLISHED'][:100]+[r for r in visible if r['state']=='PUBLISHED'][:100]
+        clips=[r for r in visible if r['state']!='PUBLISHED'][:100]+[r for r in reversed(visible) if r['state']=='PUBLISHED'][:100]
         pending=[r['id'] for r in clips if r['state'] in ('REVIEW','READY')]
         try:contexts=context_map(q,pending)
         except Exception:contexts={}
