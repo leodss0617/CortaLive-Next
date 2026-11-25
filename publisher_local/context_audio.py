@@ -23,6 +23,11 @@ def idle(q):
 def audio_slot_available(q):
     return not audio_render_busy(q.source)
 
+def decoding_profile(q):
+    # Device benchmark: 4 threads / beam 1 was fastest while idle.
+    # Keep the previously tested two-thread profile when capture is active.
+    return ('4','1') if idle(q) else ('2','2')
+
 def whisper_binary():
     local=HOME/'bin'/'whisper-cli'
     if local.is_file() and os.access(local,os.X_OK):return str(local)
@@ -137,8 +142,8 @@ def analyze(q,ident,stop=None):
                         target.setparams(audio.getparams())
                         target.writeframes(frames)
                     print('Analisando bloco',index,'de até 30 segundos...',flush=True)
-                    threads='2'  # one audio worker, low scheduling priority
-                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-bs','2','-bo','2','-otxt','-of',str(prefix)],360,check)
+                    threads,beam=decoding_profile(q)
+                    guarded_run(['nice','-n','15',binary,'-m',str(MODEL),'-f',str(part),'-l','pt','-t',threads,'-ng','-bs',beam,'-bo',beam,'-otxt','-of',str(prefix)],360,check)
                     raw=prefix.with_suffix('.txt').read_text(encoding='utf-8').strip()
                     piece=usable_fragments(raw)
                     fingerprint=' '.join(words(normalized(piece)))
