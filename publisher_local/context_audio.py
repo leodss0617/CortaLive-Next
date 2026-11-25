@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source
 from publisher_local.metadata import context_map,meaningful
+from publisher_local.zernio_send import init_submissions
 
 MODEL=HOME/'models'/'ggml-base.bin'
 ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
@@ -44,15 +45,27 @@ def analyze(q,ident):
 def main():
     os.umask(0o077)
     p=argparse.ArgumentParser()
-    p.add_argument('command',choices=['check','analyze'])
+    p.add_argument('command',choices=['check','analyze','analyze-next'])
     p.add_argument('id',nargs='?')
     args=p.parse_args()
     if args.command=='check':
         print('Whisper:',shutil.which('whisper-cli') or 'não instalado')
         print('Modelo:', 'disponível' if MODEL.is_file() else 'não instalado')
         return
-    if not args.id:raise SystemExit('Informe o ID do clipe.')
     q=Queue()
-    try:analyze(q,args.id)
+    try:
+        ident=args.id
+        if args.command=='analyze-next':
+            init_submissions(q.db)
+            q.scan()
+            pending=[r['id'] for r in q.db.execute("""SELECT c.id FROM clips c
+                WHERE c.state IN ('REVIEW','READY')
+                AND NOT EXISTS (SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+                ORDER BY c.score DESC,c.created ASC""")]
+            contexts=context_map(q,pending)
+            ident=next((i for i in pending if contexts.get(i,{}).get('context')!='transcript'),None)
+            if not ident:print('Nenhum clipe pendente de análise.');return
+        if not ident:raise SystemExit('Informe o ID do clipe.')
+        analyze(q,ident)
     finally:q.db.close()
 if __name__=='__main__':main()
