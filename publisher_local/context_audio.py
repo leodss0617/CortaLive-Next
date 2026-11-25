@@ -45,6 +45,14 @@ def guarded_run(cmd,timeout,check):
                 try:child.wait(timeout=3)
                 except subprocess.TimeoutExpired:child.kill();child.wait()
 
+def save_progress(q,row,done,total,phase):
+    q.db.execute("""CREATE TABLE IF NOT EXISTS context_progress(
+        clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,done_frames INTEGER NOT NULL,
+        total_frames INTEGER NOT NULL,phase TEXT NOT NULL)""")
+    q.db.execute("INSERT OR REPLACE INTO context_progress VALUES(?,?,?,?,?)",
+                 (row['id'],row['digest'],done,total,phase))
+    q.db.commit()
+
 def analyze(q,ident,stop=None):
     binary=whisper_binary()
     if not binary or not MODEL.is_file():raise RuntimeError('Execute bash publisher_local/setup_context.sh primeiro.')
@@ -64,6 +72,7 @@ def analyze(q,ident,stop=None):
     if digest(p)!=row['digest']:raise RuntimeError('Arquivo alterado.')
     with (q.home/'context.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        save_progress(q,row,0,0,'EXTRACTING')
         with tempfile.TemporaryDirectory(prefix='context-',dir=q.home) as tmp:
             wav=Path(tmp)/'clip.wav';out=Path(tmp)/'transcript'
             guarded_run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','1','-i',str(p),'-map','0:a:0','-t','151','-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],90,check)
@@ -72,6 +81,9 @@ def analyze(q,ident,stop=None):
             with wave.open(str(wav),'rb') as audio:
                 rate=audio.getframerate()
                 index=0
+                total=audio.getnframes()
+                done=0
+                save_progress(q,row,done,total,'TRANSCRIBING')
                 while True:
                     frames=audio.readframes(rate*30)
                     if not frames:break
@@ -92,6 +104,9 @@ def analyze(q,ident,stop=None):
                         print('Bloco aceito.',flush=True)
                     else:
                         print('Bloco sem contexto suficiente ou repetitivo; descartado.',flush=True)
+                    done+=len(frames)//(audio.getsampwidth()*audio.getnchannels())
+                    check()
+                    save_progress(q,row,done,total,'TRANSCRIBING' if done<total else 'FINALIZING')
             text='\n'.join(accepted)[:12000]
         if not text or repetitive(text) or len(set(meaningful(text)))<4:
             print('CONTEXTO_INSUFICIENTE — revise o áudio manualmente; nenhuma descrição inventada.')
