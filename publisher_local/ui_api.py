@@ -5,6 +5,7 @@ import os
 import time
 from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest
 from publisher_local.zernio_send import creator,get_key,init_submissions
+from publisher_local.metadata import context_map
 
 def available(data):
     return data.resolve()==SOURCE.resolve() and (HOME/'zernio.key').is_file()
@@ -20,7 +21,14 @@ def listing():
         counts=dict(q.db.execute("""SELECT coalesce(s.state,c.state),count(*)
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           GROUP BY coalesce(s.state,c.state)""").fetchall())
-        return {'clips':[dict(r) for r in rows],'counts':counts,'paused':(HOME/'pause').exists()}
+        clips=[dict(r) for r in rows]
+        pending=[r['id'] for r in clips if r['state'] in ('REVIEW','READY')]
+        try:contexts=context_map(q,pending)
+        except Exception:contexts={}
+        for r in clips:
+            if r['id'] in pending:
+                r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
+        return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists()}
     finally:q.db.close()
 
 def options():
