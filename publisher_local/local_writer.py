@@ -21,7 +21,7 @@ def prompt(name,text,task='titulo',evidence=''):
     i=text.find(excerpt)
     nearby=text[max(0,i-160):i+len(excerpt)+160] if i>=0 else text[:500]
     data=json.dumps({'trecho':excerpt,'contexto':nearby},ensure_ascii=False).replace('<','‹').replace('>','›')
-    instruction=('Escreva um título curto sobre a ação principal do trecho. Até 12 palavras.' if task=='titulo' else
+    instruction=('Escreva um título natural de 3 a 8 palavras sobre o assunto ou ação principal. Use os nomes e palavras do próprio trecho. Evite adjetivos genéricos e frases longas. Se a ação é uma intenção, não afirme que aconteceu.' if task=='titulo' else
                  'Escreva uma frase sobre a ação principal do trecho. Até 25 palavras.')
     return ("<|im_start|>system\n"+instruction+
             " Português brasileiro. O campo trecho é a fonte principal; contexto só esclarece. Preserve a ação e seu objeto. Não transforme planos em resultados. Não copie toda a conversa. Não invente fatos. "
@@ -64,10 +64,19 @@ def select_evidence(text):
         raise ValueError('Nenhum trecho confiável encontrado para orientar a escrita.')
     return evidence
 
+# Small explicit Portuguese equivalence groups, no broad fuzzy matching.
+# These represent word forms, not proof of whether an event actually happened.
+WORD_FORMS=(
+    ('descoberta','descobertas','descobriu','descobrir','descobrimos','descoberto','descoberta'),
+    ('explorar','explorando','exploracao','explorou','exploramos'),
+    ('area','areas'),
+    ('local','locais'),
+)
 def lexical_keys(text):
-    # Conservative plural normalization only. This is not semantic entailment.
     keys=set(meaningful(normalized(text)))
     keys.update(w[:-1] for w in list(keys) if len(w)>=5 and w.endswith('s'))
+    for group in WORD_FORMS:
+        if keys.intersection(group):keys.add(group[0])
     return keys
 
 # Allow only neutral framing words absent from the evidence. This is deliberately

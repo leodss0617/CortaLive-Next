@@ -66,6 +66,12 @@ class WriterTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate(self.candidate(titulo='',descricao='',evidencia=''),self.text)
     def test_unrelated_title(self):
         with self.assertRaises(ValueError):validate(self.candidate(titulo='Campeonato de futebol'),self.text)
+    def test_portuguese_word_forms(self):
+        from publisher_local.local_writer import content_guard
+        text='A fazenda que a gente descobriu. Tem outra fazenda para explorar.'
+        content_guard('Descoberta da fazenda',text)
+        content_guard('Explorando a fazenda',text)
+        with self.assertRaises(ValueError):content_guard('Incêndio na fazenda',text)
     def test_invented_number(self):
         with self.assertRaises(ValueError):validate(self.candidate(titulo='Liberar 20 carros?'),self.text)
     def test_role_delimiter_sanitized(self):
