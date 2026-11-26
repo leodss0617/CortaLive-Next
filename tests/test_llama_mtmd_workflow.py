@@ -45,6 +45,9 @@ class LlamaMtmdWorkflowTests(unittest.TestCase):
         self.assertNotIn('\"ninja;', text)
         self.assertIn('-DANDROID_STL=c++_static', text)
         self.assertIn('libc++_shared.so', text)
+        self.assertNotIn('android-actions/setup-android', text)
+        self.assertNotIn('sdkmanager', text)
+        self.assertIn('ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}', text)
 
     def test_dynamic_dependencies_fail_closed_unless_verified_android_system_libraries(self):
         text = WORKFLOW.read_text(encoding='utf-8')
