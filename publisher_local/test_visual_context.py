@@ -22,6 +22,11 @@ class VisualTests(unittest.TestCase):
         self.assertIsNone(v.extract_evidence(tsv([(880,330,'não me querem no grupo')])))
     def test_call_context(self):
         self.assertEqual(v.extract_evidence(tsv([(880,330,'esperando a ligação.')]))['tag'],'#Missao')
+    def test_local_person_subtitle(self):
+        result=v.extract_evidence(tsv([(120,330,'Pessoa local: Epa, que diabo é isso? Quem é você?')]))
+        self.assertEqual(result['tag'],'#Encontro')
+        self.assertIn('Pessoa local',result['evidence'])
+        self.assertIsNone(v.extract_evidence(tsv([(120,330,'Quem é você?')])))
     def test_noise(self):
         self.assertIsNone(v.extract_evidence(tsv([(20,30,'WORK HARD TRAIN HARD'),(880,330,'Nate 45')])))
     def test_standalone_tessdata_uses_explicit_renderer(self):

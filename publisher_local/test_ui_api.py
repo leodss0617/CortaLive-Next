@@ -116,6 +116,7 @@ class PublicationUITests(unittest.TestCase):
         self.assertEqual(title.splitlines()[0],'Essa corrida parece muito complicada!')
         self.assertIn('#Corrida',title)
         self.assertEqual(evidence,'Essa corrida parece muito complicada!')
+        self.assertIsNone(ui_api.short_context_caption('gabepeixe','Descepcionado total vian.'))
         self.assertIsNone(ui_api.short_context_caption('gabepeixe','[Música]'))
         self.assertIsNone(ui_api.short_context_caption('gabepeixe','Vamos cheirar, '*20))
     def test_missing_audio_is_not_context_ready(self):

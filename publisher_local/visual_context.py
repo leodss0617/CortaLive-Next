@@ -8,6 +8,7 @@ import unicodedata
 from pathlib import Path
 
 RULES = (
+    (r'\bpessoa local\b.{0,100}\bquem e voce\b', 'Pessoa local questiona a presença do personagem', '#Encontro'),
     (r'\b(?:me|te|nos) querem no grupo\b', 'Um convite para o grupo? 👀', '#Grupo'),
     (r'\b(?:esperando|aguardando) a ligacao\b', 'À espera de uma ligação 📱', '#Missao'),
     (r'\b(?:esperar|aguardar)\s+(?:o\s+|a\s+)?[a-z]+\s+ligar\b', 'À espera de uma ligação 📱', '#Missao'),
@@ -81,13 +82,14 @@ def save_visual(q,row,state,audio_result,result=None):
     q.db.commit()
 
 def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=None):
-    """Sample at most 15 frames; only return text actually detected on screen."""
+    """Sample at most 30 frames; only return text actually detected on screen."""
     binary=shutil.which('tesseract')
     if not binary:return None
     with tempfile.TemporaryDirectory(prefix='visual-',dir=directory) as tmp:
         root=Path(tmp)
-        run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','2','-i',str(video),'-vf','fps=1/10,crop=iw:ih*0.34:0:ih*0.59,scale=1440:-2','-frames:v','15','-threads','1',str(root/'frame-%02d.png')],120,check)
+        run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','2','-i',str(video),'-vf','fps=1/5,crop=iw:ih*0.16:0:ih*0.76,scale=1440:-2','-frames:v','30','-threads','1',str(root/'frame-%02d.png')],120,check)
         frames=sorted(root.glob('frame-*.png'))
+        hits=[]
         for index,frame in enumerate(frames):
             check()
             prefix=root/'ocr'
@@ -101,5 +103,11 @@ def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=No
                 raise RuntimeError('Tesseract não gerou TSV; verifique a instalação e o modelo português.')
             result=extract_evidence(output.read_text(encoding='utf-8'))
             progress(index+1,len(frames))
-            if result:return result
+            if result:hits.append((index,result))
+        # Prefer a specific encounter over a generic status, then repeated
+        # observations. Never concatenate unrelated subtitles across frames.
+        if hits:
+            counts={}
+            for _,hit in hits:counts[hit['title']]=counts.get(hit['title'],0)+1
+            return max(hits,key=lambda item:(item[1]['tag']=='#Encontro',counts[item[1]['title']],item[0]))[1]
     return None
