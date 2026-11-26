@@ -52,6 +52,25 @@ class PublicationUITests(unittest.TestCase):
                 self.assertEqual(ui_api.gallery_titles(self.source,[dict(generic,series_title='História — Parte 1')]),{})
                 self.assertEqual(q.db.execute('SELECT caption FROM clips').fetchone()[0],row['caption'])
         finally:q.db.close()
+    def test_refined_audio_fallback_in_gallery_and_review(self):
+        from publisher_local.refine_audio import init
+        self.finish_audio()
+        q=Queue(self.home,self.source)
+        try:
+            row=q.db.execute('SELECT * FROM clips').fetchone()
+            q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
+            old='Uma conversa bastante complicada ocorreu durante aquele momento.'
+            new='Tem uma outra fazenda aqui que dá pra explorar, frog war.'
+            q.db.execute('INSERT OR REPLACE INTO publication_transcripts VALUES(?,?,?)',(self.ident,row['digest'],old))
+            init(q)
+            q.db.execute('INSERT INTO audio_refinement VALUES(?,?,?,?,?,?)',(self.ident,row['digest'],old,new,'READY',0))
+            q.db.commit()
+            generic=dict(id=self.ident,title='origem · Trecho da transmissão',source_name='origem')
+            with patch.object(ui_api,'SOURCE',self.source):
+                self.assertEqual(ui_api.gallery_titles(self.source,[generic])[self.ident],'Explorar outra fazenda?')
+            self.assertTrue(ui_api.listing()['clips'][0]['caption'].startswith('Explorar outra fazenda?'))
+            self.assertEqual(q.db.execute('SELECT text FROM publication_transcripts').fetchone()[0],old)
+        finally:q.db.close()
     def test_series_review_does_not_rewrite_authorized_payload(self):
         self.finish_audio()
         with patch('core.clip_series.read_history',return_value=[{'clips':[{'id':self.ident,'series_title':'História — Parte 2'}]}]):

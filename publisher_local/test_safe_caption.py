@@ -25,6 +25,12 @@ class SafeCaptionTests(unittest.TestCase):
         out=conservative_caption('gabepeixe',self.evidence)
         self.assertLessEqual(len(out['titulo']),48)
         self.assertNotIn('Será que vai conseguir',out['titulo'])
+    def test_exploration_from_actual_pilot_phrase(self):
+        out=conservative_caption('gabepeixe','Tem uma outra fazenda aqui que dá pra explorar, frog war.')
+        self.assertEqual(out['titulo'],'Explorar outra fazenda?')
+        self.assertNotIn('frog',out['titulo'].lower())
+    def test_exploration_negation(self):
+        with self.assertRaises(ValueError):conservative_caption('gabepeixe','Não tem outra fazenda aqui que dá pra explorar.')
     def test_negation(self):
         self.assertIsNone(literal_action('Eu não consigo liberar aquele carro.'))
     def test_no_clear_action(self):

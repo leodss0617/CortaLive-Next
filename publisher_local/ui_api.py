@@ -223,6 +223,8 @@ def gallery_titles(data,clips):
                     if cached and cached['text']:text=cached['text']
                 title=validated_writer_title(db,ident,text) or ''
                 if not title:
+                    from publisher_local.refine_audio import writer_text
+                    text=writer_text(db,ident,q['digest'],text)
                     try:title=conservative_caption(name,text)['titulo']
                     except ValueError:pass
                 if not title and 'context_visual' in tables:
@@ -272,6 +274,12 @@ def listing():
                 SELECT t.clip_id,t.text FROM publication_transcripts t
                 JOIN clips c ON c.id=t.clip_id AND c.digest=t.digest
             """)}
+        from publisher_local.refine_audio import writer_text
+        refined={}
+        if cached:
+            for item in q.db.execute("SELECT id,digest FROM clips"):
+                ident=item['id']
+                if ident in cached:refined[ident]=writer_text(q.db,ident,item['digest'],cached[ident])
         visual={}
         if pending and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_visual'").fetchone():
             visual={v['clip_id']:dict(v) for v in q.db.execute("SELECT v.* FROM context_visual v JOIN clips c ON c.id=v.clip_id AND c.digest=v.digest WHERE v.state='DONE' AND v.title<>''")}
@@ -293,7 +301,7 @@ def listing():
             r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
             if r['id'] in cached:
                 try:
-                    suggestion=conservative_caption(r['source_name'],cached[r['id']])
+                    suggestion=conservative_caption(r['source_name'],refined.get(r['id'],cached[r['id']]))
                 except ValueError:
                     pass
                 else:
