@@ -145,7 +145,20 @@ def _worker():
                       'cancelable':kind=='manual','cancel_requested':False,
                       'cancel_event':cancel_event}
         e=_engine
+        requeued=False
         try:
+            from .engine import RESOURCE_MODE
+            if not RESOURCE_MODE.wait_until_ready(cancel_event):
+                if kind=='manual' and cancel_event.is_set():
+                    _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('pending','rendering'))
+                continue
+            if kind=='auto' and manual_pending():
+                with _condition:
+                    heapq.heappush(_heap,(10,next(_serial),task))
+                    _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
+                    _condition.notify_all()
+                    requeued=True
+                continue
             if kind=='manual':
                 if not _mark_transition(e,ident,'rendering','Preparando vídeo',('pending',)):
                     continue
@@ -176,8 +189,20 @@ def _worker():
                     out.write(f'{kind}:{ident}: {message}\n')
             except OSError:pass
         finally:
+            try:
+                from .engine import RESOURCE_MODE
+                mode_state=RESOURCE_MODE.snapshot()
+                with _condition:
+                    queue_idle=not _heap
+                if mode_state['enabled'] and mode_state['safe_optimization'] and queue_idle:
+                    with e.TRANSCRIBE_LOCK:
+                        e.MODEL_CACHE.clear()
+                        import gc; gc.collect()
+            except Exception:
+                pass
             with _condition:
-                _keys.discard(f'{kind}:{ident}' if kind=='manual' else f'auto:{jid}:{ident}')
+                if not requeued:
+                    _keys.discard(f'{kind}:{ident}' if kind=='manual' else f'auto:{jid}:{ident}')
                 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'',
                           'cancelable':False,'cancel_requested':False,'cancel_event':None}
 

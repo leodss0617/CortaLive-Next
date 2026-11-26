@@ -8,6 +8,10 @@ from scripts import termux_runtime_sync as sync
 
 
 class RuntimeSyncTests(unittest.TestCase):
+    def test_runtime_manifest_includes_resource_mode_and_settings_assets(self):
+        for relative in ('core/resource_mode.py', 'web/index.html', 'web/style.css'):
+            self.assertIn(relative, sync.RUNTIME_FILES)
+
     def test_official_runtime_updater_preflight_python_is_valid(self):
         script = (Path(__file__).parents[1] / 'scripts/update-termux-runtime.sh').read_text()
         marker = """python - "$DATA" "$SYNC" <<'PY'\n"""

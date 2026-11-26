@@ -155,3 +155,10 @@ body.drawer-open{overflow:hidden;overscroll-behavior:none}
 @media(max-width:360px){.server-status{max-width:27vw}.topbar{gap:4px}.brand{gap:5px}.brand small{letter-spacing:1px}.clip{grid-template-columns:minmax(72px,28%) minmax(0,1fr);column-gap:7px}.clip-actions{gap:3px}.clip .clip-actions .btn,.clip .clip-actions a{font-size:9px;padding:6px}}
 /* Channel monitoring status colors: offline is neutral, real errors are visible. */
 .state.WAITING{background:#2b3c55;color:#c5d9f4}.state.ERROR{background:#502831;color:#ffafb6}.channel-waiting{margin:8px 0;color:#c5d9f4;font-size:12px}
+
+.resource-panel{border:1px solid #286267;background:linear-gradient(110deg,#122738,#132036);border-radius:16px;padding:18px;margin:16px 0}
+.resource-switch,.resource-option{display:flex;align-items:center;gap:10px;color:#dce9f5;font-size:14px}
+.resource-switch{white-space:nowrap}.resource-switch input,.resource-option input{width:20px;height:20px;accent-color:#10d6a1}
+.resource-option{margin:14px 0;align-items:flex-start}.resource-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:16px 0}
+.resource-metric{display:flex;flex-direction:column;gap:6px;border:1px solid #30445d;background:#0d1b2b;border-radius:10px;padding:12px;min-width:0}
+.resource-metric span{font-size:12px;color:#9fb2c8}.resource-metric strong{font-size:14px;color:#e5f3ff;overflow-wrap:anywhere}
