@@ -148,7 +148,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}

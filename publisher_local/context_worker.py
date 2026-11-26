@@ -158,12 +158,13 @@ def visual_backfill(q,visible_ids):
             p=clip_path(q.source,row['filename'])
             if digest(p)!=row['digest']:raise AnalysisDeferred('Arquivo alterado.')
             print('VISUAL COMPLETO —',row['id'],flush=True)
-            found=vision.inspect_video(p,q.home,guarded_run,check,tessdata=vision.model_dir(q))
+            found=vision.inspect_video(p,q.home,guarded_run,check,tessdata=vision.model_dir(q),full=True)
             check()
             if digest(p)!=row['digest']:raise AnalysisDeferred('Arquivo alterado.')
+            existing=vision.visual_row(q,row)
             with q.db:
                 check()
-                if found:
+                if found and (not existing or not existing['title'] or found['tag']=='#Encontro'):
                     q.db.execute('INSERT OR REPLACE INTO context_visual VALUES(?,?,?,?,?,?,?)',
                         (row['id'],row['digest'],'DONE',int(row['state']=='DONE'),found['title'],found['tag'],found['evidence']))
                 q.db.execute('INSERT OR REPLACE INTO visual_revision2 VALUES(?,?)',(row['id'],row['digest']))

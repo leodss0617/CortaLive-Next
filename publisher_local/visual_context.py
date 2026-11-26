@@ -81,13 +81,17 @@ def save_visual(q,row,state,audio_result,result=None):
         (row['id'],row['digest'],state,int(bool(audio_result)),result.get('title',''),result.get('tag',''),result.get('evidence','')))
     q.db.commit()
 
-def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=None):
+def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=None,full=False):
     """Sample at most 30 frames; only return text actually detected on screen."""
+    # Preserve the original wider scan for normal analysis. The opt-in idle
+    # pass samples the subtitle band more densely.
     binary=shutil.which('tesseract')
     if not binary:return None
     with tempfile.TemporaryDirectory(prefix='visual-',dir=directory) as tmp:
         root=Path(tmp)
-        run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','2','-i',str(video),'-vf','fps=1/5,crop=iw:ih*0.16:0:ih*0.76,scale=1440:-2','-frames:v','30','-threads','1',str(root/'frame-%02d.png')],120,check)
+        vf=('fps=1/5,crop=iw:ih*0.16:0:ih*0.76,scale=1440:-2' if full else
+            'fps=1/10,crop=iw:ih*0.34:0:ih*0.59,scale=1440:-2')
+        run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','2','-i',str(video),'-vf',vf,'-frames:v','30' if full else '15','-threads','1',str(root/'frame-%02d.png')],120,check)
         frames=sorted(root.glob('frame-*.png'))
         hits=[]
         for index,frame in enumerate(frames):
@@ -103,7 +107,9 @@ def inspect_video(video,directory,run,check,progress=lambda a,b:None,tessdata=No
                 raise RuntimeError('Tesseract não gerou TSV; verifique a instalação e o modelo português.')
             result=extract_evidence(output.read_text(encoding='utf-8'))
             progress(index+1,len(frames))
-            if result:hits.append((index,result))
+            if result:
+                if not full:return result
+                hits.append((index,result))
         # Prefer a specific encounter over a generic status, then repeated
         # observations. Never concatenate unrelated subtitles across frames.
         if hits:
