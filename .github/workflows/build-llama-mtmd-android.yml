@@ -1,0 +1,85 @@
+name: Build llama-mtmd-cli for Android ARM64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LLAMA_CPP_COMMIT: 2a335259caa98ff30013907efdf1beba484db119
+      ANDROID_NDK_VERSION: 27.2.12479018
+      ANDROID_API: 28
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install pinned NDK and build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;${ANDROID_NDK_VERSION}" "cmake;3.31.6" "ninja;1.12.1"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Fetch official llama.cpp source at the pinned commit
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git llama.cpp
+          git -C llama.cpp fetch --depth=1 origin "$LLAMA_CPP_COMMIT"
+          git -C llama.cpp checkout --detach "$LLAMA_CPP_COMMIT"
+          test "$(git -C llama.cpp rev-parse HEAD)" = "$LLAMA_CPP_COMMIT"
+      - name: Configure and compile CPU ARM64 CLI
+        run: |
+          cmake -S llama.cpp -B build-android -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DGGML_CUDA=OFF \
+            -DGGML_METAL=OFF \
+            -DGGML_VULKAN=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=ON \
+            -DLLAMA_BUILD_TESTS=OFF
+          cmake --build build-android --target llama-mtmd-cli --parallel 2
+      - name: Verify ELF architecture and package runtime dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=build-android/bin/llama-mtmd-cli
+          test -x "$BIN"
+          READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          test -x "$READELF"
+          machine=$("$READELF" -h "$BIN" | awk -F: '/Machine:/ {gsub(/^[[:space:]]+/,"",$2); print $2}')
+          test "$machine" = AArch64
+          mkdir -p dist
+          cp "$BIN" dist/llama-mtmd-cli
+          cp llama.cpp/LICENSE dist/LICENSE
+          printf 'Source: https://github.com/ggml-org/llama.cpp\nCommit: %s\nABI: arm64-v8a\nMinimum API: android-%s\nBackend: CPU (portable ARM64 baseline)\n' "$LLAMA_CPP_COMMIT" "$ANDROID_API" > dist/BUILD-INFO.txt
+          : > dist/DEPENDENCIES.txt
+          while IFS= read -r dependency; do
+            [ -n "$dependency" ] || continue
+            case "$dependency" in
+              libc++_shared.so)
+                runtime="$ANDROID_NDK/sources/cxx-stl/llvm-libc++/libs/arm64-v8a/libc++_shared.so"
+                test -f "$runtime"
+                cp "$runtime" dist/
+                printf 'Bundled NDK runtime: %s\n' "$dependency" >> dist/DEPENDENCIES.txt
+                ;;
+              *) printf 'Android system library (provided by Android API %s): %s\n' "$ANDROID_API" "$dependency" >> dist/DEPENDENCIES.txt ;;
+            esac
+          done < <("$READELF" -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')
+          if [ ! -s dist/DEPENDENCIES.txt ]; then echo 'No non-system shared dependencies; linked statically.' > dist/DEPENDENCIES.txt; fi
+          (cd dist && { sha256sum llama-mtmd-cli; for runtime in *.so; do if [ -f "$runtime" ]; then sha256sum "$runtime"; fi; done; } > SHA256SUMS && sha256sum -c SHA256SUMS)
+          tar -czf llama-mtmd-android-arm64.tar.gz -C dist .
+          sha256sum llama-mtmd-android-arm64.tar.gz > llama-mtmd-android-arm64.tar.gz.sha256
+          sha256sum -c llama-mtmd-android-arm64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-mtmd-android-arm64
+          path: |
+            llama-mtmd-android-arm64.tar.gz
+            llama-mtmd-android-arm64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
