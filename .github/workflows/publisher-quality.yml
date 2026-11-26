@@ -17,4 +17,4 @@ jobs:
         run: |
           python -m compileall -q publisher_local
           node --check web/app.js
-          python -m unittest publisher_local.test_queue publisher_local.test_background publisher_local.test_ui_api publisher_local.test_metadata publisher_local.test_local_writer publisher_local.test_safe_caption publisher_local.test_context_worker publisher_local.test_visual_context -v
+          python -m unittest publisher_local.test_queue publisher_local.test_background publisher_local.test_ui_api publisher_local.test_metadata publisher_local.test_local_writer publisher_local.test_safe_caption publisher_local.test_context_worker publisher_local.test_visual_context publisher_local.test_local_multimodal_pilot -v

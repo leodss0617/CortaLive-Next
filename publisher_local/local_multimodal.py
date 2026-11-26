@@ -2,26 +2,30 @@
 import contextlib
 import json
 import os
+import struct
 import sqlite3
 import subprocess
 import tarfile
 import tempfile
 import time
+import zlib
 import urllib.request
 from pathlib import Path
 
-from publisher_local.queue_local import HOME, connect_source
+from publisher_local.queue_local import HOME, SOURCE, connect_source
 
 PILOT_MARKER = HOME / 'llama-mtmd.pilot'
 BINARY = HOME / 'bin' / 'llama-mtmd-cli'
-MODEL = HOME / 'models' / 'smolvlm2-q4_k_m.gguf'
-MMPROJ = HOME / 'models' / 'mmproj-smolvlm2-f16.gguf'
+MODEL = HOME / 'models' / 'SmolVLM2-500M-Video-Instruct-Q8_0.gguf'
+MMPROJ = HOME / 'models' / 'mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf'
 ACTIVE_STATES = ('QUEUED', 'CONNECTING', 'CAPTURING', 'RECONNECTING', 'ANALYZING', 'RENDERING')
 MIN_AVAILABLE_KB = 4_000_000
+BENCHMARK_ABORT_FLOOR_KB = 2_000_000
+BENCHMARK_TIMEOUT = 90
+BENCHMARK_MAX_TOKENS = 16
 MAX_FRAMES = 3
 FRAME_TIMEOUT = 60
 INFERENCE_TIMEOUT = 90
-TOTAL_TIMEOUT = 240
 TOTAL_TIMEOUT = 240
 
 
@@ -32,13 +36,40 @@ def pilot_enabled(home=HOME):
             and os.access(binary, os.X_OK))
 
 
-def memory_ok(meminfo=Path('/proc/meminfo')):
+def memory_available_kb(meminfo=Path('/proc/meminfo')):
     try:
-        available = next(int(line.split()[1]) for line in Path(meminfo).read_text().splitlines()
-                         if line.startswith('MemAvailable:'))
-        return available >= MIN_AVAILABLE_KB
+        return next(int(line.split()[1]) for line in Path(meminfo).read_text().splitlines()
+                    if line.startswith('MemAvailable:'))
     except (OSError, ValueError, StopIteration, IndexError):
-        return False
+        return None
+
+
+def memory_ok(meminfo=Path('/proc/meminfo')):
+    available = memory_available_kb(meminfo)
+    return available is not None and available >= MIN_AVAILABLE_KB
+
+
+def _png_chunk(kind, data):
+    body = kind + data
+    return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+
+
+def _synthetic_png(width=64, height=64):
+    row = b'\x00' + bytes((24, 112, 180)) * width
+    pixels = row * height
+    return (b'\x89PNG\r\n\x1a\n'
+            + _png_chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 2, 0, 0, 0))
+            + _png_chunk(b'IDAT', zlib.compress(pixels))
+            + _png_chunk(b'IEND', b''))
+
+
+def _process_rss_kb(pid):
+    try:
+        status = Path(f'/proc/{pid}/status').read_text()
+        return next(int(line.split()[1]) for line in status.splitlines()
+                    if line.startswith('VmRSS:'))
+    except (OSError, ValueError, StopIteration, IndexError):
+        return None
 
 
 def _authenticated_status(home=HOME):
@@ -87,7 +118,8 @@ def runtime_idle(source, status_reader=_authenticated_status):
         return False
 
 
-def _run_captured(command, timeout, check):
+def _run_captured(command, timeout, check, *, meminfo=Path('/proc/meminfo'),
+                  abort_floor_kb=None, metrics=None):
     check()
     try:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -98,6 +130,16 @@ def _run_captured(command, timeout, check):
     try:
         while True:
             check()
+            available = memory_available_kb(meminfo)
+            rss = _process_rss_kb(process.pid)
+            if metrics is not None:
+                if available is not None:
+                    previous = metrics.get('min_available_kb')
+                    metrics['min_available_kb'] = available if previous is None else min(previous, available)
+                if rss is not None:
+                    metrics['peak_rss_kb'] = max(metrics.get('peak_rss_kb', 0), rss)
+            if abort_floor_kb is not None and (available is None or available < abort_floor_kb):
+                raise RuntimeError('benchmark abortado pelo limite de memória disponível')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout)
@@ -120,6 +162,51 @@ def _run_captured(command, timeout, check):
                 process.wait()
 
 
+def benchmark_synthetic(home=HOME, *, source=SOURCE, status_reader=_authenticated_status,
+                        meminfo=Path('/proc/meminfo'), idle_check=None, runner=None):
+    """Run one bounded synthetic-image inference directly; never enables the worker."""
+    home = Path(home)
+    binary = home / 'bin' / 'llama-mtmd-cli'
+    model = home / 'models' / MODEL.name
+    mmproj = home / 'models' / MMPROJ.name
+    if not memory_ok(meminfo):
+        raise RuntimeError('memória disponível abaixo do guard inicial de 4 GB')
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise FileNotFoundError('executável local do benchmark ausente')
+    if not model.is_file() or not mmproj.is_file():
+        raise FileNotFoundError('modelos oficiais Q8_0 do benchmark ausentes')
+    if idle_check is None:
+        idle_check = lambda: runtime_idle(source, status_reader)
+    if not idle_check():
+        raise RuntimeError('captura ou renderização ativa; benchmark cancelado')
+    available = memory_available_kb(meminfo)
+    metrics = {'min_available_kb': available, 'peak_rss_kb': 0}
+    started = time.monotonic()
+
+    def check():
+        if not idle_check():
+            raise RuntimeError('captura ou renderização ativa; benchmark cancelado')
+        current = memory_available_kb(meminfo)
+        if current is None or current < BENCHMARK_ABORT_FLOOR_KB:
+            raise RuntimeError('benchmark abortado pelo limite de memória disponível')
+
+    with tempfile.TemporaryDirectory(prefix='llama-mtmd-bench-', dir=home) as work:
+        image = Path(work) / 'synthetic-64x64.png'
+        image.write_bytes(_synthetic_png())
+        if image.stat().st_size > 16_384:
+            raise RuntimeError('imagem sintética excedeu o limite de 16 KiB')
+        command = ['nice', '-n', '15', str(binary), '-m', str(model), '--mmproj', str(mmproj),
+                   '--image', str(image), '-p', 'Descreva a cor da imagem em poucas palavras.',
+                   '-n', str(BENCHMARK_MAX_TOKENS), '--no-mmproj-offload']
+        if runner is None:
+            output = _run_captured(command, BENCHMARK_TIMEOUT, check, meminfo=meminfo,
+                                   abort_floor_kb=BENCHMARK_ABORT_FLOOR_KB, metrics=metrics)
+        else:
+            output = runner(command, BENCHMARK_TIMEOUT, check)
+    return {'output': output, 'elapsed_seconds': round(time.monotonic() - started, 3),
+            **metrics}
+
+
 def infer_frames(video, work_dir, binary=BINARY, model=MODEL, mmproj=MMPROJ,
                  runner=_run_captured, check=lambda: None):
     """Sample at most three frames and infer sequentially; runner is injectable for offline tests."""
@@ -127,12 +214,6 @@ def infer_frames(video, work_dir, binary=BINARY, model=MODEL, mmproj=MMPROJ,
     binary, model, mmproj = Path(binary), Path(model), Path(mmproj)
     if not video.is_file() or not binary.is_file() or not model.is_file() or not mmproj.is_file():
         raise FileNotFoundError('entrada local do piloto ausente')
-    deadline = time.monotonic() + TOTAL_TIMEOUT
-    bounded_check = check
-    def guarded_check():
-        check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError('tempo total do piloto excedido')
     deadline = time.monotonic() + TOTAL_TIMEOUT
     def guarded_check():
         check()
@@ -166,11 +247,19 @@ def infer_clip(q, video, row, *, status_reader=_authenticated_status, runner=_ru
     from publisher_local.zernio_send import init_submissions
     init_submissions(q.db)
 
+    if not memory_ok():
+        raise RuntimeError('memória disponível abaixo do guard inicial de 4 GB')
+    if not runtime_idle(q.source, status_reader):
+        raise RuntimeError('captura, renderização ou memória ocupada')
+
     def check():
         if not pilot_enabled() or not audio_slot_available(q.source):
             raise RuntimeError('piloto pausado por segurança')
-        if not memory_ok() or not runtime_idle(q.source, status_reader):
-            raise RuntimeError('captura, renderização ou memória ocupada')
+        available = memory_available_kb()
+        if available is None or available < BENCHMARK_ABORT_FLOOR_KB:
+            raise RuntimeError('inferência abortada pelo limite de memória disponível')
+        if not runtime_idle(q.source, status_reader):
+            raise RuntimeError('captura ou renderização ativa')
         if q.db.execute("SELECT 1 FROM zernio_submissions WHERE clip_id=?", (row['id'],)).fetchone():
             raise RuntimeError('clipe já aprovado')
     source_path = clip_path(q.source, Path(video).name)
@@ -241,8 +330,6 @@ def install_bundle(home, archive, checksum_file, *, sdk_api, machine):
                 raise ValueError('membro inválido no artefato')
             if name in files:
                 raise ValueError('arquivo duplicado no artefato')
-            if name in files:
-                raise ValueError('arquivo duplicado no artefato')
             files[name] = stream.read()
     build = files.get('BUILD-INFO.txt', b'').decode('utf-8')
     api = re.search(r'Minimum API: android-(\d+)', build)
@@ -253,8 +340,6 @@ def install_bundle(home, archive, checksum_file, *, sdk_api, machine):
         raise ValueError('executável não é ELF ARM64')
     expected = _parse_checksums(files.get('SHA256SUMS', b'').decode('ascii'), files)
     install_names = ['llama-mtmd-cli'] + sorted(name for name in files if name.endswith('.so'))
-    if any(name not in expected for name in install_names):
-        raise ValueError('checksum de dependência ausente')
     if any(name not in expected for name in install_names):
         raise ValueError('checksum de dependência ausente')
     target_dir.mkdir(parents=True, exist_ok=True)
