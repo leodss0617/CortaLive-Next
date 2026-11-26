@@ -32,13 +32,14 @@ PREVIOUS_PROGRESS='7a157e539635f0465c7fc91696a87d82a56ce9e6'
 PREVIOUS_PARALLEL='d44e89ea97356853828d2bf26483e7845d59339f'
 PREVIOUS_FIFO='784a2375d80fe3a1d8bf717c14e4647db470c745'
 PREVIOUS_TWO_MODES='ed498a23367edff41ee881419a62a3177a0e460d'
+PREVIOUS_DIRECT_DRAFT='077ed494b4fdf68071818ba44ad934a06ce7e379'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','web/app.js','web/index.html','web/style.css')
-NEW=('publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py')
+NEW=('core/clip_series.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -107,14 +108,14 @@ def main():
     if node:
         subprocess.run([node,'--check',str(CLONE/'web/app.js')],check=True,timeout=20)
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','publisher_local.test_clip_series','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass
@@ -152,6 +153,7 @@ def main():
         supervisor('start')
         api('/health',False)
         status=api('/api/publisher/status')
+        if not isinstance(api('/api/clip-series').get('series'),list):raise RuntimeError('Histórico inválido.')
         if not isinstance(status.get('clips'),list) or not isinstance(status.get('counts'),dict):
             raise RuntimeError('Resposta da Central inválida.')
         print('PUBLISHER_UI_OK',json.dumps(status['counts'],ensure_ascii=False))

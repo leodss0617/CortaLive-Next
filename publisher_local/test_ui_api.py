@@ -37,6 +37,22 @@ class PublicationUITests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_series_review_does_not_rewrite_authorized_payload(self):
+        self.finish_audio()
+        with patch('core.clip_series.read_history',return_value=[{'clips':[{'id':self.ident,'series_title':'História — Parte 2'}]}]):
+            row=ui_api.listing()['clips'][0]
+            self.assertEqual(row['series_title'],'História — Parte 2')
+            self.assertTrue(row['caption'].startswith('História — Parte 2'))
+            ui_api.enqueue(self.ident,dict(self.body,caption='Minha edição — Parte 2'))
+            row=ui_api.listing()['clips'][0]
+            self.assertEqual(row['state'],'QUEUED')
+            self.assertNotIn('series_title',row)
+            self.assertEqual(row['caption'],'Minha edição — Parte 2')
+            q=Queue(self.home,self.source)
+            try:
+                payload=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])
+                self.assertEqual(payload['caption'],'Minha edição — Parte 2')
+            finally:q.db.close()
     def test_visual_caption_only_matching_digest_and_complete(self):
         from publisher_local import visual_context as v
         self.finish_audio('RUNNING')
