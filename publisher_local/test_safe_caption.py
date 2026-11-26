@@ -31,6 +31,12 @@ class SafeCaptionTests(unittest.TestCase):
         self.assertNotIn('frog',out['titulo'].lower())
     def test_exploration_negation(self):
         with self.assertRaises(ValueError):conservative_caption('gabepeixe','Não tem outra fazenda aqui que dá pra explorar.')
+    def test_deictic_fragment_is_not_title(self):
+        for text in ('Vamos voltar pra cá.', 'Vou fazer esses espolhas aí.'):
+            with self.assertRaises(ValueError):conservative_caption('gabepeixe',text)
+    def test_whole_transcript_exploration(self):
+        text='A fazenda que a gente descobriu. Vamos ver o aeroporto. Tem uma outra fazenda aqui que dá pra explorar.'
+        self.assertEqual(conservative_caption('gabepeixe',text)['titulo'],'Exploração: fazenda e aeroporto')
     def test_negation(self):
         self.assertIsNone(literal_action('Eu não consigo liberar aquele carro.'))
     def test_no_clear_action(self):

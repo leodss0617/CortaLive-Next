@@ -28,6 +28,11 @@ def literal_action(evidence):
             continue
         if not re.fullmatch(r'[\wÀ-ÿ]+(?:\s+[\wÀ-ÿ]+){1,6}',phrase):
             continue
+        # Deictic fragments have no usable subject or object.
+        if tokens[0] in ('voltar','chegar','ir','sair','entrar','fazer','passar') and (
+            len(tokens)<4 or all(t in ('pra','para','ca','la','aqui','ali','ai','isso','isto','essa','esse','essas','esses','coisa','coisas','agora','de','novo') for t in tokens[1:])
+            or re.search(r'\b(?:esses|essas)\b.+\b(?:ai|aqui|ali)\s*$',normalized(phrase))):
+            continue
         if tokens[-1] in ('o','a','os','as','um','uma','de','do','da','para','com','e'):
             continue
         return phrase
@@ -52,6 +57,26 @@ def exploration_action(text):
 def conservative_caption(name,text):
     text=clean(text)
     if repetitive(text):raise ValueError('Transcrição repetitiva; revise o vídeo.')
+    # Require at least two independent sentences with exploration-related
+    # evidence before combining subjects from the entire transcript.
+    sentences=list(dict.fromkeys(re.split(r'(?<=[.!?])\s+',text)))
+    locations={'fazenda':('fazenda','fazendas'),'aeroporto':('aeroporto','aeroportos'),'túnel':('tunel','tuneis'),'cidade':('cidade','cidades'),'mapa':('mapa','mapas'),'galpão':('galpao','galpoes')}
+    grounded=[]
+    for sentence in sentences:
+        n=normalized(sentence)
+        if re.search(r'\b(?:nao|nunca|nem|talvez)\b',n):continue
+        if not re.search(r'\b(?:explorar|explorando|descobriu|descobrir|descobrimos|mapa|ver|investigar|conhecer)\b',n):continue
+        locs=[label for label,forms in locations.items() if any(re.search(r'\b'+form+r'\b',n) for form in forms)]
+        if locs:grounded.append((sentence,locs))
+    places=list(dict.fromkeys(place for _,locs in grounded for place in locs))
+    if len(grounded)>=2 and len(places)>=2 and any(re.search(r'\b(?:explorar|explorando|descobriu|descobrir|descobrimos|investigar)\b',normalized(x)) for x,_ in grounded):
+        a,b=places[:2]
+        articles={'fazenda':'a','cidade':'a','aeroporto':'o','túnel':'o','mapa':'o','galpão':'o'}
+        phrase='Exploração: '+a+' e '+b
+        tag=re.sub(r'[^\w]','',clean(name))
+        return {'titulo':phrase,'descricao':'Na conversa, há referências a '+articles[a]+' '+a+' e '+articles[b]+' '+b+'.',
+                'hashtags':' '.join((['#'+tag] if tag else [])+['#Exploracao','#Clipes','#Lives']),
+                'evidencia':clean(' '.join(x for x,_ in grounded))[:400]}
     evidence=suggest('',name,text).get('excerpt','')
     phrase=literal_action(evidence)
     if not phrase:

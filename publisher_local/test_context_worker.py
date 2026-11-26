@@ -39,6 +39,29 @@ class ContextWorkerTests(unittest.TestCase):
             audio.assert_called_once()
         self.assertEqual(v.visual_row(self.q,row)['title'],found['title'])
         self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
+    def test_visual_backfill_preserves_approved_and_existing_evidence(self):
+        from publisher_local import visual_context as v
+        from publisher_local.queue_local import digest
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4'
+        video.write_bytes(b'fixture')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
+        self.q.db.commit()
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE clips(id TEXT)')
+            db.execute("INSERT INTO clips VALUES('a')")
+            db.execute('CREATE TABLE jobs(state TEXT)')
+        row=w.select(self.q,100)
+        w.record(self.q,row,'DONE',0,0,100)
+        v.save_visual(self.q,row,'DONE',True,{'title':'Um convite para o grupo?','tag':'#Grupo','evidence':'me querem no grupo'})
+        with patch.object(v,'available',return_value=True),patch.object(v,'inspect_video',return_value=None) as scan:
+            self.assertEqual(w.visual_backfill(self.q,{'a'}),'VISUAL_SEM_EVIDENCIA')
+            self.assertEqual(v.visual_row(self.q,row)['tag'],'#Grupo')
+            self.assertEqual(w.visual_backfill(self.q,{'a'}),'VISUAL_SEM_PENDENCIAS')
+            scan.assert_called_once()
+        self.assertEqual(self.q.db.execute('SELECT state FROM context_work').fetchone()[0],'DONE')
+        self.assertEqual(self.q.db.execute('SELECT count(*) FROM zernio_submissions').fetchone()[0],0)
     def test_decoding_profile_preserves_live_capture_priority(self):
         from publisher_local.context_audio import decoding_profile
         self.q.source.mkdir(exist_ok=True)

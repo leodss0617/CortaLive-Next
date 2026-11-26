@@ -22,6 +22,11 @@ class VisualTests(unittest.TestCase):
         self.assertIsNone(v.extract_evidence(tsv([(880,330,'não me querem no grupo')])))
     def test_call_context(self):
         self.assertEqual(v.extract_evidence(tsv([(880,330,'esperando a ligação.')]))['tag'],'#Missao')
+    def test_local_person_subtitle(self):
+        result=v.extract_evidence(tsv([(120,330,'Pessoa local: Epa, que diabo é isso? Quem é você?')]))
+        self.assertEqual(result['tag'],'#Encontro')
+        self.assertIn('Pessoa local',result['evidence'])
+        self.assertIsNone(v.extract_evidence(tsv([(120,330,'Quem é você?')])))
     def test_noise(self):
         self.assertIsNone(v.extract_evidence(tsv([(20,30,'WORK HARD TRAIN HARD'),(880,330,'Nate 45')])))
     def test_standalone_tessdata_uses_explicit_renderer(self):
@@ -41,6 +46,25 @@ class VisualTests(unittest.TestCase):
             with patch.object(v.shutil,'which',return_value='tesseract'):
                 result=v.inspect_video(root/'clip.mp4',root,run,lambda:None,tessdata=root/'model')
             self.assertEqual(result['title'],'Um convite para o grupo? 👀')
+    def test_full_scan_considers_later_subtitle(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            calls=[]
+            def run(cmd,timeout,check):
+                if 'ffmpeg' in cmd:
+                    self.assertIn('30',cmd)
+                    for i in (1,2):Path(cmd[-1].replace('%02d',f'{i:02d}')).touch()
+                else:
+                    calls.append(cmd)
+                    phrase='esperando a ligação' if len(calls)==1 else 'Pessoa local: Epa, que diabo é isso? Quem é você?'
+                    Path(cmd[7]).with_suffix('.tsv').write_text(tsv([(100,50,phrase)]),encoding='utf8')
+            with patch.object(v.shutil,'which',return_value='tesseract'):
+                result=v.inspect_video(root/'clip.mp4',root,run,lambda:None,full=True)
+            self.assertEqual(result['tag'],'#Encontro')
+            self.assertEqual(len(calls),2)
     def test_digest_bound_cache(self):
         import tempfile
         from pathlib import Path

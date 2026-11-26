@@ -56,8 +56,9 @@ def short_context_caption(name,evidence):
         part=clean(part)
         if 12<=len(part)<=44 and 3<=len(words(part))<=9 and len(set(meaningful(part)))>=3 and not repetitive(part) and part.endswith(('!','?','.')):
             if re.search(r'\b(?:musica|aplausos|risos)\b',normalized(part)):continue
-            title=part.rstrip('.')
             topic=contextual_prompt(part)
+            if not topic:continue
+            title=part.rstrip('.')
             tags=['#'+re.sub(r'[^\w]','',name)] if name else []
             if topic:tags.append(topic[1])
             tags.extend(['#Clipes','#Lives'])
@@ -147,7 +148,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -227,9 +228,9 @@ def gallery_titles(data,clips):
                     text=writer_text(db,ident,q['digest'],text)
                     try:title=conservative_caption(name,text)['titulo']
                     except ValueError:pass
-                if not title and 'context_visual' in tables:
-                    visual=db.execute("SELECT title FROM context_visual WHERE clip_id=? AND digest=? AND state='DONE' AND title<>''",(ident,q['digest'])).fetchone()
-                    if visual:title=visual['title']
+                if 'context_visual' in tables:
+                    visual=db.execute("SELECT title,tag FROM context_visual WHERE clip_id=? AND digest=? AND state='DONE' AND title<>''",(ident,q['digest'])).fetchone()
+                    if visual and (not title or visual['tag']=='#Encontro'):title=visual['title']
                 if not title:
                     short=short_context_caption(name,text)
                     if short:title=caption_title(short[0])
@@ -313,7 +314,7 @@ def listing():
                 short=short_context_caption(r['source_name'],cached[r['id']])
                 if short:r.update(context='short_speech',caption=short[0],excerpt=short[1])
             v=visual.get(r['id'])
-            if v and r['context']!='conservative':
+            if v and (r['context']!='conservative' or v['tag']=='#Encontro'):
                 r.update(context='visual',caption=v['title']+'\n'+v['tag']+' #Clipes #Lives',excerpt=v['evidence'])
             state=work.get(r['id'])
             r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
@@ -339,7 +340,7 @@ def listing():
                 r['fallback_caption']=profile_caption(r['fallback_caption'],r['source_name'],evidence)
             if r.get('audio_ready'):
                 ai_title=validated_writer_title(q.db,r['id'],cached.get(r['id'],''))
-                if ai_title:
+                if ai_title and not (v and v['tag']=='#Encontro'):
                     from core.clip_series import caption_for_series
                     r['caption']=caption_for_series(ai_title,r.get('caption') or r.get('fallback_caption') or fallback_caption(r['source_name']))
                     r['context']='local_ai'

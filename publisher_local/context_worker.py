@@ -128,6 +128,54 @@ def migrate_visual(q):
     q.db.execute("INSERT OR REPLACE INTO settings VALUES('visual_revision_1','1')")
     q.db.commit()
 
+def visual_backfill(q,visible_ids):
+    """Rescan one unapproved clip per idle cycle; never reset audio work."""
+    from publisher_local.context_audio import guarded_run
+    from publisher_local.queue_local import clip_path,digest
+    if not vision.available(q):return 'VISUAL_INDISPONIVEL'
+    if not idle(q) or not audio_slot_available(q):return 'VISUAL_AGUARDANDO'
+    q.db.execute("""CREATE TABLE IF NOT EXISTS visual_revision2(
+        clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL)""")
+    q.db.commit()
+    rows=q.db.execute("""SELECT c.id,c.digest,c.filename,w.state
+        FROM clips c JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest
+        WHERE c.state IN ('REVIEW','READY') AND w.state IN ('DONE','MANUAL')
+        AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        AND NOT EXISTS(SELECT 1 FROM visual_revision2 v WHERE v.clip_id=c.id AND v.digest=c.digest)
+        ORDER BY c.created DESC,c.id""").fetchall()
+    row=next((r for r in rows if r['id'] in visible_ids),None)
+    if not row:return 'VISUAL_SEM_PENDENCIAS'
+    def check():
+        if stopped(q) or not idle(q) or not audio_slot_available(q):raise AnalysisDeferred('Visual adiado.')
+        if not q.db.execute("SELECT 1 FROM clips WHERE id=? AND digest=? AND state IN ('REVIEW','READY')",(row['id'],row['digest'])).fetchone():raise AnalysisDeferred('Clipe indisponível.')
+        if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe aprovado.')
+        with contextlib.closing(connect_source(q.source)) as db:
+            if not db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe removido.')
+    try:
+        with (q.home/'context.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            check()
+            p=clip_path(q.source,row['filename'])
+            if digest(p)!=row['digest']:raise AnalysisDeferred('Arquivo alterado.')
+            print('VISUAL COMPLETO —',row['id'],flush=True)
+            found=vision.inspect_video(p,q.home,guarded_run,check,tessdata=vision.model_dir(q),full=True)
+            check()
+            if digest(p)!=row['digest']:raise AnalysisDeferred('Arquivo alterado.')
+            existing=vision.visual_row(q,row)
+            with q.db:
+                check()
+                if found and (not existing or not existing['title'] or found['tag']=='#Encontro'):
+                    q.db.execute('INSERT OR REPLACE INTO context_visual VALUES(?,?,?,?,?,?,?)',
+                        (row['id'],row['digest'],'DONE',int(row['state']=='DONE'),found['title'],found['tag'],found['evidence']))
+                q.db.execute('INSERT OR REPLACE INTO visual_revision2 VALUES(?,?)',(row['id'],row['digest']))
+            return 'VISUAL_CONTEXTO_PRONTO' if found else 'VISUAL_SEM_EVIDENCIA'
+    except (AnalysisDeferred,BlockingIOError):return 'VISUAL_AGUARDANDO'
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+        print('VISUAL falhou:',type(e).__name__,flush=True)
+        # Do not retry the same corrupt file every 15 seconds.
+        with q.db:q.db.execute('INSERT OR REPLACE INTO visual_revision2 VALUES(?,?)',(row['id'],row['digest']))
+        return 'VISUAL_FALHOU'
+
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
@@ -138,6 +186,9 @@ def tick(q,now=None):
     visible_ids=source_ids(q)
     row=select(q,now,visible_ids)
     if not row:
+        if (q.home/'visual.full.auto').is_file():
+            outcome=visual_backfill(q,visible_ids)
+            if outcome not in ('VISUAL_SEM_PENDENCIAS','VISUAL_INDISPONIVEL','VISUAL_AGUARDANDO'):return outcome
         pilot=q.home/'whisper.small.pilot'
         if (q.home/'writer.auto').is_file() and pilot.is_file():
             from publisher_local.refine_audio import tick as refine
