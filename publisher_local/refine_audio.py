@@ -20,6 +20,7 @@ def init(q):
         clip_id TEXT NOT NULL,digest TEXT NOT NULL,old_text TEXT NOT NULL,
         new_text TEXT NOT NULL,state TEXT NOT NULL,created REAL NOT NULL,
         PRIMARY KEY(clip_id,digest))""")
+    q.db.execute('CREATE TABLE IF NOT EXISTS writer_drafts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,draft TEXT NOT NULL,created REAL NOT NULL)')
     q.db.commit()
 
 def eligible(q,ident,sha):
@@ -57,6 +58,7 @@ def tick(q,visible_ids):
         WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         AND NOT EXISTS(SELECT 1 FROM audio_refinement a WHERE a.clip_id=c.id AND a.digest=c.digest)
+        AND NOT EXISTS(SELECT 1 FROM writer_drafts d WHERE d.clip_id=c.id AND d.digest=c.digest)
         ORDER BY c.created DESC,c.id""").fetchall()
     row=next((x for x in rows if x['id'] in visible_ids),None)
     if not row:return 'SEM_PENDENCIAS'
