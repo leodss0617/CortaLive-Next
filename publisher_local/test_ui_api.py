@@ -47,6 +47,7 @@ class PublicationUITests(unittest.TestCase):
             row=ui_api.listing()['clips'][0]
             self.assertEqual(row['state'],'QUEUED')
             self.assertNotIn('series_title',row)
+            self.assertEqual(row['caption'],'Minha edição — Parte 2')
             q=Queue(self.home,self.source)
             try:
                 payload=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])

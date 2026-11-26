@@ -12,7 +12,9 @@ def clip(i,start,job='live1',stream='stream1',title='Resgate do cachorro perdido
 
 class SeriesTests(unittest.TestCase):
     def test_three_open_then_final(self):
-        rows=[clip(1,0),clip(2,90),clip(3,180)]
+        rows=[clip(1,0,text='Resgate do cachorro perdido na floresta, encontramos pegadas perto da ponte.'),
+              clip(2,90,text='Resgate do cachorro perdido: seguimos as pegadas pela ponte, procuramos na floresta.'),
+              clip(3,180,text='Resgate do cachorro perdido na floresta, encontramos o cachorro perto da ponte.')]
         self.assertEqual([c['series_label'] for c in history(rows)[0]['clips']],['Parte 1','Parte 2','Parte 3'])
         rows[2]['transcript']+=' Acabou a história.'
         s=history(rows[::-1])[0]
@@ -20,6 +22,12 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual([c['series_title'] for c in s['clips']],[
             'Resgate do cachorro perdido — Parte 1','Resgate do cachorro perdido — Parte 2',
             'Resgate do cachorro perdido — Parte 3 (Final)'])
+    def test_no_false_final_on_negation_or_continued_speech(self):
+        for suffix in (' Não acabou a história.', ' Acabou a história? E agora vamos continuar.',
+                       ' Quando acabou a história.'):
+            rows=[clip(1,0),clip(2,90)]
+            rows[1]['transcript']+=suffix
+            self.assertFalse(history(rows)[0]['closed'])
     def test_different_topic_close(self):
         self.assertEqual(history([clip(1,0),clip(2,91,title='Receita bolo chocolate',
             text='Misture farinha açúcar chocolate manteiga ovos e asse no forno.')]),[])

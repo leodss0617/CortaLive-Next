@@ -200,7 +200,7 @@ def listing():
             if not isinstance(payload,dict):payload={}
             settings=payload.get('settings')
             row['delivery_mode']='draft' if row['state']=='DRAFT' or isinstance(settings,dict) and settings.get('draft') is True else 'direct'
-            if row['delivery_mode']=='draft' and isinstance(payload.get('caption'),str):
+            if row['state'] not in ('REVIEW','READY') and isinstance(payload.get('caption'),str):
                 row['caption']=payload['caption']
         counts={}
         for row in visible:counts[row['state']]=counts.get(row['state'],0)+1
