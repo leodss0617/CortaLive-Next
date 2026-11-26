@@ -182,11 +182,12 @@ def validated_writer_title(db, ident, text):
     """Only use a saved draft bound to the current media digest and audio."""
     if not text or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_drafts'").fetchone():
         return None
-    row=db.execute("SELECT w.draft FROM writer_drafts w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE c.id=?",(ident,)).fetchone()
+    row=db.execute("SELECT w.draft,c.digest FROM writer_drafts w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE c.id=?",(ident,)).fetchone()
     if not row:return None
     try:
         from publisher_local.local_writer import validate
-        return validate(row[0],clean(text)[:4800])['titulo']
+        from publisher_local.refine_audio import writer_text
+        return validate(row[0],clean(writer_text(db,ident,row[1],text))[:4800])['titulo']
     except (ValueError,ImportError,RuntimeError,TypeError):
         return None
 

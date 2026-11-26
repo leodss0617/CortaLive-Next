@@ -123,7 +123,8 @@ def draft(q,ident,model=MODEL,save=True):
         raise RuntimeError('Clipe já aprovado ou enviado; não será alterado.')
     cached=q.db.execute("SELECT text,digest FROM publication_transcripts WHERE clip_id=?",(ident,)).fetchone()
     if not cached or cached['digest']!=r['digest']:raise RuntimeError('Analise o áudio primeiro.')
-    text=clean(cached['text'])[:4800]
+    from publisher_local.refine_audio import writer_text
+    text=clean(writer_text(q.db,ident,r['digest'],cached['text']))[:4800]
     if repetitive(text) or len(set(meaningful(text)))<5:raise RuntimeError('Transcrição sem contexto suficiente.')
     p=clip_path(q.source,r['filename'])
     if digest(p)!=r['digest']:raise RuntimeError('Vídeo alterado.')
