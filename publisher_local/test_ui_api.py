@@ -37,6 +37,21 @@ class PublicationUITests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_gallery_context_title_read_only_and_manual_priority(self):
+        q=Queue(self.home,self.source)
+        try:
+            row=q.db.execute('SELECT * FROM clips').fetchone()
+            q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
+            q.db.execute('INSERT INTO publication_transcripts VALUES(?,?,?)',(self.ident,row['digest'],'Pra eu ter vendido uns outros expórios, mas não tem problema consigo pegar alguns e liberar aquele carro.'))
+            q.db.commit()
+            generic=dict(id=self.ident,title='origem · Trecho da transmissão',source_name='origem')
+            with patch.object(ui_api,'SOURCE',self.source):
+                titles=ui_api.gallery_titles(self.source,[generic])
+                self.assertIn('liberar aquele carro',titles[self.ident].lower())
+                self.assertEqual(ui_api.gallery_titles(self.source,[dict(generic,title='Meu título manual')]),{})
+                self.assertEqual(ui_api.gallery_titles(self.source,[dict(generic,series_title='História — Parte 1')]),{})
+                self.assertEqual(q.db.execute('SELECT caption FROM clips').fetchone()[0],row['caption'])
+        finally:q.db.close()
     def test_series_review_does_not_rewrite_authorized_payload(self):
         self.finish_audio()
         with patch('core.clip_series.read_history',return_value=[{'clips':[{'id':self.ident,'series_title':'História — Parte 2'}]}]):

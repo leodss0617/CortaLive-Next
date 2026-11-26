@@ -603,6 +603,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for clip in clips:
                 if clip['id'] in titles:clip['series_title']=titles[clip['id']]
                 if not clip.get('source_name'): clip['source_name']='Origem não identificada'
+            try:
+                from publisher_local.ui_api import gallery_titles
+                if self.client_address[0] in ('127.0.0.1','::1'):
+                    suggestions=gallery_titles(DATA,clips)
+                    for clip in clips:
+                        if clip['id'] in suggestions:clip['suggested_title']=suggestions[clip['id']]
+            except (ImportError, OSError, sqlite3.Error, ValueError):pass
             return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
         if path=='/api/channels':
             return self.out(200,{'channels':channel_monitor().list(),'engine_online':True,'max_streams':MAX_STREAMS})
