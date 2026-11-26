@@ -135,7 +135,7 @@ def draft(q,ident,model=MODEL,save=True):
                     deadline=time.monotonic()+180
                     try:
                         while child.poll() is None:
-                            if not idle(q):raise RuntimeError('Motor voltou a trabalhar; geração interrompida.')
+                            if not idle(q) or (q.home/'context.stop').exists():raise RuntimeError('Motor voltou a trabalhar ou análise pausada; geração interrompida.')
                             if time.monotonic()>deadline:raise RuntimeError('Limite de processamento atingido.')
                             time.sleep(2)
                         if child.returncode:
@@ -174,6 +174,41 @@ def draft(q,ident,model=MODEL,save=True):
         q.db.execute('INSERT OR REPLACE INTO writer_drafts VALUES(?,?,?,?)',(ident,r['digest'],json.dumps(result,ensure_ascii=False),time.time()))
         q.db.commit()
         return result
+
+def auto_tick(q,visible_ids):
+    """Opt-in, one draft at a time; no live capture, no publication."""
+    model=MODELS['1.5b']
+    if not BIN.is_file() or not model.is_file():return 'IA_LOCAL_AUSENTE'
+    if not idle(q):return 'IA_LOCAL_AGUARDANDO_REPOUSO'
+    try:
+        available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
+    except (OSError,ValueError,StopIteration,IndexError):return 'IA_LOCAL_MEMORIA_DESCONHECIDA'
+    if available<2_500_000:return 'IA_LOCAL_MEMORIA_INSUFICIENTE'
+    with q.db:
+        q.db.execute('CREATE TABLE IF NOT EXISTS writer_attempts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,attempted REAL NOT NULL)')
+        q.db.execute('CREATE TABLE IF NOT EXISTS writer_drafts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,draft TEXT NOT NULL,created REAL NOT NULL)')
+    rows=q.db.execute("""SELECT c.id,c.digest FROM clips c
+        JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest AND trim(t.text)<>''
+        JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest AND w.state IN ('DONE','MANUAL')
+        WHERE c.state IN ('REVIEW','READY')
+        AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        AND NOT EXISTS(SELECT 1 FROM writer_drafts d WHERE d.clip_id=c.id AND d.digest=c.digest)
+        AND NOT EXISTS(SELECT 1 FROM writer_attempts a WHERE a.clip_id=c.id AND a.digest=c.digest)
+        ORDER BY c.created,c.id""").fetchall()
+    for row in rows:
+        if row['id'] not in visible_ids:continue
+        try:
+            draft(q,row['id'],model)
+        except BlockingIOError:return 'IA_LOCAL_OCUPADA'
+        except RuntimeError:
+            if not idle(q) or (q.home/'context.stop').exists():return 'IA_LOCAL_ADIADA'
+            outcome='IA_LOCAL_SEM_SUGESTAO'
+        except (ValueError,OSError):outcome='IA_LOCAL_SEM_SUGESTAO'
+        else:outcome='IA_LOCAL_TITULO_PRONTO'
+        with q.db:
+            q.db.execute('INSERT OR REPLACE INTO writer_attempts VALUES(?,?,?)',(row['id'],row['digest'],time.time()))
+        return outcome
+    return 'SEM_PENDENCIAS'
 
 def main():
     os.umask(0o077)

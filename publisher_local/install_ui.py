@@ -33,13 +33,14 @@ PREVIOUS_PARALLEL='d44e89ea97356853828d2bf26483e7845d59339f'
 PREVIOUS_FIFO='784a2375d80fe3a1d8bf717c14e4647db470c745'
 PREVIOUS_TWO_MODES='ed498a23367edff41ee881419a62a3177a0e460d'
 PREVIOUS_DIRECT_DRAFT='077ed494b4fdf68071818ba44ad934a06ce7e379'
+PREVIOUS_SERIES='f52bcea6758f4b8ed7cb8e3ebbbb81fe974fd95e'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','web/app.js','web/index.html','web/style.css')
-NEW=('core/clip_series.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py')
+NEW=('core/clip_series.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -115,7 +116,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass

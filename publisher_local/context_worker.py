@@ -137,7 +137,11 @@ def tick(q,now=None):
     retry_old_empty_results(q)
     visible_ids=source_ids(q)
     row=select(q,now,visible_ids)
-    if not row:return 'SEM_PENDENCIAS'
+    if not row:
+        if (q.home/'writer.auto').is_file():
+            from publisher_local.local_writer import auto_tick
+            return auto_tick(q,visible_ids)
+        return 'SEM_PENDENCIAS'
     from publisher_local.metadata import source_transcript,reusable_transcript
     # Reuse available engine speech even if the local model is absent.
     pending_visual=vision.visual_row(q,row)

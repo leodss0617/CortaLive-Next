@@ -178,6 +178,61 @@ def audio_progress(ready,state,progress):
     # 100% is reserved for a completed, schedulable analysis.
     return max(0,min(99,100*done//total))
 
+def validated_writer_title(db, ident, text):
+    """Only use a saved draft bound to the current media digest and audio."""
+    if not text or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_drafts'").fetchone():
+        return None
+    row=db.execute("SELECT w.draft FROM writer_drafts w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE c.id=?",(ident,)).fetchone()
+    if not row:return None
+    try:
+        from publisher_local.local_writer import validate
+        return validate(row[0],clean(text)[:4800])['titulo']
+    except (ValueError,ImportError,RuntimeError,TypeError):
+        return None
+
+def caption_title(caption):
+    if not isinstance(caption,str):return ''
+    line=caption.splitlines()[0] if caption.splitlines() else ''
+    return clean(line.split(' #',1)[0])[:160] if not line.lstrip().startswith('#') else ''
+
+def gallery_titles(data,clips):
+    """Read local context only; never change original titles, approvals or queue."""
+    from publisher_local.metadata import generic
+    if data.resolve()!=SOURCE.resolve() or not (HOME/'queue.sqlite3').is_file():return {}
+    result={}
+    with contextlib.closing(sqlite3.connect((HOME/'queue.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        db.row_factory=sqlite3.Row
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'clips' not in tables:return {}
+        for clip in clips:
+            ident=clip['id'];name=clip.get('source_name') or ''
+            if clip.get('series_title') or not generic(clip.get('title'),name):continue
+            q=db.execute("SELECT * FROM clips WHERE id=? AND state<>'DELETED'",(ident,)).fetchone()
+            if not q:continue
+            title=''
+            if 'zernio_submissions' in tables:
+                submission=db.execute('SELECT payload FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone()
+                if submission and submission['payload']:
+                    try:title=caption_title(json.loads(submission['payload']).get('caption'))
+                    except (ValueError,TypeError,AttributeError):pass
+            if not title:
+                text=clip.get('transcript') or ''
+                if 'publication_transcripts' in tables:
+                    cached=db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(ident,q['digest'])).fetchone()
+                    if cached and cached['text']:text=cached['text']
+                title=validated_writer_title(db,ident,text) or ''
+                if not title:
+                    try:title=conservative_caption(name,text)['titulo']
+                    except ValueError:pass
+                if not title and 'context_visual' in tables:
+                    visual=db.execute("SELECT title FROM context_visual WHERE clip_id=? AND digest=? AND state='DONE' AND title<>''",(ident,q['digest'])).fetchone()
+                    if visual:title=visual['title']
+                if not title:
+                    short=short_context_caption(name,text)
+                    if short:title=caption_title(short[0])
+            if title and not generic(title,name):result[ident]=title
+    return result
+
 def listing():
     q=Queue()
     try:
@@ -273,6 +328,12 @@ def listing():
                 r['caption']=profile_caption(r['caption'],r['source_name'],evidence)
             if r.get('fallback_caption'):
                 r['fallback_caption']=profile_caption(r['fallback_caption'],r['source_name'],evidence)
+            if r.get('audio_ready'):
+                ai_title=validated_writer_title(q.db,r['id'],cached.get(r['id'],''))
+                if ai_title:
+                    from core.clip_series import caption_for_series
+                    r['caption']=caption_for_series(ai_title,r.get('caption') or r.get('fallback_caption') or fallback_caption(r['source_name']))
+                    r['context']='local_ai'
             if r['id'] in series_titles:
                 title=series_titles[r['id']]
                 r['series_title']=title
