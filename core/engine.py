@@ -52,6 +52,11 @@ def db():
      CREATE TABLE IF NOT EXISTS layouts (job_id TEXT PRIMARY KEY,camera TEXT NOT NULL DEFAULT 'auto');''')
     from .channel_monitor import ensure_schema
     ensure_schema(conn)
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(clips)')}
+    if 'sequence_start' not in columns:
+        conn.execute('ALTER TABLE clips ADD COLUMN sequence_start REAL')
+    if 'sequence_connection' not in columns:
+        conn.execute('ALTER TABLE clips ADD COLUMN sequence_connection TEXT')
     return conn
 
 
@@ -472,11 +477,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
             if source and not lines and (not title or title=='Destaque de áudio da transmissão'):
                 title=(source['channel_name']+' · Trecho da transmissão')[:90]
-            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            from .clip_series import source_position
+            position, connection = source_position(DATA/'sessions'/jid, files, start)
+            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
                  source['channel_id'] if source else '',source['channel_name'] if source else '',
                  source['platform'] if source else '',source['stream_id'] if source else '',
-                 (source['started_at'] or source['detected_at']) if source else 0))
+                 (source['started_at'] or source['detected_at']) if source else 0, position, connection))
             return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
@@ -576,6 +583,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path in ('/api/publisher/status','/api/publisher/options'):
             return self.publisher_request(path)
+        if path=='/api/clip-series':
+            from .clip_series import history
+            rows = qry('SELECT c.*, j.state AS capture_state FROM clips c JOIN jobs j '
+                       'ON j.id=c.job_id WHERE c.sequence_start IS NOT NULL '
+                       'ORDER BY c.job_id,c.sequence_connection,c.sequence_start,c.id')
+            return self.out(200, {'series': history(rows)})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
