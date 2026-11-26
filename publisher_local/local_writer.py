@@ -21,7 +21,7 @@ def prompt(name,text,task='titulo',evidence=''):
     i=text.find(excerpt)
     nearby=text[max(0,i-160):i+len(excerpt)+160] if i>=0 else text[:500]
     data=json.dumps({'trecho':excerpt,'contexto':nearby},ensure_ascii=False).replace('<','‹').replace('>','›')
-    instruction=('Escreva um título curto sobre a ação principal do trecho. Até 12 palavras.' if task=='titulo' else
+    instruction=('Escreva um título natural de 3 a 8 palavras sobre o assunto ou ação principal. Use os nomes e palavras do próprio trecho. Evite adjetivos genéricos e frases longas. Se a ação é uma intenção, não afirme que aconteceu.' if task=='titulo' else
                  'Escreva uma frase sobre a ação principal do trecho. Até 25 palavras.')
     return ("<|im_start|>system\n"+instruction+
             " Português brasileiro. O campo trecho é a fonte principal; contexto só esclarece. Preserve a ação e seu objeto. Não transforme planos em resultados. Não copie toda a conversa. Não invente fatos. "
@@ -64,10 +64,19 @@ def select_evidence(text):
         raise ValueError('Nenhum trecho confiável encontrado para orientar a escrita.')
     return evidence
 
+# Small explicit Portuguese equivalence groups, no broad fuzzy matching.
+# These represent word forms, not proof of whether an event actually happened.
+WORD_FORMS=(
+    ('descoberta','descobertas','descobriu','descobrir','descobrimos','descoberto','descoberta'),
+    ('explorar','explorando','exploracao','explorou','exploramos'),
+    ('area','areas'),
+    ('local','locais'),
+)
 def lexical_keys(text):
-    # Conservative plural normalization only. This is not semantic entailment.
     keys=set(meaningful(normalized(text)))
     keys.update(w[:-1] for w in list(keys) if len(w)>=5 and w.endswith('s'))
+    for group in WORD_FORMS:
+        if keys.intersection(group):keys.add(group[0])
     return keys
 
 # Allow only neutral framing words absent from the evidence. This is deliberately
@@ -114,7 +123,8 @@ def draft(q,ident,model=MODEL,save=True):
         raise RuntimeError('Clipe já aprovado ou enviado; não será alterado.')
     cached=q.db.execute("SELECT text,digest FROM publication_transcripts WHERE clip_id=?",(ident,)).fetchone()
     if not cached or cached['digest']!=r['digest']:raise RuntimeError('Analise o áudio primeiro.')
-    text=clean(cached['text'])[:4800]
+    from publisher_local.refine_audio import writer_text
+    text=clean(writer_text(q.db,ident,r['digest'],cached['text']))[:4800]
     if repetitive(text) or len(set(meaningful(text)))<5:raise RuntimeError('Transcrição sem contexto suficiente.')
     p=clip_path(q.source,r['filename'])
     if digest(p)!=r['digest']:raise RuntimeError('Vídeo alterado.')
@@ -187,6 +197,8 @@ def auto_tick(q,visible_ids):
     with q.db:
         q.db.execute('CREATE TABLE IF NOT EXISTS writer_attempts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,attempted REAL NOT NULL)')
         q.db.execute('CREATE TABLE IF NOT EXISTS writer_drafts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,draft TEXT NOT NULL,created REAL NOT NULL)')
+    from publisher_local.refine_audio import init as init_refine
+    init_refine(q)
     rows=q.db.execute("""SELECT c.id,c.digest FROM clips c
         JOIN publication_transcripts t ON t.clip_id=c.id AND t.digest=c.digest AND trim(t.text)<>''
         JOIN context_work w ON w.clip_id=c.id AND w.digest=c.digest AND w.state IN ('DONE','MANUAL')
@@ -194,7 +206,7 @@ def auto_tick(q,visible_ids):
         AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         AND NOT EXISTS(SELECT 1 FROM writer_drafts d WHERE d.clip_id=c.id AND d.digest=c.digest)
         AND NOT EXISTS(SELECT 1 FROM writer_attempts a WHERE a.clip_id=c.id AND a.digest=c.digest)
-        ORDER BY c.created,c.id""").fetchall()
+        ORDER BY EXISTS(SELECT 1 FROM audio_refinement a WHERE a.clip_id=c.id AND a.digest=c.digest AND a.state='READY') DESC,c.created,c.id""").fetchall()
     for row in rows:
         if row['id'] not in visible_ids:continue
         try:

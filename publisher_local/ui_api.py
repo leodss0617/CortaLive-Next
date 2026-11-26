@@ -147,7 +147,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -182,11 +182,12 @@ def validated_writer_title(db, ident, text):
     """Only use a saved draft bound to the current media digest and audio."""
     if not text or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='writer_drafts'").fetchone():
         return None
-    row=db.execute("SELECT w.draft FROM writer_drafts w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE c.id=?",(ident,)).fetchone()
+    row=db.execute("SELECT w.draft,c.digest FROM writer_drafts w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE c.id=?",(ident,)).fetchone()
     if not row:return None
     try:
         from publisher_local.local_writer import validate
-        return validate(row[0],clean(text)[:4800])['titulo']
+        from publisher_local.refine_audio import writer_text
+        return validate(row[0],clean(writer_text(db,ident,row[1],text))[:4800])['titulo']
     except (ValueError,ImportError,RuntimeError,TypeError):
         return None
 

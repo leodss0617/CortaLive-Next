@@ -138,6 +138,13 @@ def tick(q,now=None):
     visible_ids=source_ids(q)
     row=select(q,now,visible_ids)
     if not row:
+        pilot=q.home/'whisper.small.pilot'
+        if (q.home/'writer.auto').is_file() and pilot.is_file():
+            from publisher_local.refine_audio import tick as refine
+            outcome=refine(q,visible_ids)
+            if outcome in ('SMALL_CONTEXTO_PRONTO','SMALL_CONTEXTO_INSUFICIENTE','SEM_PENDENCIAS'):
+                pilot.unlink(missing_ok=True)
+            if outcome!='SEM_PENDENCIAS':return outcome
         if (q.home/'writer.auto').is_file():
             from publisher_local.local_writer import auto_tick
             return auto_tick(q,visible_ids)
