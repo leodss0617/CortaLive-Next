@@ -5,7 +5,7 @@ from publisher_local.queue_local import clip_path,digest
 
 # A small general vocabulary of common spoken intentions. Unknown actions are
 # left for manual review rather than guessed from a noisy transcript.
-ACTIONS=set('liberar comprar vender buscar pegar recuperar encontrar resolver terminar começar ganhar perder voltar chegar abrir fechar trocar consertar entregar ajudar sair entrar jogar passar salvar pagar escolher preparar fazer conseguir pular saltar'.split())
+ACTIONS=set('liberar comprar vender buscar pegar recuperar encontrar resolver terminar começar ganhar perder voltar chegar abrir fechar trocar consertar entregar ajudar sair entrar jogar passar salvar pagar escolher preparar fazer conseguir pular saltar explorar investigar'.split())
 MODALS=re.compile(r'\b(consigo|consegue|conseguimos|vou|vamos|vai|quero|queremos|preciso|precisamos|pretendo)\s+([^.!?;:,]{4,120})',re.I)
 
 def literal_action(evidence):
@@ -33,6 +33,22 @@ def literal_action(evidence):
         return phrase
     return None
 
+# A narrowly grounded alternative when a speaker describes a place to explore.
+# Never include an uncertain game name or claim that the action was completed.
+EXPLORATION=re.compile(r'\b(?:tem|existe)\s+(?:(?:mais\s+)?(?:uma?|outra|outro)\s+){1,2}(fazenda|aeroporto|tunel|caverna|floresta|cidade|galpao|predio|regiao)\s+(?:aqui\s+)?que\s+da\s+(?:pra|para)\s+(explorar|investigar)\b')
+PLACES={'tunel':'túnel','galpao':'galpão','predio':'prédio','regiao':'região'}
+def exploration_action(text):
+    for sentence in re.split(r'(?<=[.!?])\s+',clean(text)):
+        norm=normalized(sentence)
+        if re.search(r'\b(?:nao|nunca|nem|talvez|se)\b',norm):continue
+        match=EXPLORATION.search(norm)
+        if match:
+            place,action=match.groups()
+            qualifier='outra' if place in ('fazenda','caverna','floresta','cidade','regiao') else 'outro'
+            if not re.search(r'\boutr[ao]\b',match.group(0)):qualifier='a' if qualifier=='outra' else 'o'
+            return action+' '+qualifier+' '+PLACES.get(place,place),sentence
+    return None,None
+
 def conservative_caption(name,text):
     text=clean(text)
     if repetitive(text):raise ValueError('Transcrição repetitiva; revise o vídeo.')
@@ -46,6 +62,9 @@ def conservative_caption(name,text):
                 if phrase:
                     evidence=candidate
                     break
+    if not phrase:
+        phrase,extra=exploration_action(text)
+        if phrase:evidence=extra
     if not phrase:raise ValueError('Não há ação clara no trecho selecionado; revise o vídeo manualmente.')
     # Remove only redundant location fillers and a clear English vehicle noun.
     phrase=re.sub(r'\s+(?:aqui|ali|agora)$','',phrase,flags=re.I)

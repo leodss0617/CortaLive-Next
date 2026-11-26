@@ -156,6 +156,7 @@ def draft(q,ident,model=MODEL,save=True):
                         raw=out.read()
                         try:
                             fields[task]=parse_line(raw,task)
+                            content_guard(fields[task],evidence)
                             print('CANDIDATO '+task.upper()+':',fields[task],flush=True)
                         except ValueError:
                             # Bounded diagnostic, no credentials, kept only in the local private directory.
@@ -190,10 +191,6 @@ def auto_tick(q,visible_ids):
     model=MODELS['1.5b']
     if not BIN.is_file() or not model.is_file():return 'IA_LOCAL_AUSENTE'
     if not idle(q):return 'IA_LOCAL_AGUARDANDO_REPOUSO'
-    try:
-        available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
-    except (OSError,ValueError,StopIteration,IndexError):return 'IA_LOCAL_MEMORIA_DESCONHECIDA'
-    if available<2_500_000:return 'IA_LOCAL_MEMORIA_INSUFICIENTE'
     with q.db:
         q.db.execute('CREATE TABLE IF NOT EXISTS writer_attempts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,attempted REAL NOT NULL)')
         q.db.execute('CREATE TABLE IF NOT EXISTS writer_drafts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,draft TEXT NOT NULL,created REAL NOT NULL)')
@@ -209,6 +206,10 @@ def auto_tick(q,visible_ids):
         ORDER BY EXISTS(SELECT 1 FROM audio_refinement a WHERE a.clip_id=c.id AND a.digest=c.digest AND a.state='READY') DESC,c.created,c.id""").fetchall()
     for row in rows:
         if row['id'] not in visible_ids:continue
+        try:
+            available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
+        except (OSError,ValueError,StopIteration,IndexError):return 'IA_LOCAL_MEMORIA_DESCONHECIDA'
+        if available<2_500_000:return 'IA_LOCAL_MEMORIA_INSUFICIENTE'
         try:
             draft(q,row['id'],model)
         except BlockingIOError:return 'IA_LOCAL_OCUPADA'
