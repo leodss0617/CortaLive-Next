@@ -16,7 +16,10 @@ def source_position(folder, files, offset):
                 window = records[index:index + len(paths)]
                 if ([Path(row['path']) for row in window] == paths
                         and all(p.parent == paths[0].parent for p in paths)):
-                    return cursor + float(offset), paths[0].parent.name
+                    offset=float(offset)
+                    duration=sum(float(row['dur']) for row in window)
+                    if isfinite(offset) and isfinite(duration) and 0<=offset<duration:
+                        return cursor + offset, paths[0].parent.name
                 break
             duration = float(item['dur'])
             if not isfinite(duration) or duration <= 0:
@@ -27,37 +30,108 @@ def source_position(folder, files, offset):
     return None, None
 
 
-def continues(previous, row, gap):
-    if row['duration'] + gap <= 5 or gap < -8 or gap > 35:
-        return False
-    if gap <= 5:
-        return True
-    # A short break needs extra evidence that the same topic continues.
-    ignored = {'agora', 'ainda', 'assim', 'corte', 'gente', 'isso', 'mais',
-               'mesmo', 'muito', 'para', 'porque', 'quando', 'streamer', 'também'}
-    def topics(clip):
-        return set(re.findall(r'[^\W\d_]{4,}', clip['title'].casefold())) - ignored
-    return len(topics(previous) & topics(row)) >= 2
+# No temporal-only matches. Normalize Portuguese accents and ignore generic speech.
+import unicodedata
 
+IGNORE=set("""agora ainda assim corte gente isso mais mesmo muito para porque quando
+streamer tambem aqui nossa cara mano voce voces sobre essa esse esta este estava
+entao coisa coisas fazer fica ficou tinha tenho vamos falar falou disse dizer
+transmissao live clipe destaque trecho audio momento reacao reagindo parte final
+video canal jogo jogando parece sempre realmente depois antes tudo nada como
+qual cada outro outra muito mesmo aquele aquela onde acho sabe certo beleza
+terminou acabou historia assunto assunto encerrar encerrou terminou finalizar
+finalizou finalmente pronto obrigado pessoal""".split())
+GENERIC=re.compile(r'^(?:destaque de audio|trecho da transmissao|corte sem titulo|destaque da live|clipe)(?:\b|$)')
+END=re.compile(r'\b(?:acabou (?:a|essa|esta) historia|(?:essa|esta|a) historia (?:acabou|terminou)|fim da historia|(?:encerramos|terminamos|concluimos) (?:essa|esta|a) historia)\b')
+
+def norm(text):
+    return ''.join(c for c in unicodedata.normalize('NFKD', str(text or '').casefold())
+                   if not unicodedata.combining(c))
+
+def words(text):
+    return set(re.findall(r'[^\W\d_]{4,}', norm(text))) - IGNORE
+
+def title_words(row):
+    title=norm(row.get('title'))
+    if GENERIC.match(title) or 'trecho da transmissao' in title:
+        return set()
+    return words(title)
+
+def evidence(previous,row):
+    a,b=title_words(previous),title_words(row)
+    x,y=words(previous.get('transcript')),words(row.get('transcript'))
+    common=a & b
+    # If both clips contain meaningful speech, it must corroborate the topic.
+    if len(x)>=4 and len(y)>=4:
+        overlap=x & y
+        return ((len(common)>=2 and len(overlap)>=2 and len(common & overlap)>=1)
+                or (len(overlap)>=4 and len(overlap)/max(len(x),len(y))>=.35
+                    and bool(overlap & (a|b))))
+    # With little speech, require strong, specific title agreement.
+    return len(common)>=3 and len(common)/max(len(a),len(b),1)>=.75
+
+def ending(row):
+    # Stopping a capture or a missing next clip does not prove a story ended.
+    return bool(END.search(norm(row.get('transcript'))[-240:]))
+
+def continues(previous,row,gap):
+    return (-8<=gap<=35 and row['duration']+gap>5
+            and not ending(previous) and evidence(previous,row))
+
+def capture_key(row):
+    return (row['job_id'],row['sequence_connection'],row.get('source_platform') or '',
+            row.get('source_stream_id') or '',row.get('source_channel_id') or '')
+
+def base_title(group):
+    for row in group:
+        if title_words(row):
+            return re.sub(r'\s*[—–-]\s*Parte\s+\d+(?:\s*\(Final\))?$', '',
+                          ' '.join(row['title'].split()),flags=re.I)[:160]
+    return 'Momento da transmissão'
 
 def history(rows):
-    series = []
-    group = []
-
-    def finish(closed):
-        if len(group) >= 2:
-            series.append({'clips': list(group), 'closed': closed})
-
-    for row in rows:
+    series=[]
+    group=[]
+    def finish():
+        if len(group)<2:return
+        base=base_title(group)
+        closed=ending(group[-1])
+        clips=[]
+        for i,row in enumerate(group,1):
+            label='Parte '+str(i)+(' (Final)' if closed and i==len(group) else '')
+            clips.append(dict(row,series_id=group[0]['id'],series_part=i,
+                              series_title=base+' — '+label,series_label=label))
+        series.append({'id':group[0]['id'],'title':base,'clips':clips,'closed':closed})
+    valid=[]
+    for raw in rows:
+        row=dict(raw)
+        try:
+            if (not row.get('job_id') or not row.get('sequence_connection') or
+                not isfinite(row['sequence_start']) or row['sequence_start']<0 or
+                not isfinite(row['duration']) or row['duration']<=0):continue
+        except (TypeError,KeyError):continue
+        valid.append(row)
+    for row in sorted(valid,key=lambda r:(capture_key(r),r['sequence_start'],r['id'])):
         if group:
-            previous = group[-1]
-            same_capture = (previous['job_id'], previous['sequence_connection']) == (
-                row['job_id'], row['sequence_connection'])
-            gap = row['sequence_start'] - previous['sequence_start'] - previous['duration']
-            if not same_capture or not continues(previous, row, gap):
-                finish(previous['job_id'] == row['job_id'] or previous['capture_state'] in ('DONE', 'STOPPED'))
-                group = []
+            previous=group[-1]
+            gap=row['sequence_start']-previous['sequence_start']-previous['duration']
+            if capture_key(previous)!=capture_key(row) or not continues(previous,row,gap):
+                finish()
+                group=[]
         group.append(row)
-    if group:
-        finish(group[-1]['capture_state'] in ('DONE', 'STOPPED'))
-    return sorted(series, key=lambda entry: max(c['created'] for c in entry['clips']), reverse=True)
+    finish()
+    return sorted(series,key=lambda entry:max(c['created'] for c in entry['clips']),reverse=True)
+
+def read_history(conn):
+    cols={r[1] for r in conn.execute('PRAGMA table_info(clips)')}
+    if not {'sequence_start','sequence_connection','job_id'}<=cols:
+        return []
+    return history(conn.execute('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL'))
+
+def title_map(series):
+    return {c['id']:c['series_title'] for story in series for c in story['clips']}
+
+def caption_for_series(title,caption):
+    # Preserve existing hashtags, but use the shared title; never change stored approvals.
+    tags=list(dict.fromkeys(re.findall(r'(?<!\w)#[\w]+',str(caption or ''))))
+    return title+('\n'+' '.join(tags) if tags else '')

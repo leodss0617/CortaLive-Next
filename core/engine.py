@@ -585,9 +585,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.publisher_request(path)
         if path=='/api/clip-series':
             from .clip_series import history
-            rows = qry('SELECT c.*, j.state AS capture_state FROM clips c JOIN jobs j '
-                       'ON j.id=c.job_id WHERE c.sequence_start IS NOT NULL '
-                       'ORDER BY c.job_id,c.sequence_connection,c.sequence_start,c.id')
+            rows = qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')
             return self.out(200, {'series': history(rows)})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
@@ -600,7 +598,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             active_count=len(qry('SELECT id FROM jobs WHERE state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))
             try: channels=channel_monitor().list()
             except Exception: channels=[]
+            from .clip_series import history,title_map
+            titles=title_map(history(qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')))
             for clip in clips:
+                if clip['id'] in titles:clip['series_title']=titles[clip['id']]
                 if not clip.get('source_name'): clip['source_name']='Origem não identificada'
             return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
         if path=='/api/channels':

@@ -190,6 +190,8 @@ def listing():
         # A failed source read is an error, not evidence of deleted clips.
         with contextlib.closing(connect_source(q.source)) as source:
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
+            from core.clip_series import read_history,title_map,caption_for_series
+            series_titles=title_map(read_history(source))
         visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT')]
         for row in visible:
             raw=row.pop('payload',None)
@@ -271,6 +273,12 @@ def listing():
                 r['caption']=profile_caption(r['caption'],r['source_name'],evidence)
             if r.get('fallback_caption'):
                 r['fallback_caption']=profile_caption(r['fallback_caption'],r['source_name'],evidence)
+            if r['id'] in series_titles:
+                title=series_titles[r['id']]
+                r['series_title']=title
+                r['caption']=caption_for_series(title,r.get('caption') or r.get('fallback_caption'))
+                if r.get('fallback_caption'):
+                    r['fallback_caption']=caption_for_series(title,r['fallback_caption'])
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
