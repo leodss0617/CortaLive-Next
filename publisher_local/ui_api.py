@@ -164,16 +164,30 @@ def audio_completion(work_state,transcript):
         return False
     return work_state in ('DONE','MANUAL') or bool(clean(transcript))
 
+def gemini_caption(result,score,duration):
+    from publisher_local.gemini_api import usable_for_review
+    if not usable_for_review(result,duration,score):return ''
+    title=result['titles'][result['best_title_index']]
+    return title+'\n'+result['caption']+'\n'+' '.join(result['hashtags'])
+
 def audio_ready(q,ident,sha):
     work=None
     transcript=''
+    clip=q.db.execute('SELECT score,duration FROM clips WHERE id=? AND digest=?',(ident,sha)).fetchone()
+    if not clip:return False
     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
         row=q.db.execute('SELECT state FROM context_work WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
         if row:work=row['state']
     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_transcripts'").fetchone():
         row=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
         if row:transcript=row['text']
-    return audio_completion(work,transcript)
+    if audio_completion(work,transcript):return True
+    if not q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():return False
+    row=q.db.execute("SELECT result_json FROM gemini_work WHERE clip_id=? AND digest=? AND version='gemini-video-v1' AND state='DONE'",(ident,sha)).fetchone()
+    if not row:return False
+    try:result=json.loads(row['result_json'])
+    except (TypeError,ValueError):return False
+    return bool(gemini_caption(result,clip['score'],clip['duration']))
 
 def audio_progress(ready,state,progress):
     if ready:return 100
@@ -303,7 +317,7 @@ def listing():
             """)}
         gemini_results={}
         if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
-            for item in q.db.execute("SELECT clip_id,state,result_json,error_code FROM gemini_work WHERE version='gemini-video-v1'"):
+            for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1'"):
                 try: result=json.loads(item['result_json']) if item['result_json'] else None
                 except (ValueError,TypeError): result=None
                 gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code']}
@@ -328,9 +342,11 @@ def listing():
             if v and (r['context']!='conservative' or v['tag']=='#Encontro'):
                 r.update(context='visual',caption=v['title']+'\n'+v['tag']+' #Clipes #Lives',excerpt=v['evidence'])
             state=work.get(r['id'])
-            r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
+            ga=gemini_results.get(r['id'])
+            gemini_ok=bool(ga and ga.get('state')=='DONE' and gemini_caption(ga.get('result'),r['score'],r['duration']))
+            r['audio_ready']=audio_completion(state,cached.get(r['id'],'')) or gemini_ok
             if r['audio_ready']:
-                state='READY' if r['context'] in ('conservative','short_speech','visual') else 'MANUAL'
+                state='READY' if r['context'] in ('conservative','short_speech','visual','gemini') else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             p=progress.get(r['id'])
@@ -355,6 +371,11 @@ def listing():
                     from core.clip_series import caption_for_series
                     r['caption']=caption_for_series(ai_title,r.get('caption') or r.get('fallback_caption') or fallback_caption(r['source_name']))
                     r['context']='local_ai'
+            if ga and ga.get('state')=='DONE' and r['context'] not in ('conservative','short_speech','visual','local_ai'):
+                automatic=gemini_caption(ga.get('result'),r['score'],r['duration'])
+                if automatic:
+                    automatic=profile_caption(automatic,r['source_name'],ga['result'].get('summary',''))
+                    r.update(context='gemini',caption=automatic,excerpt=ga['result'].get('summary',''))
             if r['id'] in series_titles:
                 title=series_titles[r['id']]
                 r['series_title']=title
@@ -428,12 +449,25 @@ def gemini_status():
     status['billing_state'] = 'user_confirmed_free' if status['free_project_confirmed'] else 'unknown'
     status['usage_policy'] = 'No tier gratuito, o conteúdo enviado pode ser usado para melhorar produtos Google.'
     try:
-        from publisher_local.gemini_worker import PACIFIC
+        from publisher_local.gemini_worker import PACIFIC, TIMEZONE_INSTALL, _today_start
         status['timezone_ready'] = PACIFIC is not None
+        status['timezone_install'] = TIMEZONE_INSTALL if PACIFIC is None else None
     except Exception:
+        PACIFIC=None
+        _today_start=None
         status['timezone_ready'] = False
+        status['timezone_install'] = 'python -m pip install tzdata'
     q = Queue()
     try:
+        usage_window={'rpm_used':0,'tpm_reserved':0,'rpd_used':None,'rpd_reset_ready':PACIFIC is not None}
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_requests'").fetchone():
+            now=time.time();model=status.get('model')
+            if model:
+                rpm,tpm=q.db.execute('SELECT COUNT(*),COALESCE(SUM(estimate),0) FROM gemini_requests WHERE model=? AND at>=?',(model,now-60)).fetchone()
+                usage_window.update(rpm_used=rpm,tpm_reserved=tpm)
+                if PACIFIC is not None:
+                    usage_window['rpd_used']=q.db.execute('SELECT COUNT(*) FROM gemini_requests WHERE model=? AND at>=?',(model,_today_start(now))).fetchone()[0]
+        status['usage_window']=usage_window
         if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
             status['queue'] = {r[0]: r[1] for r in q.db.execute('SELECT state,COUNT(*) FROM gemini_work GROUP BY state')}
             totals = q.db.execute('SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(estimated_tokens),0) FROM gemini_work').fetchone()

@@ -92,9 +92,33 @@ class GeminiApiTests(unittest.TestCase):
           'quality_score':88,'engagement_score':76,'category':'jogos','main_subject':'uma corrida','summary':'A pessoa reage a uma corrida.',
           'start_seconds':4,'end_seconds':54,'cut_incomplete':False,'speaker_distinction':'uncertain',
           'evidence':[{'start_seconds':9,'end_seconds':12,'text':'A corrida começa','confidence':0.9}],
-          'continuity_candidate_ids':['candidate-a'],'continuity_confidence':0.4,'continuity_reason':'Tema semelhante'}
+          'continuity_candidate_ids':['candidate-a'],'continuity_confidence':0.8,'continuity_reason':'Tema semelhante'}
         self.assertEqual(g.validate_analysis(value,90,['candidate-a']),value)
         self.assertIsNone(g.validate_analysis(value,50,['candidate-a']))
+        self.assertIsNone(g.validate_analysis(value,90,[]))
+
+
+    def test_review_gate_requires_original_and_model_quality_scores(self):
+        value={'quality_score':85,'start_seconds':1,'end_seconds':10,'titles':['Primeiro título bom','Segundo título bom','Terceiro título bom'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'evidence':[{'start_seconds':1,'end_seconds':2,'text':'evidência','confidence':0.9}]}
+        self.assertTrue(g.usable_for_review(value,90,85))
+        self.assertFalse(g.usable_for_review(value,90,84))
+        value['quality_score']=84
+        self.assertFalse(g.usable_for_review(value,90,100))
+
+    def test_candidate_ids_and_evidence_order_are_strict(self):
+        value={'titles':['Primeiro título bom','Segundo título bom','Terceiro título'], 'best_title_index':1,
+          'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo curto',
+          'quality_score':88,'engagement_score':76,'category':'jogos','main_subject':'uma corrida','summary':'A pessoa reage a uma corrida.',
+          'start_seconds':4,'end_seconds':54,'cut_incomplete':False,'speaker_distinction':'uncertain',
+          'evidence':[{'start_seconds':9,'end_seconds':12,'text':'A corrida começa','confidence':0.9}],
+          'continuity_candidate_ids':['candidate-a'],'continuity_confidence':0.9,'continuity_reason':'Continua a corrida.'}
+        self.assertIsNotNone(g.validate_analysis(value,90,['candidate-a']))
+        self.assertIsNone(g.validate_analysis(value,90,['other']))
+        value['continuity_candidate_ids']=['../unsafe']
+        self.assertIsNone(g.validate_analysis(value,90,['../unsafe']))
+        value['continuity_candidate_ids']=[]
+        value['evidence']=[{'start_seconds':20,'end_seconds':22,'text':'fim','confidence':0.9},
+                           {'start_seconds':2,'end_seconds':4,'text':'início','confidence':0.9}]
         self.assertIsNone(g.validate_analysis(value,90,[]))
 
 if __name__=='__main__': unittest.main()

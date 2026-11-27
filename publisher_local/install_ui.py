@@ -47,7 +47,7 @@ DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','core/render_queue_v28.py','web/app.js','web/index.html','web/style.css')
-NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py','publisher_local/gemini_api.py','publisher_local/gemini_worker.py')
+NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py','publisher_local/gemini_api.py','publisher_local/gemini_worker.py','publisher_local/requirements-timezone.txt')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -104,8 +104,11 @@ def restore(backup,manifest):
 
 def main():
     os.umask(0o077)
-    if CLONE!=Path.home()/'CortaLive-Publisher-Local' or not SUP.is_file():
-        raise RuntimeError('Caminho do clone ou motor não confere.')
+    if CLONE.resolve()==LIVE.resolve() or not SUP.is_file():
+        raise RuntimeError('Candidato e motor local não conferem.')
+    git('merge-base','--is-ancestor',PUBLISHER_LOCAL_FREE_RELEASE,'HEAD')
+    from publisher_local.gemini_worker import PACIFIC, TIMEZONE_INSTALL
+    if PACIFIC is None:raise RuntimeError('Fuso IANA ausente. Instale com: '+TIMEZONE_INSTALL)
     if not (PUB/'zernio.key').is_file():raise RuntimeError('Configure o Zernio primeiro.')
     if git('status','--porcelain','--',*FILES).strip():raise RuntimeError('Arquivos do candidato alterados localmente.')
     candidate={rel:git('show','HEAD:'+rel) for rel in FILES}

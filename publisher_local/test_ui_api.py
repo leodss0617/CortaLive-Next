@@ -111,6 +111,65 @@ class PublicationUITests(unittest.TestCase):
             q.db.commit()
             self.assertNotEqual(ui_api.listing()['clips'][0]['context'],'visual')
         finally:q.db.close()
+    def test_gemini_best_metadata_is_default_only_above_both_quality_gates(self):
+        from publisher_local.gemini_worker import VERSION
+        q=Queue(self.home,self.source)
+        try:
+            clip=q.db.execute('SELECT * FROM clips').fetchone()
+            q.db.execute('''CREATE TABLE gemini_work(clip_id TEXT,digest TEXT,version TEXT,state TEXT,
+                remote_name TEXT DEFAULT '',retry_at REAL DEFAULT 0,attempts INTEGER DEFAULT 0,updated REAL DEFAULT 0,
+                result_json TEXT DEFAULT '',error_code TEXT DEFAULT '',input_tokens INTEGER,output_tokens INTEGER,estimated_tokens INTEGER,
+                PRIMARY KEY(clip_id,digest,version))''')
+            result={'titles':['Título recomendado número um','Alternativa contextual','Terceiro título bom'],
+              'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
+              'quality_score':85,'start_seconds':2,'end_seconds':60,
+              'evidence':[{'start_seconds':10,'end_seconds':14,'text':'Evidência visível','confidence':0.9}]}
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json) VALUES(?,?,?,'DONE',?)",
+                (self.ident,clip['digest'],VERSION,json.dumps(result)))
+            q.db.commit()
+            with patch.object(ui_api,'context_map',return_value={self.ident:{'context':'missing','caption':'','excerpt':''}}):
+                item=ui_api.listing()['clips'][0]
+            self.assertEqual(item['context'],'gemini')
+            self.assertTrue(item['audio_ready'])
+            self.assertTrue(item['caption'].startswith('Título recomendado número um\nLegenda factual'))
+            ui_api.enqueue(self.ident,self.body)
+            saved=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])
+            self.assertEqual(saved['caption'],self.body['caption'])
+        finally:q.db.close()
+
+    def test_stale_gemini_result_cannot_supply_caption_or_review_gate(self):
+        from publisher_local.gemini_worker import VERSION
+        q=Queue(self.home,self.source)
+        try:
+            q.db.execute('''CREATE TABLE gemini_work(clip_id TEXT,digest TEXT,version TEXT,state TEXT,
+                remote_name TEXT DEFAULT '',retry_at REAL DEFAULT 0,attempts INTEGER DEFAULT 0,updated REAL DEFAULT 0,
+                result_json TEXT DEFAULT '',error_code TEXT DEFAULT '',input_tokens INTEGER,output_tokens INTEGER,estimated_tokens INTEGER,
+                PRIMARY KEY(clip_id,digest,version))''')
+            stale={'titles':['Título recomendado número um','Alternativa contextual','Terceiro título bom'],
+              'best_title_index':0,'caption':'Legenda antiga','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
+              'quality_score':99,'start_seconds':2,'end_seconds':60,
+              'evidence':[{'start_seconds':10,'end_seconds':14,'text':'Evidência antiga','confidence':0.99}]}
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json) VALUES(?, 'old-digest', ?,'DONE',?)",
+                (self.ident,VERSION,json.dumps(stale)))
+            q.db.commit()
+            with patch.object(ui_api,'context_map',return_value={self.ident:{'context':'missing','caption':'','excerpt':''}}):
+                item=ui_api.listing()['clips'][0]
+            self.assertNotEqual(item['context'],'gemini')
+            self.assertFalse(item['audio_ready'])
+            self.assertNotIn('Título recomendado número um',item['caption'])
+        finally:q.db.close()
+
+    def test_gemini_dashboard_reports_timezone_and_local_usage_without_credentials(self):
+        status=ui_api.gemini_status()
+        self.assertIn('timezone_ready',status)
+        self.assertIn('rpm_used',status['usage_window'])
+        self.assertIn('tpm_reserved',status['usage_window'])
+        self.assertIn('rpd_used',status['usage_window'])
+        if not status['timezone_ready']:
+            self.assertEqual(status['timezone_install'],'python -m pip install tzdata')
+        self.assertNotIn('api_key',status)
+        self.assertNotIn('TEST_KEY',json.dumps(status))
+
     def test_short_speech_and_grounded_topics(self):
         title,evidence=ui_api.short_context_caption('gabepeixe','Essa corrida parece muito complicada!')
         self.assertEqual(title.splitlines()[0],'Essa corrida parece muito complicada!')

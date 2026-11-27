@@ -88,7 +88,8 @@ def continues(previous,row,gap):
 
 def capture_key(row):
     return (row['job_id'],row['sequence_connection'],row.get('source_platform') or '',
-            row.get('source_stream_id') or '',row.get('source_channel_id') or '')
+            row.get('source_stream_id') or '',row.get('source_channel_id') or '',
+            norm(row.get('source_name') or ''))
 
 def base_title(group):
     for row in group:

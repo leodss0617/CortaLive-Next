@@ -36,6 +36,7 @@ const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',
 const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise adiada · aguardando renderização',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
 const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
 function pubAnalysisLabel(row){
+ if(row.context==='gemini')return 'Sugestão Gemini pronta · revise antes de autorizar';
  const phases={EXTRACTING:'Extraindo áudio',TRANSCRIBING:'Transcrevendo áudio',FINALIZING:'Finalizando descrição',VISUAL:'Lendo textos do vídeo · etapa visual',STARTING:'Iniciando análise',WAITING_ENGINE:'Aguardando renderização de um corte',OFFLINE:'Analisador parado',PAUSED:'Análise pausada',UNKNOWN:'Estado indisponível'};
  return phases[row.analysis_phase]||PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio';
 }
@@ -650,8 +651,14 @@ if(by('changeEngine'))by('changeEngine').addEventListener('click',()=>{
 });
 by('openSettings').addEventListener('click',()=>{closeDrawer();tab('settings')});
 async function loadGeminiSettings(){
- try{const x=await pubApi('/api/publisher/gemini');by('geminiEnabled').checked=x.enabled===true;by('geminiFreeProject').checked=x.free_project_confirmed===true;by('geminiGoogleConsent').checked=x.google_media_consent===true;by('geminiRpm').value=x.quota?.rpm??'';by('geminiTpm').value=x.quota?.tpm??'';by('geminiRpd').value=x.quota?.rpd??'';by('geminiGoal').value=String(x.daily_goal||25);by('geminiState').textContent=x.configured?`Chave configurada (${x.key_masked}); modelo: ${x.model||'incompatível'}. Fila ${JSON.stringify(x.queue||{})}; erros ${x.errors||0}; tokens devolvidos ${x.usage?.input_tokens_returned||0}/${x.usage?.output_tokens_returned||0}; cota restante não informada.`:'Chave não configurada; cotas desconhecidas. O Gemini permanece desativado.'}
- catch(e){by('geminiState').textContent='Estado Gemini desconhecido: '+e.message}
+ try{
+  const x=await pubApi('/api/publisher/gemini');
+  by('geminiEnabled').checked=x.enabled===true;by('geminiFreeProject').checked=x.free_project_confirmed===true;by('geminiGoogleConsent').checked=x.google_media_consent===true;
+  by('geminiRpm').value=x.quota?.rpm??'';by('geminiTpm').value=x.quota?.tpm??'';by('geminiRpd').value=x.quota?.rpd??'';by('geminiGoal').value=String(x.daily_goal||25);
+  const setup=x.configured?`Chave configurada (${x.key_masked}); modelo: ${x.model||'incompatível'}. Fila ${JSON.stringify(x.queue||{})}; erros ${x.errors||0}; tokens devolvidos ${x.usage?.input_tokens_returned||0}/${x.usage?.output_tokens_returned||0}.`:'Chave não configurada; cotas desconhecidas. O Gemini permanece desativado.';
+  const usage=`Cotas/uso locais RPM ${x.quota?.rpm??'?'}/${x.usage_window?.rpm_used??'?'} · TPM ${x.quota?.tpm??'?'}/${x.usage_window?.tpm_reserved??'?'} · RPD ${x.quota?.rpd??'?'}/${x.usage_window?.rpd_used??'?'}.`;
+  by('geminiState').textContent=setup+' '+usage+(x.timezone_ready?'':' Fuso IANA indisponível; instale com: '+(x.timezone_install||'python -m pip install tzdata'));
+ }catch(e){by('geminiState').textContent='Estado Gemini desconhecido: '+e.message}
 }
 function geminiPayload(){const n=id=>{const v=by(id).value.trim();return v?Number(v):null};return {api_key:by('geminiKey').value,enabled:by('geminiEnabled').checked,free_project_confirmed:by('geminiFreeProject').checked,google_media_consent:by('geminiGoogleConsent').checked,rpm:n('geminiRpm'),tpm:n('geminiTpm'),rpd:n('geminiRpd'),daily_goal:Number(by('geminiGoal').value)}}
 by('geminiSave').addEventListener('click',async()=>{try{const result=await pubApi('/api/publisher/gemini/settings','POST',geminiPayload());by('geminiKey').value='';notify('Configuração salva localmente. A chave não é exibida novamente.');await loadGeminiSettings()}catch(e){notify(e.message,true)}});

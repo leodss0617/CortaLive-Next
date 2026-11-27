@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from publisher_local.queue_local import Queue
-from publisher_local import context_worker as w
+from publisher_local import context_worker as w, gemini_worker, gemini_api
 
 class ContextWorkerTests(unittest.TestCase):
     def setUp(self):
@@ -17,6 +17,30 @@ class ContextWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.q.db.close()
         self.tmp.cleanup()
+    def test_existing_context_worker_routes_to_gemini_without_real_network(self):
+        from publisher_local.queue_local import digest
+        from datetime import timezone
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4';video.write_bytes(b'isolation fixture')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,));self.q.db.commit()
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('''CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,
+                created REAL,source_name TEXT,transcript TEXT)''')
+            db.execute("INSERT INTO clips VALUES('a','a.mp4','Título original',95,90,1,'Streamer','')")
+            db.execute('CREATE TABLE jobs(state TEXT)')
+        gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+            'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':200000,'rpd':50},self.q.home)
+        with patch.object(gemini_worker,'PACIFIC',timezone.utc), \
+             patch.object(w,'whisper_binary',return_value=None), \
+             patch.object(w,'MODEL',Path('/missing-whisper-model')), \
+             patch.object(gemini_api,'list_files',return_value=[]), \
+             patch.object(gemini_api,'list_models',return_value={'compatible':True}), \
+             patch.object(gemini_api,'upload_video',return_value={'file':{'name':'files/fake','uri':'https://generativelanguage.googleapis.com/files/fake','state':'PROCESSING'}}):
+            self.assertEqual(w.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+        self.assertEqual(self.q.db.execute("SELECT state FROM clips WHERE id='a'").fetchone()[0],'REVIEW')
+        self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'PROCESSING')
+
     def test_visual_fallback_resumes_without_repeating_audio(self):
         from publisher_local import visual_context as v
         from publisher_local.queue_local import digest

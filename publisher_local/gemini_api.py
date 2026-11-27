@@ -1,5 +1,5 @@
 """Free-tier-only Gemini REST client for the local CortaLive publisher."""
-import http.client, json, os, re, secrets, ssl, tempfile, time
+import http.client, json, math, os, re, secrets, ssl, tempfile, time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -185,11 +185,42 @@ def validate_analysis(data,duration,candidate_ids=()):
   for key,limit in (('category',80),('main_subject',180),('summary',700),('continuity_reason',500)):
    if not isinstance(data[key],str) or len(data[key])>limit: return None
   if type(data['cut_incomplete']) is not bool: return None
-  if not isinstance(data['continuity_candidate_ids'],list) or len(data['continuity_candidate_ids'])>3 or len(set(data['continuity_candidate_ids']))!=len(data['continuity_candidate_ids']): return None
-  if not isinstance(data['continuity_confidence'],(int,float)) or not 0<=data['continuity_confidence']<=1: return None
+  ids=data['continuity_candidate_ids']
+  if not isinstance(ids,list) or len(ids)>3 or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',v) for v in ids) or len(set(ids))!=len(ids): return None
+  if not isinstance(data['continuity_confidence'],(int,float)) or not math.isfinite(data['continuity_confidence']) or not 0<=data['continuity_confidence']<=1: return None
+  if ids and data['continuity_confidence']<0.70: return None
   if not isinstance(evidence,list) or len(evidence)>20: return None
+  previous_start=0.0
   for item in evidence:
-   if not isinstance(item,dict) or not 0<=item['start_seconds']<=item['end_seconds']<=duration or not isinstance(item['text'],str) or len(item['text'])>320 or not 0<=item['confidence']<=1: return None
+   if not isinstance(item,dict): return None
+   start,end,confidence=item['start_seconds'],item['end_seconds'],item['confidence']
+   if (type(start) not in (int,float) or type(end) not in (int,float) or type(confidence) not in (int,float)
+       or not math.isfinite(start) or not math.isfinite(end) or not math.isfinite(confidence)
+       or not 0<=previous_start<=start<=end<=duration or not isinstance(item['text'],str)
+       or len(item['text'])>320 or not 0<=confidence<=1): return None
+   previous_start=start
   if any(v not in candidate_ids for v in data['continuity_candidate_ids']) or data['speaker_distinction'] not in ('discernible','uncertain'): return None
   return data
  except (KeyError,TypeError,ValueError,json.JSONDecodeError): return None
+
+
+def usable_for_review(data,duration,score):
+ """Gemini is an alternate analysis gate only when both existing and model scores pass."""
+ try:
+  if type(score) not in (int,float) or not math.isfinite(score) or score<85:return False
+  if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:return False
+  if not isinstance(data,dict) or type(data.get('quality_score')) is not int or data['quality_score']<85:return False
+  titles=data.get('titles');best=data.get('best_title_index');tags=data.get('hashtags')
+  if (not isinstance(titles,list) or len(titles)!=3 or type(best) is not int or best not in range(3)
+      or any(not isinstance(t,str) or not t.strip() for t in titles)
+      or not isinstance(data.get('caption'),str) or not data['caption'].strip()
+      or not isinstance(tags,list) or len(tags)!=5 or any(not isinstance(t,str) or not t.startswith('#') for t in tags)):
+   return False
+  start,end=data.get('start_seconds'),data.get('end_seconds')
+  if type(start) not in (int,float) or type(end) not in (int,float) or not math.isfinite(start) or not math.isfinite(end) or not 0<=start<end<=duration:return False
+  evidence=data.get('evidence')
+  return isinstance(evidence,list) and any(isinstance(x,dict) and type(x.get('confidence')) in (int,float)
+      and math.isfinite(x['confidence']) and x['confidence']>=0.85
+      and type(x.get('start_seconds')) in (int,float) and type(x.get('end_seconds')) in (int,float)
+      and 0<=x['start_seconds']<=x['end_seconds']<=duration for x in evidence)
+ except (TypeError,ValueError):return False
