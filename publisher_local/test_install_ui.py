@@ -1,5 +1,5 @@
 import unittest
-from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE
+from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE, PREVIOUS_ADAPTIVE_SWAP
 
 
 class PublisherInstallerTests(unittest.TestCase):
@@ -9,6 +9,7 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('core/render_queue_v28.py', EXISTING)
         self.assertEqual(PREVIOUS_VISUAL, '1b55b9538d45342834a978dee6c8418840ad9ea7')
         self.assertEqual(PREVIOUS_RESOURCE_MODE, '35773d223848664149e8fdd1d30881d70b406da9')
+        self.assertEqual(PREVIOUS_ADAPTIVE_SWAP, '3ef9a7128274910c26147cf405a420f5fb3b35d9')
         self.assertIn('publisher_local/context_worker.py', FILES)
         self.assertIn('publisher_local/context_audio.py', FILES)
         self.assertIn('publisher_local/local_writer.py', FILES)
