@@ -37,12 +37,13 @@ PREVIOUS_SERIES='f52bcea6758f4b8ed7cb8e3ebbbb81fe974fd95e'
 PREVIOUS_CONTEXT_TITLES='dc9fe6fe297b46e9db798f012f86aa276389c7d1'
 PREVIOUS_SMALL_PILOT='9d8f367edfc2d50486ca0bc5065de5bbe04174f2'
 PREVIOUS_REFINED='b3c848a6d2ead8abd4773ee9ecc1d0d437f50109'
+PREVIOUS_VISUAL='1b55b9538d45342834a978dee6c8418840ad9ea7'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
-EXISTING=('core/engine.py','web/app.js','web/index.html','web/style.css')
+EXISTING=('core/engine.py','core/render_queue_v28.py','web/app.js','web/index.html','web/style.css')
 NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
@@ -119,7 +120,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED):
+                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED,PREVIOUS_VISUAL):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass

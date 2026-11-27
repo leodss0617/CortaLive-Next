@@ -17,6 +17,29 @@ class HeavyWorkTests(unittest.TestCase):
                     self.fail('inference slot must remain closed on low RAM')
             self.assertFalse(lock_path.exists())
 
+    def test_adaptive_mode_defers_publisher_work_without_lowering_physical_guard(self):
+        class Mode:
+            def admit_work(self): return False
+        with tempfile.TemporaryDirectory() as temp:
+            lock_path = Path(temp) / 'heavy-work.lock'
+            with self.assertRaises(WorkUnavailable):
+                with heavy_work_slot(lock_path, min_available_kb=2_500_000,
+                                     memory_reader=lambda: 5_000_000, resource_mode=Mode()):
+                    self.fail('adaptive pressure must defer publisher inference')
+            self.assertFalse(lock_path.exists())
+
+    def test_pressure_change_does_not_interrupt_work_after_admission(self):
+        class Mode:
+            def __init__(self): self.calls = 0
+            def admit_work(self):
+                self.calls += 1
+                return self.calls <= 2
+        with tempfile.TemporaryDirectory() as temp:
+            mode = Mode()
+            with heavy_work_slot(Path(temp) / 'heavy-work.lock', resource_mode=mode):
+                self.assertEqual(mode.calls, 2)
+            self.assertEqual(mode.calls, 2)
+
     def test_engine_and_publisher_share_lock_across_processes(self):
         with tempfile.TemporaryDirectory() as temp:
             lock_path = Path(temp) / 'heavy-work.lock'

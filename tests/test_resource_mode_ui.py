@@ -13,6 +13,12 @@ class ResourceModeUiTests(unittest.TestCase):
         self.assertIn("'/api/resource-mode'",script)
         self.assertIn('mode.ram_available_kb',script)
         self.assertIn('mode.swap_free_kb',script)
+        self.assertIn('mode.pressure',script)
+        self.assertIn('ramUsed',script)
+        self.assertIn('swapUsed',script)
+        self.assertIn('value===null||value===undefined?NaN',script)
+        self.assertIn('Gerenciamento adaptativo de memória',html)
+        self.assertIn('swap é gerenciada pelo Android',html)
         self.assertIn('data.active_captures',script)
 
     def test_existing_settings_route_still_reaches_motor_connection(self):

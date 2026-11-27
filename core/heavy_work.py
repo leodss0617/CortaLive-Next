@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,6 +14,24 @@ except ImportError:  # Windows engine; publisher-local inference runs on Termux.
 
 class WorkUnavailable(BlockingIOError):
     """Heavy work must defer to the engine or available physical RAM."""
+
+
+_RESOURCE_MODE = None
+_RESOURCE_MODE_LOCK = threading.Lock()
+
+def _resource_mode():
+    global _RESOURCE_MODE
+    if _RESOURCE_MODE is None:
+        with _RESOURCE_MODE_LOCK:
+            if _RESOURCE_MODE is None:
+                from .resource_mode import ResourceMode
+                _RESOURCE_MODE = ResourceMode(Path.home()/'.cortalive-termux'/'resource-mode.json')
+    return _RESOURCE_MODE
+
+def require_adaptive_work(resource_mode=None):
+    mode = resource_mode if resource_mode is not None else _resource_mode()
+    if not mode.admit_work():
+        raise WorkUnavailable('Pressão de memória alta ou indisponível; trabalho pesado adiado.')
 
 
 def available_ram_kb():
@@ -58,11 +77,12 @@ def _unlock(fd):
 
 @contextmanager
 def heavy_work_slot(path, *, blocking=False, min_available_kb=None,
-                    memory_reader=available_ram_kb, check=None):
+                    memory_reader=available_ram_kb, check=None, resource_mode=None):
     """Hold the shared engine lock; publisher callers should use nonblocking mode."""
     if check is not None:
         check()
     _check_memory(min_available_kb, memory_reader)
+    require_adaptive_work(resource_mode)
     path = Path(path)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     acquired = False
@@ -81,6 +101,7 @@ def heavy_work_slot(path, *, blocking=False, min_available_kb=None,
         if check is not None:
             check()
         _check_memory(min_available_kb, memory_reader)
+        require_adaptive_work(resource_mode)
         yield
     finally:
         if acquired:

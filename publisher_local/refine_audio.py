@@ -11,6 +11,8 @@ from publisher_local.metadata import usable_fragments, meaningful, repetitive, r
 
 def memory_ok():
     try:
+        from core.heavy_work import require_adaptive_work
+        require_adaptive_work()
         return next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:')) >= 2500000
     except (OSError, ValueError, StopIteration, IndexError):
         return False
