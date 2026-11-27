@@ -107,6 +107,7 @@ def main():
     if CLONE.resolve()==LIVE.resolve() or not SUP.is_file():
         raise RuntimeError('Candidato e motor local não conferem.')
     git('merge-base','--is-ancestor',PUBLISHER_LOCAL_FREE_RELEASE,'HEAD')
+    if str(CLONE) not in sys.path:sys.path.insert(0,str(CLONE))
     from publisher_local.gemini_worker import PACIFIC, TIMEZONE_INSTALL
     if PACIFIC is None:raise RuntimeError('Fuso IANA ausente. Instale com: '+TIMEZONE_INSTALL)
     if not (PUB/'zernio.key').is_file():raise RuntimeError('Configure o Zernio primeiro.')
