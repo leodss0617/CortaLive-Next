@@ -36,6 +36,28 @@ class PublisherInstallerTests(unittest.TestCase):
             run.assert_called_once_with(['bash','/tmp/CortaLive-Publisher-Local/publisher_local/context_service.sh','reload'],
                                         check=True,timeout=120)
 
+    def test_wait_context_worker_accepts_delayed_startup(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(install_ui,'api',side_effect=[{'context_service':'OFFLINE'},{'context_service':'ACTIVE'}]) as api, \
+             patch.object(install_ui.time,'sleep') as sleep:
+            self.assertEqual(install_ui.wait_context_worker(context_home=tmp),{'context_service':'ACTIVE'})
+            self.assertEqual(api.call_count,2)
+            sleep.assert_called_once_with(1)
+
+    def test_wait_context_worker_fails_closed_when_offline(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(install_ui,'api',return_value={'context_service':'OFFLINE'}), \
+             patch.object(install_ui.time,'monotonic',side_effect=[0,31]):
+            with self.assertRaisesRegex(RuntimeError,'Worker de contexto'):
+                install_ui.wait_context_worker(context_home=tmp)
+
+    def test_wait_context_worker_respects_pause(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(install_ui,'api',return_value={'context_service':'PAUSED'}) as api:
+            (Path(tmp)/'context.stop').touch()
+            self.assertEqual(install_ui.wait_context_worker(context_home=tmp),{'context_service':'PAUSED'})
+            api.assert_called_once_with('/api/publisher/status')
+
     def test_rollback_restores_new_gemini_worker_and_removes_new_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);live=root/'live';backup=root/'backup'
