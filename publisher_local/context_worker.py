@@ -92,7 +92,7 @@ def analyze_with_visual(q,row):
             vision.save_visual(q,row,'DONE',result)
             return result
     def check():
-        if stopped(q) or not audio_slot_available(q):raise AnalysisDeferred('Análise visual adiada.')
+        if stopped(q) or not idle(q) or not audio_slot_available(q):raise AnalysisDeferred('Análise visual adiada para priorizar o motor.')
         if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe já aprovado.')
         with contextlib.closing(connect_source(q.source)) as db:
             if not db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():raise AnalysisDeferred('Clipe removido.')

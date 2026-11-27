@@ -78,6 +78,24 @@ class ContextWorkerTests(unittest.TestCase):
             db.execute("UPDATE jobs SET state='DONE'")
             db.commit()
             self.assertEqual(decoding_profile(self.q),('4','1'))
+    def test_audio_inference_defers_when_capture_becomes_active(self):
+        from publisher_local.context_audio import analyze, AnalysisDeferred
+        self.q.source.mkdir(exist_ok=True)
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE jobs(state TEXT)')
+            db.execute("INSERT INTO jobs VALUES('CAPTURING')")
+            db.execute('CREATE TABLE clips(id TEXT)')
+            db.execute("INSERT INTO clips VALUES('a')")
+            db.commit()
+        with self.assertRaises(AnalysisDeferred):
+            analyze(self.q, 'a')
+    def test_low_ram_defers_before_starting_an_inference_process(self):
+        from publisher_local.context_audio import guarded_run, AnalysisDeferred
+        with patch('publisher_local.context_audio.available_ram_kb',return_value=900_000), \
+             patch('publisher_local.context_audio.subprocess.Popen') as popen:
+            with self.assertRaises(AnalysisDeferred):
+                guarded_run(['fake-inference'],10,lambda:None)
+        popen.assert_not_called()
     def test_deleted_old_entries_cannot_starve_the_only_visible_clip(self):
         self.q.source.mkdir(exist_ok=True)
         with sqlite3.connect(self.q.source/'next.sqlite3') as db:
