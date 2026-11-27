@@ -1,5 +1,5 @@
 import unittest
-from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE, PREVIOUS_ADAPTIVE_SWAP
+from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE, PREVIOUS_ADAPTIVE_SWAP, PUBLISHER_LOCAL_FREE_RELEASE
 
 
 class PublisherInstallerTests(unittest.TestCase):
@@ -13,6 +13,9 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('publisher_local/context_worker.py', FILES)
         self.assertIn('publisher_local/context_audio.py', FILES)
         self.assertIn('publisher_local/local_writer.py', FILES)
+        self.assertIn('publisher_local/gemini_api.py', FILES)
+        self.assertIn('publisher_local/gemini_worker.py', FILES)
+        self.assertEqual(PUBLISHER_LOCAL_FREE_RELEASE, '98d6933234036a9badd9ef2df0cf8906e6f5a6a5')
 
 
 if __name__ == '__main__':

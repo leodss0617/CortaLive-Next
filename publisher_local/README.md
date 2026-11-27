@@ -18,3 +18,13 @@ A fila usa ~/.cortalive-publisher-local/queue.sqlite3. Para iniciar o marco de n
 A capacidade do Chromium de abrir uma página sem interface não demonstra que é possível publicar no TikTok. O projeto TikTok Uploader usa técnicas de anti-detecção e transferência de cookies de sessão; não será instalado ou utilizado para contornar restrições. A integração oficial FILE_UPLOAD dispensa nuvem mas exige elegibilidade, autorização e os requisitos de UX do TikTok. Nenhuma aprovação foi obtida. Não é um publicador automático funcional ainda.
 
 Referências: https://github.com/Jobians/playwright-termux e https://developers.tiktok.com/docs/en/content-sharing-guidelines .
+
+### Gemini (opcional, somente free tier)
+
+O Gemini fica desligado por padrão. Configure em **Configurações → Gemini gratuito**. O navegador envia a chave apenas ao motor CortaLive local autenticado; a chave fica fora do repositório em `~/.cortalive-publisher-local/gemini-private.json`, modo `0600`, dentro de diretório `0700`. A API só informa se existe uma chave e seu sufixo mascarado.
+
+Para ativar, o usuário confirma que o projeto Google não tem Cloud Billing vinculado, autoriza enviar áudio/vídeo ao Google e informa RPM/TPM/RPD vistos no AI Studio. `listModels` não verifica cobrança nem saldo. Sem qualquer limite informado, o app bloqueia a análise. No tier gratuito, o conteúdo pode ser usado pelo Google para melhorar produtos. Envie apenas clipes que você tem direito de processar.
+
+A allowlist atual contém somente `gemini-2.5-flash-lite`: a documentação oficial confirma entrada de vídeo e preço Standard gratuito; a disponibilidade real é conferida com `listModels`. O Gemini não aprova nem publica clipes. As sugestões permanecem separadas das edições até alguém escolhê-las na revisão.
+
+O worker exige a base de fusos IANA `America/Los_Angeles` para aplicar cotas diárias no horário do Pacífico. Se `zoneinfo` não carregar esse fuso, a análise fica bloqueada. O vídeo original é enviado em blocos limitados; handles são pesquisados após reinício, monitorados e removidos. A API Files também apaga arquivos após 48 horas.

@@ -300,6 +300,20 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT state FROM clips').fetchone()[0],'DELETED')
             self.assertEqual(q.db.execute('SELECT state FROM zernio_submissions').fetchone()[0],'CANCELLED')
         finally:q.db.close()
+    def test_delete_pending_gemini_clip_keeps_remote_handle_for_cleanup(self):
+        q=Queue(self.home,self.source)
+        try:
+            q.db.execute('''CREATE TABLE gemini_work(clip_id TEXT,digest TEXT,version TEXT,state TEXT,remote_name TEXT,retry_at REAL,attempts INTEGER,updated REAL,result_json TEXT,error_code TEXT,input_tokens INTEGER,output_tokens INTEGER,estimated_tokens INTEGER,PRIMARY KEY(clip_id,digest,version))''')
+            row=q.db.execute('SELECT digest FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,remote_name,updated,result_json) VALUES(?,?,'gemini-video-v1','PROCESSING','files/remote-a',1,'{}')",(self.ident,row['digest']))
+            q.db.commit()
+        finally:q.db.close()
+        self.assertTrue(ui_api.delete_local(self.ident)['ok'])
+        q=Queue(self.home,self.source)
+        try:
+            row=q.db.execute('SELECT state,remote_name,error_code,result_json FROM gemini_work').fetchone()
+            self.assertEqual((row['state'],row['remote_name'],row['error_code'],row['result_json']),('CLEANUP','files/remote-a','CLIP_DELETED',''))
+        finally:q.db.close()
     def test_delete_published_keeps_remote_history_and_limits(self):
         self.finish_audio()
         ui_api.enqueue(self.ident,self.body)

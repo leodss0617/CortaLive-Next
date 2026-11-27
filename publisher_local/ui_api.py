@@ -148,6 +148,10 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
+                has_gemini=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone()
+                if has_gemini:
+                    q.db.execute("UPDATE gemini_work SET state='CLEANUP',error_code='CLIP_DELETED',result_json='' WHERE clip_id=? AND remote_name<>''",(ident,))
+                    q.db.execute("DELETE FROM gemini_work WHERE clip_id=? AND remote_name=''",(ident,))
                 for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
@@ -297,7 +301,14 @@ def listing():
                 SELECT w.clip_id,w.state FROM context_work w
                 JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest
             """)}
+        gemini_results={}
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
+            for item in q.db.execute("SELECT clip_id,state,result_json,error_code FROM gemini_work WHERE version='gemini-video-v1'"):
+                try: result=json.loads(item['result_json']) if item['result_json'] else None
+                except (ValueError,TypeError): result=None
+                gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code']}
         for r in clips:
+            if r['id'] in gemini_results:r['gemini_analysis']=gemini_results[r['id']]
             if r['id'] not in pending:continue
             r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
             if r['id'] in cached:
@@ -409,3 +420,39 @@ def set_pause(paused):
     elif paused is False:(HOME/'pause').unlink(missing_ok=True)
     else:raise ValueError('Estado inválido.')
     return {'paused':paused}
+
+
+def gemini_status():
+    from publisher_local import gemini_api
+    status = gemini_api.public_status(HOME)
+    status['billing_state'] = 'user_confirmed_free' if status['free_project_confirmed'] else 'unknown'
+    status['usage_policy'] = 'No tier gratuito, o conteúdo enviado pode ser usado para melhorar produtos Google.'
+    try:
+        from publisher_local.gemini_worker import PACIFIC
+        status['timezone_ready'] = PACIFIC is not None
+    except Exception:
+        status['timezone_ready'] = False
+    q = Queue()
+    try:
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
+            status['queue'] = {r[0]: r[1] for r in q.db.execute('SELECT state,COUNT(*) FROM gemini_work GROUP BY state')}
+            totals = q.db.execute('SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(estimated_tokens),0) FROM gemini_work').fetchone()
+            status['usage'] = {'finished_or_attempted': totals[0], 'input_tokens_returned': totals[1], 'output_tokens_returned': totals[2], 'estimated_tokens_reserved': totals[3], 'source': 'Gemini usageMetadata plus local estimate'}
+            status['errors'] = q.db.execute("SELECT COUNT(*) FROM gemini_work WHERE error_code<>''").fetchone()[0]
+        else:
+            status['queue'] = {}; status['usage'] = {'input_tokens_returned': 0, 'output_tokens_returned': 0, 'estimated_tokens_reserved': 0, 'source': 'unknown'}; status['errors'] = 0
+    finally: q.db.close()
+    return status
+
+
+def gemini_settings(payload):
+    from publisher_local import gemini_api
+    return gemini_api.save_settings(payload, HOME)
+
+
+def gemini_test():
+    from publisher_local import gemini_api
+    status = gemini_api.public_status(HOME)
+    if not status['configured']:
+        raise ValueError('Configure uma chave no campo protegido primeiro')
+    return {'ok': True, **gemini_api.list_models(HOME)}

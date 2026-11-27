@@ -85,6 +85,18 @@
         <p id="resourceReason" class="help" role="status"></p>
         <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
       </article>
+      <article class="cloud-panel gemini-panel">
+        <div class="section-title"><div><h2>Gemini gratuito</h2><p>Análise de vídeo opcional. Desativada até você configurar e confirmar o projeto.</p></div><label class="resource-switch"><input id="geminiEnabled" type="checkbox"><span>Usar Gemini</span></label></div>
+        <label class="gemini-field">Chave de API <input id="geminiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="Insira ou substitua a chave aqui"></label>
+        <div class="gemini-consent">
+          <label><input id="geminiFreeProject" type="checkbox"> Confirmo que este projeto Google está sem Cloud Billing habilitado. O estado não pode ser verificado pela API.</label>
+          <label><input id="geminiGoogleConsent" type="checkbox"> Autorizo enviar clipes com áudio e vídeo ao Google. Enviarei apenas mídia que tenho direito de processar.</label>
+        </div>
+        <p class="help">No tier gratuito, o Google pode usar o conteúdo enviado para melhorar produtos. Consulte <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">termos e tratamento de dados</a>. As cotas são por projeto; saldo restante e faturamento não são informados pela API. Verifique seus limites no <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener">AI Studio</a>.</p>
+        <div class="gemini-quota"><label>RPM <input id="geminiRpm" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>TPM <input id="geminiTpm" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>RPD <input id="geminiRpd" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>Meta local/dia <select id="geminiGoal"><option>25</option><option>50</option><option>100</option></select></label></div>
+        <p id="geminiState" class="help" role="status">Estado Gemini desconhecido.</p>
+        <div class="gemini-actions"><button id="geminiSave" class="primary" type="button">Salvar configuração</button><button id="geminiTest" class="subtle" type="button">Testar conexão</button><button id="geminiRemove" class="subtle danger" type="button">Remover chave</button></div>
+      </article>
     </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro studio-heading"><h1>Motor na nuvem</h1><details class="studio-help"><summary aria-label="Sobre Codespaces" title="Sobre Codespaces">?</summary><div class="studio-help-body">Abra o motor no GitHub Codespaces sem procurar nas configurações. A disponibilidade depende da instância e dos limites da conta.</div></details></div>

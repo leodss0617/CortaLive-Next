@@ -585,7 +585,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
-        if path in ('/api/publisher/status','/api/publisher/options'):
+        if path in ('/api/publisher/status','/api/publisher/options','/api/publisher/gemini'):
             return self.publisher_request(path)
         if path=='/api/clip-series':
             from .clip_series import history
@@ -642,6 +642,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(503,{'error':'Configure o Publisher local primeiro'})
             if path=='/api/publisher/status' and b is None:return self.out(200,ui_api.listing())
             if path=='/api/publisher/options' and b is None:return self.out(200,ui_api.options())
+            if path=='/api/publisher/gemini' and b is None:return self.out(200,ui_api.gemini_status())
+            if path=='/api/publisher/gemini/settings' and b is not None:return self.out(200,ui_api.gemini_settings(b))
+            if path=='/api/publisher/gemini/test' and b is not None:return self.out(200,ui_api.gemini_test())
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))

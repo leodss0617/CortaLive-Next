@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.request import Request,urlopen
 
 BASE='f3581e848c46cdb49d7539a4eb1db17d0f5db2be'
+PUBLISHER_LOCAL_FREE_RELEASE='98d6933234036a9badd9ef2df0cf8906e6f5a6a5'
 PREVIOUS='469d88d8e2fbd30479d9f1290fe25f086927c2bd'
 PREVIOUS_CONTEXT='13d1206eed45b3c2c9bd48ffe46fe5165107a3a9'
 PREVIOUS_CONSERVATIVE='e58bb84a63d1a6fb3207a5ed22b3d7b724d858f2'
@@ -46,7 +47,7 @@ DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
 EXISTING=('core/engine.py','core/render_queue_v28.py','web/app.js','web/index.html','web/style.css')
-NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py')
+NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py','publisher_local/gemini_api.py','publisher_local/gemini_worker.py')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 SUP=LIVE/'scripts/termux-server.sh'
@@ -115,14 +116,14 @@ def main():
     if node:
         subprocess.run([node,'--check',str(CLONE/'web/app.js')],check=True,timeout=20)
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_refine_audio','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','publisher_local.test_clip_series','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_refine_audio','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','publisher_local.test_clip_series','publisher_local.test_gemini_api','publisher_local.test_gemini_worker','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED,PREVIOUS_VISUAL,PREVIOUS_RESOURCE_MODE,PREVIOUS_ADAPTIVE_SWAP):
+                for rev in (PUBLISHER_LOCAL_FREE_RELEASE,BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED,PREVIOUS_VISUAL,PREVIOUS_RESOURCE_MODE,PREVIOUS_ADAPTIVE_SWAP):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass

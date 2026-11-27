@@ -1,0 +1,100 @@
+import json, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from publisher_local import gemini_api as g
+
+class FakeResponse:
+    def __init__(self, status=200, body=b'{"models":[]}', headers=None):
+        self.status=status; self.body=body; self.headers=headers or {}
+    def getheader(self, name): return self.headers.get(name)
+    def read(self, size=-1): return self.body[:size] if size >= 0 else self.body
+
+class FakeConnection:
+    def __init__(self, response): self.response=response; self.calls=[]; self.closed=False
+    def request(self,*a,**kw): self.calls.append((a,kw))
+    def getresponse(self): return self.response
+    def close(self): self.closed=True
+
+class FakeUploadConnection(FakeConnection):
+    def __init__(self,response): super().__init__(response); self.sent=bytearray(); self.headers=[]
+    def putrequest(self,*args): self.calls.append(('putrequest',args))
+    def putheader(self,*args): self.headers.append(args)
+    def endheaders(self): pass
+    def send(self,data): self.sent.extend(data)
+
+class GeminiApiTests(unittest.TestCase):
+    def setUp(self): self.tmp=tempfile.TemporaryDirectory(); self.home=Path(self.tmp.name)
+    def tearDown(self): self.tmp.cleanup()
+    def config(self, **extra):
+        payload={'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':False,'free_project_confirmed':False,'google_media_consent':False,**extra}
+        return g.save_settings(payload,self.home)
+    def test_new_config_is_disabled_private_and_never_returns_key(self):
+        status=self.config()
+        p=g.secret_path(self.home)
+        self.assertEqual(p.stat().st_mode & 0o777,0o600)
+        self.assertEqual(p.parent.stat().st_mode & 0o777,0o700)
+        self.assertNotIn('api_key',status)
+        self.assertNotIn('TEST_KEY',json.dumps(status))
+        self.assertFalse(status['enabled'])
+    def test_blank_password_field_reuses_stored_key_without_returning_it(self):
+        self.config()
+        status=g.save_settings({'api_key':'','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':10000,'rpd':50},self.home)
+        self.assertTrue(status['enabled']); self.assertNotIn('api_key',status)
+        self.assertEqual(g._read_secret(self.home)['api_key'],'TEST_KEY_NOT_REAL_012345678901234567890')
+    def test_enable_requires_both_free_project_and_media_consent(self):
+        with self.assertRaises(ValueError): self.config(enabled=True,free_project_confirmed=True)
+        status=self.config(enabled=True,free_project_confirmed=True,google_media_consent=True,rpm=5,tpm=10000,rpd=50)
+        self.assertTrue(status['enabled'])
+    def test_unverified_model_rejected_and_remove_deletes_secret(self):
+        with self.assertRaises(ValueError): self.config(model='some-paid-model')
+        self.config(); g.instance_id(self.home); status=g.save_settings({'remove_key':True},self.home)
+        self.assertFalse(status['configured']); self.assertFalse(g.secret_path(self.home).exists()); self.assertTrue((self.home/'gemini-instance-id').is_file())
+    def test_models_intersect_allowlist_and_generation_method(self):
+        self.config()
+        body=json.dumps({'models':[
+          {'name':'models/gemini-2.5-flash-lite','supportedGenerationMethods':['generateContent']},
+          {'name':'models/not-allowed','supportedGenerationMethods':['generateContent']},
+          {'name':'models/gemini-2.5-pro','supportedGenerationMethods':['embedContent']}]}).encode()
+        conn=FakeConnection(FakeResponse(body=body))
+        with patch.object(g,'_connection',return_value=conn): result=g.list_models(self.home)
+        self.assertEqual(result,{'models':['gemini-2.5-flash-lite'],'compatible':True})
+        args,kw=conn.calls[0]; self.assertEqual(args[1],'/v1beta/models?pageSize=100')
+        self.assertEqual(kw['headers']['x-goog-api-key'],'TEST_KEY_NOT_REAL_012345678901234567890')
+        self.assertNotIn('TEST_KEY',args[1])
+    def test_upload_session_url_rejects_other_host_and_credentials(self):
+        for url in ('https://evil.example/upload/a','https://key@generativelanguage.googleapis.com/upload/a','http://generativelanguage.googleapis.com/upload/a','https://generativelanguage.googleapis.com.evil/upload/a'):
+            with self.assertRaises(g.GeminiError): g._session_path(url)
+        self.assertEqual(g._session_path('https://generativelanguage.googleapis.com/upload/v1beta/files?x=abc'),'/upload/v1beta/files?x=abc')
+    def test_video_upload_streams_chunks_and_validates_official_session_host(self):
+        self.config()
+        video=self.home/'sample.mp4'; video.write_bytes(b'0123456789abcdef0123456789')
+        start=FakeConnection(FakeResponse(200,b'',{'X-Goog-Upload-URL':'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session'}))
+        upload=FakeUploadConnection(FakeResponse(200,b'{"file":{"name":"files/x"}}'))
+        with patch.object(g,'CHUNK',7),patch.object(g,'_connection',side_effect=[start,upload]):
+            result=g.upload_video(video,self.home,'cortalive-'+'a'*32+'-clip-digest')
+        self.assertEqual(result['file']['name'],'files/x')
+        self.assertEqual(upload.sent,video.read_bytes())
+        self.assertNotIn(('x-goog-api-key','TEST_KEY_NOT_REAL_012345678901234567890'),upload.headers)
+        self.assertTrue(any(a=='X-Goog-Upload-Command' and b=='upload, finalize' for a,b in upload.headers))
+    def test_upload_rejects_untrusted_session_before_sending_bytes(self):
+        self.config(); video=self.home/'sample.mp4'; video.write_bytes(b'video')
+        start=FakeConnection(FakeResponse(200,b'',{'X-Goog-Upload-URL':'https://evil.example/upload/v1beta/files?token=x'}))
+        with patch.object(g,'_connection',return_value=start):
+            with self.assertRaises(g.GeminiError):g.upload_video(video,self.home,'cortalive-'+'a'*32+'-clip-digest')
+    def test_http_error_redacts_body_and_carries_retry_after(self):
+        conn=FakeConnection(FakeResponse(429,b'{"error":"do not log this"}',{'Retry-After':'37'}))
+        with self.assertRaises(g.GeminiError) as caught: g._response(conn)
+        self.assertEqual(caught.exception.code,'RATE_LIMITED'); self.assertEqual(caught.exception.retry_after,'37')
+        self.assertNotIn('do not log',str(caught.exception))
+    def test_structured_result_validates_ranges_and_candidates(self):
+        value={'titles':['Primeiro título bom','Segundo título bom','Terceiro título'], 'best_title_index':1,
+          'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo curto',
+          'quality_score':88,'engagement_score':76,'category':'jogos','main_subject':'uma corrida','summary':'A pessoa reage a uma corrida.',
+          'start_seconds':4,'end_seconds':54,'cut_incomplete':False,'speaker_distinction':'uncertain',
+          'evidence':[{'start_seconds':9,'end_seconds':12,'text':'A corrida começa','confidence':0.9}],
+          'continuity_candidate_ids':['candidate-a'],'continuity_confidence':0.4,'continuity_reason':'Tema semelhante'}
+        self.assertEqual(g.validate_analysis(value,90,['candidate-a']),value)
+        self.assertIsNone(g.validate_analysis(value,50,['candidate-a']))
+        self.assertIsNone(g.validate_analysis(value,90,[]))
+
+if __name__=='__main__': unittest.main()

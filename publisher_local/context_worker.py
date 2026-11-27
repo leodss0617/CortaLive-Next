@@ -198,14 +198,18 @@ def tick(q,now=None):
             if outcome!='SEM_PENDENCIAS':return outcome
         if (q.home/'writer.auto').is_file():
             from publisher_local.local_writer import auto_tick
-            return auto_tick(q,visible_ids)
-        return 'SEM_PENDENCIAS'
+            outcome=auto_tick(q,visible_ids)
+            if outcome!='SEM_PENDENCIAS':return outcome
+        from publisher_local.gemini_worker import tick as gemini_tick
+        return gemini_tick(q,now) or 'SEM_PENDENCIAS'
     from publisher_local.metadata import source_transcript,reusable_transcript
     # Reuse available engine speech even if the local model is absent.
     pending_visual=vision.visual_row(q,row)
     if not pending_visual and (not whisper_binary() or not MODEL.is_file()):
         duration=q.db.execute('SELECT duration FROM clips WHERE id=?',(row['id'],)).fetchone()[0]
-        if not reusable_transcript(source_transcript(q,row['id']),duration):return 'WHISPER_AUSENTE'
+        if not reusable_transcript(source_transcript(q,row['id']),duration):
+            from publisher_local.gemini_worker import tick as gemini_tick
+            return gemini_tick(q,now) or 'WHISPER_AUSENTE'
     attempts=row['attempts'] or 0
     has_blocks=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_blocks'").fetchone()
     resume=has_blocks and q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(row['id'],row['digest'])).fetchone()
