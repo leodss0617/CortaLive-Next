@@ -7,6 +7,7 @@ import itertools
 import threading
 import time
 from pathlib import Path
+from .heavy_work import WorkUnavailable
 
 _guard=threading.RLock()
 _condition=threading.Condition(_guard)
@@ -27,6 +28,19 @@ def snapshot():
         return {'current':current,'queued':len(_heap),
                 'manual_queued':sum(t[2][0]=='manual' for t in _heap),
                 'tasks':tasks}
+
+
+def _defer_unavailable_task(task, engine):
+    kind, _, ident = task[:3]
+    if kind == 'manual':
+        changed = engine.exe('UPDATE marks SET status=?,note=? WHERE id=? AND status IN ("pending","rendering")',
+                             ('pending', 'Aguardando recuperação da RAM física e da swap; marcação preservada', ident))
+        if not changed:
+            return False
+    with _condition:
+        heapq.heappush(_heap, (0 if kind == 'manual' else 10, next(_serial), task))
+        _condition.notify_all()
+    return True
 
 
 def _mark_transition(engine,mark_id,status,note,expected):
@@ -78,6 +92,30 @@ def _enqueue(priority,key,task):
         _condition.notify_all()
         return True
 
+def _release_idle_cache(engine, state, allow_current=False):
+    if not state.get('enabled') or not (state.get('safe_optimization') or state.get('pressure') == 'high'):
+        return False
+    with _condition:
+        idle = not _heap and (allow_current or _current['kind'] is None)
+    if not idle or not engine.MODEL_CACHE:
+        return False
+    with engine.TRANSCRIBE_LOCK:
+        engine.RESOURCE_MODE.release_idle_caches(engine.MODEL_CACHE.clear)
+    return True
+
+
+def _resource_watchdog():
+    while True:
+        time.sleep(15)
+        engine = _engine
+        if engine is None:
+            continue
+        try:
+            _release_idle_cache(engine, engine.RESOURCE_MODE.snapshot())
+        except Exception:
+            pass
+
+
 def start(engine):
     global _started,_engine
     with _condition:
@@ -85,6 +123,8 @@ def start(engine):
         if _started:return
         _started=True
         threading.Thread(target=_worker,name='cortalive-render-priority',
+                         daemon=True).start()
+        threading.Thread(target=_resource_watchdog,name='cortalive-memory-watchdog',
                          daemon=True).start()
 
 def schedule(job_id,completed,centers=None,lastclip=-999.,final=False):
@@ -148,7 +188,11 @@ def _worker():
         requeued=False
         try:
             from .engine import RESOURCE_MODE
-            if not RESOURCE_MODE.wait_until_ready(cancel_event):
+            def release_under_pressure(state):
+                if state['enabled'] and state['pressure'] == 'high':
+                    with e.TRANSCRIBE_LOCK:
+                        RESOURCE_MODE.release_idle_caches(e.MODEL_CACHE.clear)
+            if not RESOURCE_MODE.wait_until_ready(cancel_event, on_deferred=release_under_pressure):
                 if kind=='manual' and cancel_event.is_set():
                     _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('pending','rendering'))
                 continue
@@ -178,6 +222,11 @@ def _worker():
                 else:
                     e.exe('UPDATE marks SET status="pending",note=? WHERE id=? AND status="rendering"',
                           ('A edição foi interrompida; será tentada novamente',ident))
+        except WorkUnavailable:
+            if kind == 'manual' and cancel_event.is_set():
+                _mark_transition(e, ident, 'cancelled', 'Cancelado pelo usuário', ('pending', 'rendering'))
+            else:
+                requeued = _defer_unavailable_task(task, e)
         except Exception as exc:
             message=(str(exc).splitlines()[-1] if str(exc) else type(exc).__name__)[:200]
             if kind=='manual' and not cancel_event.is_set():
@@ -190,14 +239,7 @@ def _worker():
             except OSError:pass
         finally:
             try:
-                from .engine import RESOURCE_MODE
-                mode_state=RESOURCE_MODE.snapshot()
-                with _condition:
-                    queue_idle=not _heap
-                if mode_state['enabled'] and mode_state['safe_optimization'] and queue_idle:
-                    with e.TRANSCRIBE_LOCK:
-                        e.MODEL_CACHE.clear()
-                        import gc; gc.collect()
+                _release_idle_cache(e, e.RESOURCE_MODE.snapshot(), allow_current=True)
             except Exception:
                 pass
             with _condition:

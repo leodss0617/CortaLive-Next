@@ -510,8 +510,13 @@ function renderResourceSettings(data){
  const mode=data.resource_mode||{},render=data.render||{},current=render.current||{},own=mode.own_processes||{};
  if(by('resourceModeEnabled'))by('resourceModeEnabled').checked=mode.enabled===true;
  if(by('resourceSafeOptimization')){by('resourceSafeOptimization').checked=mode.safe_optimization===true;by('resourceSafeOptimization').disabled=mode.enabled!==true}
+ const memValue=value=>value===null||value===undefined?NaN:Number(value);
+ const ramTotal=memValue(mode.ram_total_kb),ramAvailable=memValue(mode.ram_available_kb),swapTotal=memValue(mode.swap_total_kb),swapFree=memValue(mode.swap_free_kb);
+ const ramUsed=Number.isFinite(ramTotal)&&Number.isFinite(ramAvailable)?Math.max(0,ramTotal-ramAvailable):null;
+ const swapUsed=Number.isFinite(swapTotal)&&Number.isFinite(swapFree)?Math.max(0,swapTotal-swapFree):null;
+ const pressureLabels={normal:'Normal',high:'Alta',unavailable:'Indisponível'};
  if(by('resourceMetrics')){
-  const metrics=[['RAM física',`${formatMemory(mode.ram_available_kb)} disponível / ${formatMemory(mode.ram_total_kb)}`],['Swap',`${formatMemory(mode.swap_free_kb)} livre / ${formatMemory(mode.swap_total_kb)}`],['Processos CortaLive',`${formatMemory(own.rss_kb)} RSS · ${formatMemory(own.pss_kb)} PSS`],['Capturas',`${Number(data.active_captures)||0} ativas`],['Fila de render',`${current.kind?current.kind+' em andamento':'ociosa'} · ${Number(render.queued)||0} aguardando`]];
+  const metrics=[['RAM física',`${formatMemory(ramUsed)} usada estimada · ${formatMemory(mode.ram_available_kb)} disponível`],['Swap',`${formatMemory(swapUsed)} usada · ${formatMemory(mode.swap_free_kb)} livre`],['Pressão',pressureLabels[mode.pressure]||'Indisponível'],['Processos CortaLive',`${formatMemory(own.rss_kb)} RSS · ${formatMemory(own.pss_kb)} PSS · ${formatMemory(own.swap_kb)} swap`],['Capturas',`${Number(data.active_captures)||0} ativas`],['Fila de render',`${current.kind?current.kind+' em andamento':'ociosa'} · ${Number(render.queued)||0} aguardando`]];
   by('resourceMetrics').replaceChildren(...metrics.map(([label,value])=>{const item=el('div',null,'resource-metric');item.append(el('span',label),el('strong',value));return item}));
  }
  if(by('resourceReason'))by('resourceReason').textContent=mode.deferred_reason||'Sem adiamentos por memória.';

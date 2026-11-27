@@ -45,6 +45,33 @@ class ApiStatusIdleGuardTests(unittest.TestCase):
     def test_idle_snapshot_with_persistent_current_object_is_idle(self):
         self.assertTrue(self.idle(idle_payload()))
 
+    def test_idle_snapshot_with_valid_resource_mode_remains_compatible(self):
+        payload = idle_payload()
+        payload['resource_mode'] = {
+            'enabled': True, 'safe_optimization': True, 'pressure': 'normal',
+            'deferred_reason': None, 'ram_total_kb': 8_000_000,
+            'ram_available_kb': 5_000_000, 'swap_total_kb': 8_000_000,
+            'swap_free_kb': 5_000_000, 'pswpin_pages': 10, 'pswpout_pages': 20,
+            'psi_some_avg10': 0.0, 'psi_full_avg10': 0.0,
+            'swap_in_pages_per_sec': 0.0, 'swap_out_pages_per_sec': 0.0,
+            'own_processes': {'process_count': 1, 'rss_kb': 100, 'pss_kb': 80, 'swap_kb': 20},
+        }
+        self.assertTrue(self.idle(payload))
+        payload['resource_mode']['pressure'] = 'unexpected'
+        self.assertFalse(self.idle(payload))
+
+    def test_installed_previous_resource_mode_schema_is_compatible(self):
+        payload = idle_payload()
+        payload['resource_mode'] = {
+            'enabled': True, 'safe_optimization': True, 'deferred_reason': None,
+            'ram_total_kb': 8_000_000, 'ram_available_kb': 5_000_000,
+            'swap_total_kb': 8_000_000, 'swap_free_kb': 5_000_000,
+            'own_processes': {'process_count': 1, 'rss_kb': 100, 'pss_kb': 80},
+        }
+        self.assertTrue(self.idle(payload))
+        payload['resource_mode']['unknown'] = True
+        self.assertFalse(self.idle(payload))
+
     def test_active_capture_blocks(self):
         payload = idle_payload()
         payload["active_captures"] = 1
