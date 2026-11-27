@@ -49,4 +49,4 @@
 
 - [x] Fazer smoke test isolado, sem postagem ou runtime real.
 - [x] Inspecionar diff: sem exclusões, sem mudança de guard 4 GB e sem alteração de watchdog; testes de #61 preservam as customizações.
-- [ ] Commitar e atualizar normalmente a branch do PR #61; não fazer merge nem implantação.
+- [x] Commitar e atualizar normalmente a branch do PR #61; não fazer merge nem implantação.
