@@ -10,6 +10,8 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('core/heavy_work.py', FILES)
         self.assertIn('core/resource_mode.py', FILES)
         self.assertIn('core/render_queue_v28.py', EXISTING)
+        self.assertIn('core/camera_single.py', EXISTING)
+        self.assertEqual(install_ui.PREVIOUS_GEMINI_KEY,'12f95709ea5c5e67c8451cc99c8dfb50927b43d1')
         self.assertEqual(PREVIOUS_VISUAL, '1b55b9538d45342834a978dee6c8418840ad9ea7')
         self.assertEqual(PREVIOUS_RESOURCE_MODE, '35773d223848664149e8fdd1d30881d70b406da9')
         self.assertEqual(PREVIOUS_ADAPTIVE_SWAP, '3ef9a7128274910c26147cf405a420f5fb3b35d9')
