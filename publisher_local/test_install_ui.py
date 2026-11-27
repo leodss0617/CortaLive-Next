@@ -1,5 +1,8 @@
-import unittest
-from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE, PREVIOUS_ADAPTIVE_SWAP
+import hashlib, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from publisher_local import install_ui
+from publisher_local.install_ui import FILES, EXISTING, PREVIOUS_VISUAL, PREVIOUS_RESOURCE_MODE, PREVIOUS_ADAPTIVE_SWAP, PUBLISHER_LOCAL_FREE_RELEASE
 
 
 class PublisherInstallerTests(unittest.TestCase):
@@ -13,6 +16,38 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('publisher_local/context_worker.py', FILES)
         self.assertIn('publisher_local/context_audio.py', FILES)
         self.assertIn('publisher_local/local_writer.py', FILES)
+        self.assertIn('publisher_local/gemini_api.py', FILES)
+        self.assertIn('publisher_local/gemini_worker.py', FILES)
+        self.assertIn('publisher_local/requirements-timezone.txt', FILES)
+        self.assertEqual(PUBLISHER_LOCAL_FREE_RELEASE, '98d6933234036a9badd9ef2df0cf8906e6f5a6a5')
+
+    def test_context_worker_reload_is_only_requested_when_it_was_already_active(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(install_ui,'CLONE',Path('/tmp/CortaLive-Publisher-Local')), \
+             patch.object(install_ui.subprocess,'run') as run:
+            home=Path(tmp);stop=home/'context.stop'
+            self.assertFalse(install_ui.reload_context_worker(False,home))
+            run.assert_not_called()
+            stop.touch()  # A pause set during install remains authoritative.
+            self.assertFalse(install_ui.reload_context_worker(True,home))
+            run.assert_not_called()
+            stop.unlink()
+            self.assertTrue(install_ui.reload_context_worker(True,home))
+            run.assert_called_once_with(['bash','/tmp/CortaLive-Publisher-Local/publisher_local/context_service.sh','reload'],
+                                        check=True,timeout=120)
+
+    def test_rollback_restores_new_gemini_worker_and_removes_new_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);live=root/'live';backup=root/'backup'
+            old=b'previous worker';backup_file=backup/'publisher_local/gemini_worker.py'
+            backup_file.parent.mkdir(parents=True);backup_file.write_bytes(old)
+            target=live/'publisher_local/gemini_worker.py';target.parent.mkdir(parents=True);target.write_bytes(b'candidate worker')
+            extra=live/'publisher_local/gemini_api.py';extra.parent.mkdir(parents=True,exist_ok=True);extra.write_bytes(b'new')
+            manifest={name:None for name in FILES}
+            manifest['publisher_local/gemini_worker.py']={'sha':hashlib.sha256(old).hexdigest(),'mode':0o600}
+            with patch.object(install_ui,'LIVE',live):install_ui.restore(backup,manifest)
+            self.assertEqual(target.read_bytes(),old)
+            self.assertFalse(extra.exists())
 
 
 if __name__ == '__main__':

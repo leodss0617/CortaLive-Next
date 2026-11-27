@@ -179,10 +179,15 @@ def visual_backfill(q,visible_ids):
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
-    if not audio_slot_available(q):return 'AGUARDANDO_RENDERIZACAO'
     q.scan()
     migrate_visual(q)
     retry_old_empty_results(q)
+    from publisher_local.gemini_worker import tick as gemini_tick
+    gemini=gemini_tick(q,now)
+    if gemini in ('GEMINI_VIDEO_ENVIADO','GEMINI_VIDEO_RECUPERADO','GEMINI_VIDEO_PRONTO',
+                  'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA'):
+        return gemini
+    if not audio_slot_available(q):return gemini or 'AGUARDANDO_RENDERIZACAO'
     visible_ids=source_ids(q)
     row=select(q,now,visible_ids)
     if not row:
@@ -198,14 +203,16 @@ def tick(q,now=None):
             if outcome!='SEM_PENDENCIAS':return outcome
         if (q.home/'writer.auto').is_file():
             from publisher_local.local_writer import auto_tick
-            return auto_tick(q,visible_ids)
-        return 'SEM_PENDENCIAS'
+            outcome=auto_tick(q,visible_ids)
+            if outcome!='SEM_PENDENCIAS':return outcome
+        return gemini or 'SEM_PENDENCIAS'
     from publisher_local.metadata import source_transcript,reusable_transcript
     # Reuse available engine speech even if the local model is absent.
     pending_visual=vision.visual_row(q,row)
     if not pending_visual and (not whisper_binary() or not MODEL.is_file()):
         duration=q.db.execute('SELECT duration FROM clips WHERE id=?',(row['id'],)).fetchone()[0]
-        if not reusable_transcript(source_transcript(q,row['id']),duration):return 'WHISPER_AUSENTE'
+        if not reusable_transcript(source_transcript(q,row['id']),duration):
+            return gemini or 'WHISPER_AUSENTE'
     attempts=row['attempts'] or 0
     has_blocks=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_blocks'").fetchone()
     resume=has_blocks and q.db.execute('SELECT 1 FROM context_blocks WHERE clip_id=? AND digest=? LIMIT 1',(row['id'],row['digest'])).fetchone()

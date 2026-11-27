@@ -585,12 +585,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
-        if path in ('/api/publisher/status','/api/publisher/options'):
+        if path in ('/api/publisher/status','/api/publisher/options','/api/publisher/gemini'):
             return self.publisher_request(path)
         if path=='/api/clip-series':
             from .clip_series import history
             rows = qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')
-            return self.out(200, {'series': history(rows)})
+            try:
+                from publisher_local.ui_api import accepted_sequence_links
+                links=accepted_sequence_links()
+            except Exception:links=[]
+            return self.out(200, {'series': history(rows,links)})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -642,9 +646,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(503,{'error':'Configure o Publisher local primeiro'})
             if path=='/api/publisher/status' and b is None:return self.out(200,ui_api.listing())
             if path=='/api/publisher/options' and b is None:return self.out(200,ui_api.options())
+            if path=='/api/publisher/gemini' and b is None:return self.out(200,ui_api.gemini_status())
+            if path=='/api/publisher/gemini/settings' and b is not None:return self.out(200,ui_api.gemini_settings(b))
+            if path=='/api/publisher/gemini/test' and b is not None:return self.out(200,ui_api.gemini_test())
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/sequence',path)
+            if match and b is not None:return self.out(200,ui_api.accept_sequence(match.group(1),b))
         except ValueError as e:return self.out(400,{'error':str(e)[:160]})
         except Exception:return self.out(503,{'error':'Publisher indisponível ou ocupado; tente novamente'})
         return self.out(404,{'error':'Rota não encontrada'})

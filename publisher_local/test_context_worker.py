@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from publisher_local.queue_local import Queue
-from publisher_local import context_worker as w
+from publisher_local import context_worker as w, gemini_worker, gemini_api
 
 class ContextWorkerTests(unittest.TestCase):
     def setUp(self):
@@ -17,6 +17,52 @@ class ContextWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.q.db.close()
         self.tmp.cleanup()
+    def test_existing_context_worker_routes_to_gemini_without_real_network(self):
+        from publisher_local.queue_local import digest
+        from datetime import timezone
+        (self.q.source/'clips').mkdir(parents=True)
+        video=self.q.source/'clips'/'a.mp4';video.write_bytes(b'isolation fixture')
+        sha=digest(video)
+        self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,));self.q.db.commit()
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('''CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,
+                created REAL,source_name TEXT,transcript TEXT)''')
+            db.execute("INSERT INTO clips VALUES('a','a.mp4','Título original',95,90,1,'Streamer','')")
+            db.execute('CREATE TABLE jobs(state TEXT)')
+        gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+            'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':200000,'rpd':50},self.q.home)
+        with patch.object(gemini_worker,'PACIFIC',timezone.utc), \
+             patch.object(w,'whisper_binary',return_value=None), \
+             patch.object(w,'MODEL',Path('/missing-whisper-model')), \
+             patch.object(gemini_api,'list_files',return_value=[]), \
+             patch.object(gemini_api,'list_models',return_value={'compatible':True}), \
+             patch.object(gemini_api,'upload_video',return_value={'file':{'name':'files/fake','uri':'https://generativelanguage.googleapis.com/files/fake','state':'PROCESSING'}}):
+            self.assertEqual(w.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+        self.assertEqual(self.q.db.execute("SELECT state FROM clips WHERE id='a'").fetchone()[0],'REVIEW')
+        self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'PROCESSING')
+
+    def test_gemini_upload_is_prioritized_when_local_audio_slot_is_busy(self):
+        with patch.object(self.q,'scan'), patch.object(w,'audio_slot_available',return_value=False), \
+             patch('publisher_local.gemini_worker.tick',return_value='GEMINI_VIDEO_ENVIADO') as gemini:
+            self.assertEqual(w.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+        gemini.assert_called_once_with(self.q,100)
+
+    def test_gemini_queue_skips_clips_with_existing_zernio_attempt(self):
+        from datetime import timezone
+        from publisher_local import gemini_worker
+        self.q.db.execute("INSERT INTO zernio_submissions(clip_id,digest,state) VALUES('a','hash-a','QUEUED')")
+        self.q.source.mkdir(parents=True,exist_ok=True)
+        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+            db.execute('CREATE TABLE clips(id TEXT)')
+            db.execute("INSERT INTO clips VALUES('a')")
+        self.q.db.commit()
+        with patch.object(gemini_api,'_read_secret',return_value={'enabled':True,'free_project_confirmed':True,
+             'google_media_consent':True,'model':'gemini-2.5-flash-lite','rpm':5,'tpm':200000,'rpd':50}), \
+             patch.object(gemini_worker,'PACIFIC',timezone.utc), patch.object(gemini_api,'list_files',return_value=[]), \
+             patch.object(gemini_api,'list_models',return_value={'compatible':True}), patch.object(gemini_api,'upload_video') as upload:
+            self.assertEqual(gemini_worker.tick(self.q,100),'GEMINI_SEM_PENDENCIAS')
+        upload.assert_not_called()
+
     def test_visual_fallback_resumes_without_repeating_audio(self):
         from publisher_local import visual_context as v
         from publisher_local.queue_local import digest
@@ -26,6 +72,7 @@ class ContextWorkerTests(unittest.TestCase):
         sha=digest(video)
         self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
         self.q.db.commit()
+        self.q.source.mkdir(parents=True,exist_ok=True)
         with sqlite3.connect(self.q.source/'next.sqlite3') as db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('a')")
@@ -48,6 +95,7 @@ class ContextWorkerTests(unittest.TestCase):
         sha=digest(video)
         self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
         self.q.db.commit()
+        self.q.source.mkdir(parents=True,exist_ok=True)
         with sqlite3.connect(self.q.source/'next.sqlite3') as db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('a')")
@@ -98,6 +146,7 @@ class ContextWorkerTests(unittest.TestCase):
         popen.assert_not_called()
     def test_deleted_old_entries_cannot_starve_the_only_visible_clip(self):
         self.q.source.mkdir(exist_ok=True)
+        self.q.source.mkdir(parents=True,exist_ok=True)
         with sqlite3.connect(self.q.source/'next.sqlite3') as db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('b')")
@@ -201,7 +250,7 @@ class ContextWorkerTests(unittest.TestCase):
             self.assertEqual(w.tick(self.q,100),'ANALISE_ADIADA')
             self.assertEqual(self.q.db.execute('SELECT count(*) FROM context_progress').fetchone()[0],0)
     def test_render_priority(self):
-        with patch.object(w,'audio_slot_available',return_value=False),patch.object(w,'analyze') as a:
+        with patch.object(w,'audio_slot_available',return_value=False),patch.object(self.q,'scan'),patch.object(w,'analyze') as a:
             self.assertEqual(w.tick(self.q),'AGUARDANDO_RENDERIZACAO')
             a.assert_not_called()
     def test_capture_and_reconnect_allow_audio_but_rendering_blocks(self):

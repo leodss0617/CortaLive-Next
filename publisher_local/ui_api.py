@@ -148,6 +148,10 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
+                has_gemini=q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone()
+                if has_gemini:
+                    q.db.execute("UPDATE gemini_work SET state='CLEANUP',error_code='CLIP_DELETED',result_json='' WHERE clip_id=? AND remote_name<>''",(ident,))
+                    q.db.execute("DELETE FROM gemini_work WHERE clip_id=? AND remote_name=''",(ident,))
                 for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
@@ -160,16 +164,30 @@ def audio_completion(work_state,transcript):
         return False
     return work_state in ('DONE','MANUAL') or bool(clean(transcript))
 
+def gemini_caption(result,score,duration):
+    from publisher_local.gemini_api import usable_for_review
+    if not usable_for_review(result,duration,score):return ''
+    title=result['titles'][result['best_title_index']]
+    return title+'\n'+result['caption']+'\n'+' '.join(result['hashtags'])
+
 def audio_ready(q,ident,sha):
     work=None
     transcript=''
+    clip=q.db.execute('SELECT score,duration FROM clips WHERE id=? AND digest=?',(ident,sha)).fetchone()
+    if not clip:return False
     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
         row=q.db.execute('SELECT state FROM context_work WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
         if row:work=row['state']
     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_transcripts'").fetchone():
         row=q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
         if row:transcript=row['text']
-    return audio_completion(work,transcript)
+    if audio_completion(work,transcript):return True
+    if not q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():return False
+    row=q.db.execute("SELECT result_json FROM gemini_work WHERE clip_id=? AND digest=? AND version='gemini-video-v1' AND state='DONE'",(ident,sha)).fetchone()
+    if not row:return False
+    try:result=json.loads(row['result_json'])
+    except (TypeError,ValueError):return False
+    return bool(gemini_caption(result,clip['score'],clip['duration']))
 
 def audio_progress(ready,state,progress):
     if ready:return 100
@@ -237,6 +255,79 @@ def gallery_titles(data,clips):
             if title and not generic(title,name):result[ident]=title
     return result
 
+def init_sequence_links(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS gemini_sequence_links(
+      source_id TEXT NOT NULL,candidate_id TEXT NOT NULL,source_digest TEXT NOT NULL,candidate_digest TEXT NOT NULL DEFAULT '',
+      provenance TEXT NOT NULL,evidence TEXT NOT NULL,confidence REAL NOT NULL,
+      accepted_at REAL NOT NULL,PRIMARY KEY(source_id,candidate_id))""")
+    columns={r[1] for r in db.execute('PRAGMA table_info(gemini_sequence_links)')}
+    if 'candidate_digest' not in columns:db.execute("ALTER TABLE gemini_sequence_links ADD COLUMN candidate_digest TEXT NOT NULL DEFAULT ''")
+    db.commit()
+
+def accepted_sequence_links():
+    db_path=HOME/'queue.sqlite3'
+    if not db_path.is_file():return []
+    try:
+        with contextlib.closing(sqlite3.connect(db_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+            db.row_factory=sqlite3.Row
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_sequence_links'").fetchone():return []
+            rows=db.execute("""SELECT l.source_id,l.candidate_id,l.source_digest,l.candidate_digest,
+                l.provenance,l.evidence,l.confidence FROM gemini_sequence_links l
+                JOIN clips c ON c.id=l.source_id AND c.digest=l.source_digest AND c.state<>'DELETED'
+                ORDER BY l.accepted_at""").fetchall()
+            verified=[]
+            with contextlib.closing(connect_source(SOURCE)) as source:
+                for item in rows:
+                    original=source.execute('SELECT filename FROM clips WHERE id=?',(item['source_id'],)).fetchone()
+                    candidate=source.execute('SELECT filename FROM clips WHERE id=?',(item['candidate_id'],)).fetchone()
+                    if not original or not candidate:continue
+                    try:
+                        original_digest=digest(clip_path(SOURCE,original['filename']))
+                        candidate_digest=digest(clip_path(SOURCE,candidate['filename']))
+                    except (OSError,ValueError):continue
+                    if original_digest!=item['source_digest'] or candidate_digest!=item['candidate_digest']:continue
+                    verified.append(dict(item,accepted=True))
+            return verified
+    except (OSError,sqlite3.Error):return []
+
+def accept_sequence(ident,payload):
+    if not isinstance(payload,dict) or payload.get('accept') is not True:
+        raise ValueError('Confirme manualmente o vínculo sugerido.')
+    candidate_id=payload.get('candidate_id')
+    if not isinstance(candidate_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',candidate_id) or candidate_id==ident:
+        raise ValueError('Clipe de sequência inválido.')
+    q=Queue()
+    try:
+        init_sequence_links(q.db)
+        clip=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
+        if not clip:raise ValueError('Clipe não está disponível para revisão.')
+        result_row=q.db.execute("SELECT result_json FROM gemini_work WHERE clip_id=? AND digest=? AND version='gemini-video-v1' AND state='DONE'",(ident,clip['digest'])).fetchone()
+        if not result_row:raise ValueError('Sugestão Gemini indisponível.')
+        try:result=json.loads(result_row['result_json'])
+        except (ValueError,TypeError):raise ValueError('Sugestão Gemini inválida.')
+        if not isinstance(result,dict):raise ValueError('Sugestão Gemini inválida.')
+        if candidate_id not in result.get('continuity_candidate_ids',[]) or type(result.get('continuity_confidence')) not in (int,float) or result['continuity_confidence']<0.70:
+            raise ValueError('O vínculo não tem confiança suficiente.')
+        from publisher_local.gemini_worker import _sequence_candidates
+        candidates={item['id']:item for item in _sequence_candidates(q,clip)}
+        candidate=candidates.get(candidate_id)
+        if not candidate:raise ValueError('Evidência contextual ou cronologia mudou; revise novamente.')
+        source_file=clip_path(q.source,clip['filename'])
+        if digest(source_file)!=clip['digest']:raise ValueError('Clipe principal foi alterado.')
+        with contextlib.closing(connect_source(q.source)) as source:
+            target=source.execute('SELECT filename FROM clips WHERE id=?',(candidate_id,)).fetchone()
+        if not target:raise ValueError('Clipe candidato foi removido.')
+        target_digest=digest(clip_path(q.source,target['filename']))
+        reason=str(result.get('continuity_reason') or '').strip()[:500]
+        excerpt=json.dumps({'reason':reason,'source_evidence':result.get('evidence',[]),
+                            'source_digest':clip['digest'],'candidate_id':candidate_id},ensure_ascii=False,separators=(',',':'))
+        with q.db:
+            q.db.execute("INSERT OR REPLACE INTO gemini_sequence_links(source_id,candidate_id,source_digest,candidate_digest,provenance,evidence,confidence,accepted_at) VALUES(?,?,?,?,?,?,?,?)",
+                (ident,candidate_id,clip['digest'],target_digest,'gemini-video-v1:human-accepted',excerpt,
+                 float(result['continuity_confidence']),time.time()))
+        return {'accepted':True,'source_id':ident,'candidate_id':candidate_id}
+    finally:q.db.close()
+
 def listing():
     q=Queue()
     try:
@@ -250,7 +341,8 @@ def listing():
         with contextlib.closing(connect_source(q.source)) as source:
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
             from core.clip_series import read_history,title_map,caption_for_series
-            series_titles=title_map(read_history(source))
+            init_sequence_links(q.db)
+            series_titles=title_map(read_history(source,accepted_sequence_links()))
         visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT')]
         for row in visible:
             raw=row.pop('payload',None)
@@ -297,7 +389,24 @@ def listing():
                 SELECT w.clip_id,w.state FROM context_work w
                 JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest
             """)}
+        gemini_results={}
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
+            for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1'"):
+                try: result=json.loads(item['result_json']) if item['result_json'] else None
+                except (ValueError,TypeError): result=None
+                gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code']}
         for r in clips:
+            if r['id'] in gemini_results:r['gemini_analysis']=gemini_results[r['id']]
+            ga=gemini_results.get(r['id'])
+            if ga and ga.get('state')=='DONE' and isinstance(ga.get('result'),dict):
+                try:
+                    from publisher_local.gemini_worker import _sequence_candidates
+                    candidates={item['id']:item for item in _sequence_candidates(q,r)}
+                    result=ga['result']
+                    if type(result.get('continuity_confidence')) in (int,float) and result['continuity_confidence']>=0.70:
+                        r['continuity_suggestions']=[{'id':ident,'title':candidates[ident].get('title','')}
+                            for ident in result.get('continuity_candidate_ids',[]) if ident in candidates]
+                except (OSError,sqlite3.Error,TypeError,ValueError):pass
             if r['id'] not in pending:continue
             r.update(contexts.get(r['id'],{'context':'missing','excerpt':'','caption':''}))
             if r['id'] in cached:
@@ -317,9 +426,12 @@ def listing():
             if v and (r['context']!='conservative' or v['tag']=='#Encontro'):
                 r.update(context='visual',caption=v['title']+'\n'+v['tag']+' #Clipes #Lives',excerpt=v['evidence'])
             state=work.get(r['id'])
-            r['audio_ready']=audio_completion(state,cached.get(r['id'],''))
+            ga=gemini_results.get(r['id'])
+            gemini_ok=bool(ga and ga.get('state')=='DONE' and gemini_caption(ga.get('result'),r['score'],r['duration']))
+            r['gemini_review_required']=bool(ga and ga.get('state')=='DONE' and not gemini_ok)
+            r['audio_ready']=audio_completion(state,cached.get(r['id'],'')) or gemini_ok
             if r['audio_ready']:
-                state='READY' if r['context'] in ('conservative','short_speech','visual') else 'MANUAL'
+                state='READY' if r['context'] in ('conservative','short_speech','visual','gemini') else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             p=progress.get(r['id'])
@@ -344,6 +456,10 @@ def listing():
                     from core.clip_series import caption_for_series
                     r['caption']=caption_for_series(ai_title,r.get('caption') or r.get('fallback_caption') or fallback_caption(r['source_name']))
                     r['context']='local_ai'
+            if ga and ga.get('state')=='DONE' and r['context'] not in ('conservative','short_speech','visual'):
+                automatic=gemini_caption(ga.get('result'),r['score'],r['duration'])
+                if automatic:
+                    r.update(context='gemini',caption=automatic,excerpt=ga['result'].get('summary',''))
             if r['id'] in series_titles:
                 title=series_titles[r['id']]
                 r['series_title']=title
@@ -409,3 +525,52 @@ def set_pause(paused):
     elif paused is False:(HOME/'pause').unlink(missing_ok=True)
     else:raise ValueError('Estado inválido.')
     return {'paused':paused}
+
+
+def gemini_status():
+    from publisher_local import gemini_api
+    status = gemini_api.public_status(HOME)
+    status['billing_state'] = 'user_confirmed_free' if status['free_project_confirmed'] else 'unknown'
+    status['usage_policy'] = 'No tier gratuito, o conteúdo enviado pode ser usado para melhorar produtos Google.'
+    try:
+        from publisher_local.gemini_worker import PACIFIC, TIMEZONE_INSTALL, _today_start
+        status['timezone_ready'] = PACIFIC is not None
+        status['timezone_install'] = TIMEZONE_INSTALL if PACIFIC is None else None
+    except Exception:
+        PACIFIC=None
+        _today_start=None
+        status['timezone_ready'] = False
+        status['timezone_install'] = 'python -m pip install tzdata'
+    q = Queue()
+    try:
+        usage_window={'rpm_used':0,'tpm_reserved':0,'rpd_used':None,'rpd_reset_ready':PACIFIC is not None}
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_requests'").fetchone():
+            now=time.time();model=status.get('model')
+            if model:
+                rpm,tpm=q.db.execute('SELECT COUNT(*),COALESCE(SUM(estimate),0) FROM gemini_requests WHERE model=? AND at>=?',(model,now-60)).fetchone()
+                usage_window.update(rpm_used=rpm,tpm_reserved=tpm)
+                if PACIFIC is not None:
+                    usage_window['rpd_used']=q.db.execute('SELECT COUNT(*) FROM gemini_requests WHERE model=? AND at>=?',(model,_today_start(now))).fetchone()[0]
+        status['usage_window']=usage_window
+        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
+            status['queue'] = {r[0]: r[1] for r in q.db.execute('SELECT state,COUNT(*) FROM gemini_work GROUP BY state')}
+            totals = q.db.execute('SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(estimated_tokens),0) FROM gemini_work').fetchone()
+            status['usage'] = {'finished_or_attempted': totals[0], 'input_tokens_returned': totals[1], 'output_tokens_returned': totals[2], 'estimated_tokens_reserved': totals[3], 'source': 'Gemini usageMetadata plus local estimate'}
+            status['errors'] = q.db.execute("SELECT COUNT(*) FROM gemini_work WHERE error_code<>''").fetchone()[0]
+        else:
+            status['queue'] = {}; status['usage'] = {'input_tokens_returned': 0, 'output_tokens_returned': 0, 'estimated_tokens_reserved': 0, 'source': 'unknown'}; status['errors'] = 0
+    finally: q.db.close()
+    return status
+
+
+def gemini_settings(payload):
+    from publisher_local import gemini_api
+    return gemini_api.save_settings(payload, HOME)
+
+
+def gemini_test():
+    from publisher_local import gemini_api
+    status = gemini_api.public_status(HOME)
+    if not status['configured']:
+        raise ValueError('Configure uma chave no campo protegido primeiro')
+    return {'ok': True, **gemini_api.list_models(HOME)}
