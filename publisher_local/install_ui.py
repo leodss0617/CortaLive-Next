@@ -97,6 +97,22 @@ def reload_context_worker(was_active,context_home=None):
     subprocess.run(['bash',str(CLONE/'publisher_local/context_service.sh'),'reload'],check=True,timeout=120)
     return True
 
+def wait_context_worker(timeout=30,context_home=None):
+    """The supervisor starts the worker asynchronously; verify its lock via the API."""
+    stop_flag=Path(context_home or PUB)/'context.stop'
+    deadline=time.monotonic()+timeout
+    while True:
+        if stop_flag.exists():
+            return api('/api/publisher/status')
+        try:
+            status=api('/api/publisher/status')
+            if status.get('context_service')=='ACTIVE':return status
+        except OSError:
+            pass
+        if time.monotonic()>=deadline:
+            raise RuntimeError('Worker de contexto não voltou após o reload (30s). Confira context-worker.log.')
+        time.sleep(1)
+
 def restore(backup,manifest):
     for rel in FILES:
         dst=LIVE/rel
@@ -126,7 +142,7 @@ def main():
     if node:
         subprocess.run([node,'--check',str(CLONE/'web/app.js')],check=True,timeout=20)
     # Run offline tests before stopping the motor.
-    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_refine_audio','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','publisher_local.test_clip_series','publisher_local.test_gemini_api','publisher_local.test_gemini_worker','-q'],cwd=CLONE,check=True,timeout=120)
+    subprocess.run([sys.executable,'-m','unittest','publisher_local.test_queue','publisher_local.test_background','publisher_local.test_ui_api','publisher_local.test_metadata','publisher_local.test_local_writer','publisher_local.test_refine_audio','publisher_local.test_safe_caption','publisher_local.test_context_worker','publisher_local.test_visual_context','publisher_local.test_clip_series','publisher_local.test_gemini_api','publisher_local.test_gemini_worker','publisher_local.test_install_ui','-q'],cwd=CLONE,check=True,timeout=120)
     for rel in FILES:
         p=LIVE/rel;safe_path(p)
         if p.exists():
@@ -173,12 +189,10 @@ def main():
         supervisor('start')
         context_reload_requested=reload_context_worker(context_was_active)
         api('/health',False)
-        status=api('/api/publisher/status')
+        status=wait_context_worker() if context_reload_requested else api('/api/publisher/status')
         gemini_status=api('/api/publisher/gemini')
         if not isinstance(gemini_status,dict) or 'configured' not in gemini_status:
             raise RuntimeError('Smoke autenticado de Gemini inválido.')
-        if context_reload_requested and status.get('context_service')!='ACTIVE':
-            raise RuntimeError('Worker de contexto não voltou após o reload.')
         if not isinstance(api('/api/clip-series').get('series'),list):raise RuntimeError('Histórico inválido.')
         if not isinstance(status.get('clips'),list) or not isinstance(status.get('counts'),dict):
             raise RuntimeError('Resposta da Central inválida.')
