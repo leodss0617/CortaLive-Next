@@ -294,6 +294,19 @@ let savedTab='monitor';try{const candidate=sessionStorage.getItem('cortalive.act
 function canMark(j){return ['CAPTURING','ANALYZING','RENDERING'].includes(j.state)&&Number(j.seconds)>3}
 async function mark(j){try{const r=await api('/api/jobs/'+j.id+'/mark','POST',{note:'Momento escolhido pelo usuário'});notify('★ Marcação salva! 45s antes + 45s depois; até 2min30s se continuar.');await refresh()}catch(e){notify(e.message,true)}}
 function compactName(url){try{const u=new URL(url);return u.hostname.replace('www.','')+' / '+decodeURIComponent(u.pathname.slice(1,25))}catch(e){return url}}
+function jobIdentity(job){
+ let name=job.display_name||job.streamer_name||job.channel_name||'',isVod=false;
+ try{
+  const url=new URL(job.url),segments=url.pathname.split('/').filter(Boolean).map(part=>{try{return decodeURIComponent(part)}catch(e){return part}});
+  const videoIndex=segments.findIndex(part=>['videos','video','vods','replay'].includes(part.toLowerCase()));
+  isVod=videoIndex>=0||['watch','video'].includes(segments[0]?.toLowerCase())||job.is_live===false;
+  if(!name){const userSegment=videoIndex>0?segments[videoIndex-1]:segments.find(part=>!['watch','live','embed','videos','video','vods','replay'].includes(part.toLowerCase()));name=userSegment||url.hostname.replace(/^www\./,'')}
+  const platform=({kick:'Kick',twitch:'Twitch',youtube:'YouTube',tiktok:'TikTok'})[job.platform]||job.platform||url.hostname.replace(/^www\./,'');
+  const explicit=String(job.media_type||job.stream_type||job.content_type||job.type||'').toLowerCase();
+  if(!isVod&&/\b(vod|video|replay)\b/.test(explicit))isVod=true;
+  return {name,platform,kind:isVod?'VOD':'Live'};
+ }catch(e){return {name:name||String(job.url||'Origem não identificada'),platform:job.platform||'',kind:isVod?'VOD':'Live'}}
+}
 async function cancelManualRender(taskId,button){if(!taskId)return;if(button)button.disabled=true;try{const result=await api('/api/marks/'+taskId+'/cancel','POST',{});notify(result.state==='cancelling'?'Cancelando somente esta marcação…':'Marcação cancelada.');await refresh()}catch(e){notify(e.message,true);await refresh()}finally{if(button)button.disabled=false}}
 function addRenderCancel(parent,task){if(task?.kind!=='manual'||task.cancelable!==true||!task.task_id)return;parent.append(btn('Cancelar edição','btn danger render-cancel',e=>cancelManualRender(task.task_id,e.currentTarget)))}
 function renderJobs(data){const progress=by('renderProgress');
@@ -313,7 +326,13 @@ if(progress){
  if(task.kind||queued)progress.classList.remove('hidden');
 }
 const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
-for(const j of jobs){const card=el('article',null,'job');const head=el('div',null,'jobhead');const title=el('span',j.url,'joburl');title.title=j.url;head.append(title,el('span',STATUS[j.state]||j.state,'state '+j.state));card.append(head);
+const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state));
+const groups=activeJobs.length&&historyJobs.length?[['Ativos',activeJobs],['Histórico',historyJobs]]:[[null,jobs]];
+for(const [groupLabel,groupJobs] of groups){
+ const group=groupLabel?el('section',null,'job-group'):root;
+ if(groupLabel){group.append(el('h3',groupLabel,'job-group-title'));root.append(group)}
+ for(const j of groupJobs){const card=el('article',null,'job');const head=el('div',null,'jobhead');const identity=jobIdentity(j),heading=el('div',null,'job-heading-copy');heading.append(el('strong',identity.name,'job-identity'),el('span',[identity.platform,identity.kind].filter(Boolean).join(' · '),'job-platform'));head.append(heading,el('span',STATUS[j.state]||j.state,'state '+j.state));card.append(head);
+const urlDetails=el('details',null,'job-url-details'),urlSummary=el('summary','URL completa'),urlLink=el('a',j.url);urlLink.href=j.url;urlLink.target='_blank';urlLink.rel='noopener noreferrer';urlLink.title=j.url;urlDetails.append(urlSummary,urlLink);card.append(urlDetails);
 if(j.message){if(j.state==='FAILED'||j.state==='RECONNECTING')card.append(el('p',j.message,'jobdesc'));else card.append(studioHelp('Detalhes do monitoramento',j.message,'job:'+j.id));}const foot=el('div',null,'jobfoot');foot.append(el('span',j.segments+' blocos · '+fmt(j.seconds),'stats'));
 const marks=(data.marks||[]).filter(m=>m.job_id===j.id);
 if(marks.length){
@@ -332,7 +351,8 @@ const modes=[['auto','Automático'],['single','Câmera única · acompanhar rost
 for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
 select.value=j.camera||'auto';select.disabled=!ACTIVE.includes(j.state);
 select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/camera','POST',{camera:select.value});notify('Enquadramento atualizado para os próximos cortes.')}catch(e){notify(e.message,true)}});
-layout.append(lbl,select);card.append(studioHelp('Configurar enquadramento',layout,'layout:'+j.id));root.append(card)}
+layout.append(lbl,select);card.append(studioHelp('Configurar enquadramento',layout,'layout:'+j.id));group.append(card)}
+}
 }
 function liveEmbed(j){try{const u=new URL(j.url),host=u.hostname.toLowerCase();const segs=u.pathname.split('/').filter(Boolean), first=segs[0]||'';
 if(j.platform==='kick'&&first&&/^[\w-]+$/.test(first))return 'https://player.kick.com/'+encodeURIComponent(first)+'?muted=false';
