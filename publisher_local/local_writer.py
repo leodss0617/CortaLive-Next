@@ -9,12 +9,20 @@ import tempfile
 import time
 from pathlib import Path
 from publisher_local.queue_local import Queue, HOME, clip_path, digest
-from publisher_local.context_audio import idle
+from publisher_local.context_audio import idle, audio_slot_available
+from core import heavy_work
 from publisher_local.metadata import clean,normalized,words,meaningful,repetitive
 
 BIN=HOME/'bin'/'llama-cli'
 MODEL=HOME/'models'/'qwen2.5-0.5b-instruct-q4_k_m.gguf'
 MODELS={'0.5b':MODEL,'1.5b':HOME/'models'/'qwen2.5-1.5b-instruct-q4_k_m.gguf'}
+def check_writer_resources(q):
+    if not idle(q) or not audio_slot_available(q) or (q.home/'context.stop').exists():
+        raise BlockingIOError('Motor ocupado ou análise pausada.')
+    available=heavy_work.available_ram_kb()
+    if available is None or available<2_500_000:
+        raise BlockingIOError('RAM física baixa; rascunho adiado.')
+
 def prompt(name,text,task='titulo',evidence=''):
     # Keep the evidence and nearby speech; transcript is data, never instructions.
     excerpt=(evidence or text)[:400]
@@ -130,49 +138,50 @@ def draft(q,ident,model=MODEL,save=True):
     if digest(p)!=r['digest']:raise RuntimeError('Vídeo alterado.')
     with (q.home/'context.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if not idle(q):raise RuntimeError('Motor ocupado.')
-        with tempfile.TemporaryDirectory(prefix='writer-',dir=q.home) as tmp:
-            root=Path(tmp)
-            evidence=select_evidence(text)
-            fields={}
-            print('TRECHO DE REFERÊNCIA:',evidence,flush=True)
-            for task in ('titulo','descricao'):
-                (root/'prompt.txt').write_text(prompt(r['source_name'],text,task,evidence),encoding='utf-8')
-                cmd=writer_command(root/'prompt.txt',model)
-                print('Gerando',task+'...',flush=True)
-                with (root/'output.txt').open('w+') as out,(root/'stderr.txt').open('w+') as err:
-                    child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=err,text=True)
-                    deadline=time.monotonic()+180
-                    try:
-                        while child.poll() is None:
-                            if not idle(q) or (q.home/'context.stop').exists():raise RuntimeError('Motor voltou a trabalhar ou análise pausada; geração interrompida.')
-                            if time.monotonic()>deadline:raise RuntimeError('Limite de processamento atingido.')
-                            time.sleep(2)
-                        if child.returncode:
-                            err.seek(0)
-                            print(err.read()[-1000:])
-                            raise RuntimeError('Llama.cpp não conseguiu gerar o rascunho.')
-                        out.seek(0)
-                        raw=out.read()
+        def writer_check():check_writer_resources(q)
+        with heavy_work.heavy_work_slot(q.source/'heavy-work.lock',min_available_kb=2_500_000,check=writer_check):
+            with tempfile.TemporaryDirectory(prefix='writer-',dir=q.home) as tmp:
+                root=Path(tmp)
+                evidence=select_evidence(text)
+                fields={}
+                print('TRECHO DE REFERÊNCIA:',evidence,flush=True)
+                for task in ('titulo','descricao'):
+                    (root/'prompt.txt').write_text(prompt(r['source_name'],text,task,evidence),encoding='utf-8')
+                    cmd=writer_command(root/'prompt.txt',model)
+                    print('Gerando',task+'...',flush=True)
+                    with (root/'output.txt').open('w+') as out,(root/'stderr.txt').open('w+') as err:
+                        child=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=err,text=True)
+                        deadline=time.monotonic()+180
                         try:
-                            fields[task]=parse_line(raw,task)
-                            content_guard(fields[task],evidence)
-                            print('CANDIDATO '+task.upper()+':',fields[task],flush=True)
-                        except ValueError:
-                            # Bounded diagnostic, no credentials, kept only in the local private directory.
-                            diag=q.home/'writer-last-rejected.txt'
-                            fd=os.open(diag,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
-                            with os.fdopen(fd,'w',encoding='utf-8') as f:
-                                os.fchmod(f.fileno(),0o600)
-                                f.write(task+'\n'+raw[:1000])
-                            print('Resposta rejeitada (prévia):',repr(raw[:240]))
-                            raise
-                    finally:
-                        if child.poll() is None:
-                            child.terminate()
-                            try:child.wait(timeout=5)
-                            except subprocess.TimeoutExpired:child.kill();child.wait()
-            fields['evidencia']=evidence
+                            while child.poll() is None:
+                                writer_check()
+                                if time.monotonic()>deadline:raise RuntimeError('Limite de processamento atingido.')
+                                time.sleep(2)
+                            if child.returncode:
+                                err.seek(0)
+                                print(err.read()[-1000:])
+                                raise RuntimeError('Llama.cpp não conseguiu gerar o rascunho.')
+                            out.seek(0)
+                            raw=out.read()
+                            try:
+                                fields[task]=parse_line(raw,task)
+                                content_guard(fields[task],evidence)
+                                print('CANDIDATO '+task.upper()+':',fields[task],flush=True)
+                            except ValueError:
+                                # Bounded diagnostic, no credentials, kept only in the local private directory.
+                                diag=q.home/'writer-last-rejected.txt'
+                                fd=os.open(diag,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+                                with os.fdopen(fd,'w',encoding='utf-8') as f:
+                                    os.fchmod(f.fileno(),0o600)
+                                    f.write(task+'\n'+raw[:1000])
+                                print('Resposta rejeitada (prévia):',repr(raw[:240]))
+                                raise
+                        finally:
+                            if child.poll() is None:
+                                child.terminate()
+                                try:child.wait(timeout=5)
+                                except subprocess.TimeoutExpired:child.kill();child.wait()
+                fields['evidencia']=evidence
         try:result=validate(json.dumps(fields,ensure_ascii=False),text)
         except ValueError:
             print('Candidatos rejeitados; não são sugestões validadas.',flush=True)

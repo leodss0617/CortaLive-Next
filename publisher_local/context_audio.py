@@ -9,7 +9,8 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from publisher_local.queue_local import Queue,HOME,clip_path,digest,connect_source,audio_render_busy
+from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source,audio_render_busy
+from core.heavy_work import available_ram_kb,heavy_work_slot
 from publisher_local.metadata import context_map,meaningful,usable_segment,normalized,words,repetitive,clean,usable_fragments,source_transcript,reusable_transcript
 from publisher_local.zernio_send import init_submissions
 
@@ -37,21 +38,29 @@ class AnalysisDeferred(RuntimeError):
     pass
 
 def guarded_run(cmd,timeout,check):
-    check()
-    with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as child:
-        deadline=time.monotonic()+timeout
-        try:
-            while child.poll() is None:
-                check()
-                if time.monotonic()>=deadline:raise subprocess.TimeoutExpired(cmd,timeout)
-                time.sleep(1)
-            if child.returncode:raise subprocess.CalledProcessError(child.returncode,cmd)
-            check()
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=3)
-                except subprocess.TimeoutExpired:child.kill();child.wait()
+    def guarded_check():
+        check()
+        available=available_ram_kb()
+        if available is None or available<2_500_000:
+            raise AnalysisDeferred('RAM física baixa; análise adiada para priorizar o motor.')
+    guarded_check()
+    with heavy_work_slot(SOURCE/'heavy-work.lock',min_available_kb=2_500_000,check=guarded_check):
+        with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as child:
+            deadline=time.monotonic()+timeout
+            try:
+                while child.poll() is None:
+                    guarded_check()
+                    if time.monotonic()>=deadline:raise subprocess.TimeoutExpired(cmd,timeout)
+                    time.sleep(1)
+                if child.returncode:raise subprocess.CalledProcessError(child.returncode,cmd)
+                guarded_check()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:child.wait(timeout=3)
+                    except subprocess.TimeoutExpired:child.kill();child.wait()
+                import gc
+                gc.collect()
 
 def save_progress(q,row,done,total,phase):
     q.db.execute("""CREATE TABLE IF NOT EXISTS context_progress(
@@ -83,6 +92,7 @@ def analyze(q,ident,stop=None):
     init_submissions(q.db)
     def check():
         if stop is not None and stop():raise AnalysisDeferred('Análise pausada.')
+        if not idle(q):raise AnalysisDeferred('Captura ativa; análise adiada para priorizar o motor.')
         if not audio_slot_available(q):raise AnalysisDeferred('Renderização de cortes ativa; análise adiada.')
         if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone():
             raise AnalysisDeferred('Clipe já aprovado; análise adiada.')

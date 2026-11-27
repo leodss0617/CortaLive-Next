@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+from .heavy_work import heavy_work_slot
 
 ROOT=Path(__file__).resolve().parent.parent
 ASSETS=ROOT/'assets' # v221-upper-logo
@@ -346,7 +347,7 @@ def make_ass(lines,path):
 def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
-    with RENDER_LOCK:
+    with RENDER_LOCK, heavy_work_slot(DATA/'heavy-work.lock', blocking=True):
         if cancel_event is not None and cancel_event.is_set():return None
         cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
