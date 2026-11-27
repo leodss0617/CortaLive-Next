@@ -21,6 +21,21 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('publisher_local/requirements-timezone.txt', FILES)
         self.assertEqual(PUBLISHER_LOCAL_FREE_RELEASE, '98d6933234036a9badd9ef2df0cf8906e6f5a6a5')
 
+    def test_context_worker_reload_is_only_requested_when_it_was_already_active(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(install_ui,'CLONE',Path('/tmp/CortaLive-Publisher-Local')), \
+             patch.object(install_ui.subprocess,'run') as run:
+            home=Path(tmp);stop=home/'context.stop'
+            self.assertFalse(install_ui.reload_context_worker(False,home))
+            run.assert_not_called()
+            stop.touch()  # A pause set during install remains authoritative.
+            self.assertFalse(install_ui.reload_context_worker(True,home))
+            run.assert_not_called()
+            stop.unlink()
+            self.assertTrue(install_ui.reload_context_worker(True,home))
+            run.assert_called_once_with(['bash','/tmp/CortaLive-Publisher-Local/publisher_local/context_service.sh','reload'],
+                                        check=True,timeout=120)
+
     def test_rollback_restores_new_gemini_worker_and_removes_new_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);live=root/'live';backup=root/'backup'

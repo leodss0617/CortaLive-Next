@@ -91,6 +91,12 @@ def write(p,b,mode):
 def supervisor(cmd):
     subprocess.run(['bash',str(SUP),cmd],check=True,timeout=45)
 
+def reload_context_worker(was_active,context_home=None):
+    stop_flag=Path(context_home or (Path.home()/'.cortalive-publisher-local'))/'context.stop'
+    if not was_active or stop_flag.exists():return False
+    subprocess.run(['bash',str(CLONE/'publisher_local/context_service.sh'),'reload'],check=True,timeout=120)
+    return True
+
 def restore(backup,manifest):
     for rel in FILES:
         dst=LIVE/rel
@@ -165,12 +171,13 @@ def main():
         for rel,b in candidate.items():
             write(LIVE/rel,b,manifest[rel]['mode'] if manifest[rel] else 0o600)
         supervisor('start')
+        context_reload_requested=reload_context_worker(context_was_active)
         api('/health',False)
         status=api('/api/publisher/status')
         gemini_status=api('/api/publisher/gemini')
         if not isinstance(gemini_status,dict) or 'configured' not in gemini_status:
             raise RuntimeError('Smoke autenticado de Gemini inválido.')
-        if context_was_active and status.get('context_service')!='ACTIVE':
+        if context_reload_requested and status.get('context_service')!='ACTIVE':
             raise RuntimeError('Worker de contexto não voltou após o reload.')
         if not isinstance(api('/api/clip-series').get('series'),list):raise RuntimeError('Histórico inválido.')
         if not isinstance(status.get('clips'),list) or not isinstance(status.get('counts'),dict):
