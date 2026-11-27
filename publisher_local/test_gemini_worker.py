@@ -1,4 +1,4 @@
-import json, sqlite3, tempfile, unittest
+import json, sqlite3, tempfile, time, unittest
 from datetime import timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -17,7 +17,7 @@ class GeminiWorkerTests(unittest.TestCase):
  def enable(self):
   return api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':200000,'rpd':50},self.home)
  def response(self):
-  value={'titles':['Título recomendado número um','Outro título recomendado','Terceira opção contextual'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo factual','quality_score':88,'engagement_score':72,'category':'games','main_subject':'corrida','summary':'Uma corrida aparece.','start_seconds':2,'end_seconds':80,'cut_incomplete':False,'speaker_distinction':'uncertain','evidence':[{'start_seconds':3,'end_seconds':5,'text':'Início da corrida','confidence':0.8}],'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':'Sem candidatos enviados'}
+  value={'titles':['Título recomendado número um','Outro título recomendado','Terceira opção contextual'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo factual','quality_score':88,'engagement_score':72,'category':'games','main_subject':'corrida','summary':'Uma corrida aparece.','start_seconds':2,'end_seconds':80,'cut_incomplete':False,'speaker_distinction':'uncertain','evidence':[{'start_seconds':3,'end_seconds':5,'text':'Início da corrida','confidence':0.9},{'start_seconds':77,'end_seconds':79,'text':'Fim da corrida','confidence':0.9}],'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':'Sem candidatos enviados'}
   return {'candidates':[{'content':{'parts':[{'text':json.dumps(value,ensure_ascii=False)}]}}],'usageMetadata':{'promptTokenCount':12000,'candidatesTokenCount':400}}
  def test_reconcile_deletes_only_this_install_orphan_files(self):
   worker.init(self.q); ident='a'*32
@@ -71,6 +71,12 @@ class GeminiWorkerTests(unittest.TestCase):
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file') as delete:
    self.assertEqual(worker.tick(self.q,113),'GEMINI_LIMPEZA');delete.assert_called_once()
   self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'FAILED')
+ def test_retry_after_is_not_shortened_to_one_hour(self):
+  self.assertEqual(worker._retry_delay('7200',1),7200)
+  import email.utils
+  prescribed=email.utils.formatdate(time.time()+7200,usegmt=True)
+  self.assertGreaterEqual(worker._retry_delay(prescribed,1),7198)
+
  def test_429_honors_retry_after_without_reupload_or_model_rotation(self):
   self.enable()
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
@@ -84,9 +90,24 @@ class GeminiWorkerTests(unittest.TestCase):
    self.assertEqual(worker.tick(self.q,130),'GEMINI_COTA_PAUSA');generate.assert_not_called()
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}),patch.object(api,'generate_content',return_value=self.response()):
    self.assertEqual(worker.tick(self.q,148),'GEMINI_ANALISE_PRONTA')
+ def test_pause_after_upload_finalization_deletes_remote_file(self):
+  from datetime import timezone
+  self.enable();worker.init(self.q)
+  with sqlite3.connect(self.source/'next.sqlite3') as db:db.execute("INSERT INTO clips VALUES('clip-a')")
+  def upload(*args,**kwargs):
+   kwargs['check']()
+   (self.home/'context.stop').touch()
+   return {'file':{'name':'files/finalized','uri':'https://generativelanguage.googleapis.com/files/finalized','state':'PROCESSING'}}
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]), \
+       patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=upload), \
+       patch.object(api,'delete_file') as delete:
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_PAUSADO')
+  delete.assert_called_once_with('files/finalized',self.home)
+  self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'PENDING')
+
  def test_technical_failure_keeps_original_clip_and_deduplicates_retry(self):
   self.enable();calls=[]
-  def fail_upload(*args):
+  def fail_upload(*args,**kwargs):
    calls.append(args[0]);raise api.GeminiError('NETWORK_ERROR')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),\
        patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=fail_upload):
@@ -141,6 +162,19 @@ class GeminiWorkerTests(unittest.TestCase):
     ('clip-other-topic','job-a','Streamer','kick','stream-a','channel-a','conn-a',180,90,4,'Receita de bolo chocolate','Misture farinha açúcar chocolate manteiga ovos e asse no forno.')]
    db.executemany('INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',rows)
   self.assertEqual(worker._candidate_ids(self.q,{'id':'clip-a'}),['clip-b'])
+
+ def test_sequence_candidates_include_unmatched_continuation_suggestions(self):
+  with sqlite3.connect(self.source/'next.sqlite3') as db:
+   db.execute('DROP TABLE clips')
+   db.execute('''CREATE TABLE clips(id TEXT,job_id TEXT,source_name TEXT,source_platform TEXT,
+      source_stream_id TEXT,source_channel_id TEXT,sequence_connection TEXT,sequence_start REAL,
+      duration REAL,created REAL,title TEXT,transcript TEXT)''')
+   rows=[
+    ('clip-a','job-a','Streamer','kick','stream-a','channel-a','conn-a',0,90,1,'Resgate do cachorro perdido','Resgate do cachorro perdido na floresta, encontramos pegadas perto da ponte.'),
+    ('clip-next','job-a','Streamer','kick','stream-a','channel-a','conn-a',140,90,2,'Resgate do cachorro perdido','Resgate do cachorro perdido seguimos pegadas pela ponte na floresta.'),
+    ('clip-final','job-a','Streamer','kick','stream-a','channel-a','conn-a',500,90,3,'Resgate do cachorro perdido','Resgate do cachorro perdido seguimos pegadas pela ponte na floresta.')]
+   db.executemany('INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+  self.assertEqual(worker._candidate_ids(self.q,{'id':'clip-a'}),['clip-next'])
 
  def test_pacific_timezone_uses_termux_iana_file_and_fails_closed(self):
   from zoneinfo import ZoneInfoNotFoundError

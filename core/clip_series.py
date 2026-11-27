@@ -98,7 +98,7 @@ def base_title(group):
                           ' '.join(row['title'].split()),flags=re.I)[:160]
     return 'Momento da transmissão'
 
-def history(rows):
+def history(rows,accepted_links=()):
     series=[]
     group=[]
     def finish():
@@ -120,22 +120,35 @@ def history(rows):
                 not isfinite(row['duration']) or row['duration']<=0):continue
         except (TypeError,KeyError):continue
         valid.append(row)
+    accepted=set()
+    for link in accepted_links or ():
+        if not isinstance(link,dict):continue
+        a,b=link.get('source_id'),link.get('candidate_id')
+        evidence_text=link.get('evidence')
+        if (isinstance(a,str) and isinstance(b,str) and a!=b and
+            link.get('accepted') is True and link.get('provenance')=='gemini-video-v1:human-accepted' and
+            type(link.get('confidence')) in (int,float) and isfinite(link['confidence']) and link['confidence']>=0.70 and
+            isinstance(evidence_text,str) and evidence_text.strip()):
+            accepted.add((a,b));accepted.add((b,a))
     for row in sorted(valid,key=lambda r:(capture_key(r),r['sequence_start'],r['id'])):
         if group:
             previous=group[-1]
             gap=row['sequence_start']-previous['sequence_start']-previous['duration']
-            if capture_key(previous)!=capture_key(row) or not continues(previous,row,gap):
+            accepted_pair=(previous['id'],row['id']) in accepted
+            accepted_continuation=(accepted_pair and -8<=gap<=300 and row['duration']+gap>5
+                                   and not ending(previous) and evidence(previous,row))
+            if capture_key(previous)!=capture_key(row) or not continues(previous,row,gap) and not accepted_continuation:
                 finish()
                 group=[]
         group.append(row)
     finish()
     return sorted(series,key=lambda entry:max(c['created'] for c in entry['clips']),reverse=True)
 
-def read_history(conn):
+def read_history(conn,accepted_links=()):
     cols={r[1] for r in conn.execute('PRAGMA table_info(clips)')}
     if not {'sequence_start','sequence_connection','job_id'}<=cols:
         return []
-    return history(conn.execute('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL'))
+    return history(conn.execute('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL'),accepted_links)
 
 def title_map(series):
     return {c['id']:c['series_title'] for story in series for c in story['clips']}

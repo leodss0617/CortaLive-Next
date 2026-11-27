@@ -1,5 +1,5 @@
 """Crash-tolerant, opt-in one-video-at-a-time Gemini analysis queue."""
-import contextlib, email.utils, json, os, random, re, sqlite3, time
+import contextlib, email.utils, json, math, os, random, re, sqlite3, time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -43,6 +43,8 @@ def init(q):
       estimate INTEGER NOT NULL,clip_id TEXT NOT NULL,result TEXT NOT NULL DEFAULT 'RESERVED');
       CREATE INDEX IF NOT EXISTS gemini_requests_at ON gemini_requests(at);''')
     q.db.execute('CREATE TABLE IF NOT EXISTS gemini_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+    from publisher_local.zernio_send import init_submissions
+    init_submissions(q.db)
     q.db.commit()
 
 def _today_start(now):
@@ -51,9 +53,9 @@ def _today_start(now):
 
 def _retry_delay(value,attempts):
     if value:
-        try:return max(1,min(3600,int(value)))
+        try:return max(1,int(value))
         except (TypeError,ValueError):
-            try:return max(1,min(3600,int(email.utils.parsedate_to_datetime(value).timestamp()-time.time())))
+            try:return max(1,int(email.utils.parsedate_to_datetime(value).timestamp()-time.time()))
             except (TypeError,ValueError,OverflowError):pass
     return min(900,60*(2**max(0,attempts-1)))+random.uniform(0,5)
 
@@ -84,29 +86,38 @@ def _current(q,row):
     except sqlite3.Error:return False
 
 def _sequence_candidates(q,row):
-    from core.clip_series import history
+    """Offer evidence-backed neighboring clips, including clips not yet grouped."""
+    from core.clip_series import capture_key, evidence, norm
     try:
         with contextlib.closing(connect_source(q.source)) as db:
             cols={r[1] for r in db.execute('PRAGMA table_info(clips)')}
             required={'id','job_id','source_name','sequence_connection','sequence_start','duration','title','transcript'}
             if not required<=cols:return []
             rows=[dict(r) for r in db.execute('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')]
-        from core.clip_series import norm
-        streamer=norm(next((r.get('source_name') for r in rows if r.get('id')==row['id']),''))
+        current=next((r for r in rows if r.get('id')==row['id']),None)
+        if not current:return []
+        streamer=norm(current.get('source_name'))
         if not streamer or streamer in ('clipe','origem nao identificada'):return []
-        series=history(rows)
-        for story in series:
-            members=story['clips']
-            if any(c['id']==row['id'] for c in members):
-                return [{'id':c['id'],'title':str(c.get('title') or '')[:160],
-                         'source_name':str(c.get('source_name') or '')[:70],
-                         'sequence_start':float(c['sequence_start']),
-                         'duration':float(c['duration']),
-                         'context':str(c.get('transcript') or '')[:500]}
-                        for c in members if c['id']!=row['id']
-                        and isinstance(c.get('id'),str) and re.fullmatch(r'[A-Za-z0-9_-]{1,80}',c['id'])][:3]
-    except (OSError, sqlite3.Error, TypeError, ValueError):return []
-    return []
+        start=float(current['sequence_start']); duration=float(current['duration'])
+        if not math.isfinite(start) or start<0 or not math.isfinite(duration) or duration<=0:return []
+        choices=[]
+        for candidate in rows:
+            ident=candidate.get('id')
+            if ident==row['id'] or not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',ident):continue
+            if capture_key(candidate)!=capture_key(current):continue
+            other_start=float(candidate['sequence_start']); other_duration=float(candidate['duration'])
+            if not math.isfinite(other_start) or other_start<0 or not math.isfinite(other_duration) or other_duration<=0:continue
+            gap=other_start-(start+duration) if other_start>=start else start-(other_start+other_duration)
+            if not 0<=gap<=300:continue
+            if not evidence(current,candidate):continue
+            choices.append((gap,other_start,ident,candidate))
+        choices.sort(key=lambda x:(x[0],x[1],x[2]))
+        return [{'id':ident,'title':str(c.get('title') or '')[:160],
+                 'source_name':str(c.get('source_name') or '')[:70],
+                 'sequence_start':float(c['sequence_start']),'duration':float(c['duration']),
+                 'context':str(c.get('transcript') or '')[:500]}
+                for _,_,ident,c in choices[:3]]
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):return []
 
 def _candidate_ids(q,row):
     return [item['id'] for item in _sequence_candidates(q,row)]
@@ -157,19 +168,26 @@ def tick(q,now=None):
     # Cleanup handles persisted before a crash, even when analysis is disabled.
     cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' ORDER BY updated LIMIT 1").fetchone()
     if cleanup:
-        try: api.delete_file(cleanup['remote_name'],q.home); q.db.execute("UPDATE gemini_work SET state=CASE WHEN error_code='CLIP_DELETED' THEN 'CANCELLED' WHEN result_json<>'' THEN 'DONE' ELSE 'FAILED' END WHERE clip_id=? AND digest=? AND version=?",(cleanup['clip_id'],cleanup['digest'],VERSION)); q.db.commit()
+        try:
+            try: api.delete_file(cleanup['remote_name'],q.home)
+            except api.GeminiError as e:
+                if e.code!='NOT_FOUND':raise
+            q.db.execute("UPDATE gemini_work SET state=CASE WHEN error_code='CLIP_DELETED' THEN 'CANCELLED' WHEN result_json<>'' THEN 'DONE' ELSE 'FAILED' END WHERE clip_id=? AND digest=? AND version=?",(cleanup['clip_id'],cleanup['digest'],VERSION)); q.db.commit()
         except api.GeminiError: return 'GEMINI_LIMPEZA_PENDENTE'
         return 'GEMINI_LIMPEZA'
     try: cfg=api._read_secret(q.home)
     except api.GeminiError:return None
     if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True):return None
+    if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
     if PACIFIC is None:return 'GEMINI_FUSO_PACIFICO_INDISPONIVEL'
     cooldown=q.db.execute("SELECT value FROM gemini_meta WHERE key='cooldown_until'").fetchone()
     if cooldown and float(cooldown['value'])>now:return 'GEMINI_COTA_PAUSA'
     try:_reconcile(q,q.home,now)
     except api.GeminiError:return 'GEMINI_RECONCILIACAO_PENDENTE'
     if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
-    rows=q.db.execute("SELECT * FROM clips WHERE state IN ('REVIEW','READY') ORDER BY created,id").fetchall()
+    rows=q.db.execute("""SELECT * FROM clips c WHERE c.state IN ('REVIEW','READY')
+        AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
+        ORDER BY c.created,c.id""").fetchall()
     row=None; work=None
     for candidate in rows:
         old=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(candidate['id'],candidate['digest'],VERSION)).fetchone()
@@ -196,7 +214,25 @@ def tick(q,now=None):
             if not recovered:
                 models=api.list_models(q.home)
                 if not models.get('compatible'):_save(q,row,'FAILED',now,error='NO_FREE_COMPATIBLE_MODEL');return 'GEMINI_MODELO_INDISPONIVEL'
-                upload=api.upload_video(video,q.home,display); remote=upload.get('file',{})
+                def check_upload():
+                    if (q.home/'context.stop').exists():raise api.GeminiError('PAUSED')
+                    if not _current(q,row):raise api.GeminiError('CLIP_DELETED')
+                    if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=?',(row['id'],)).fetchone():
+                        raise api.GeminiError('CLIP_ALREADY_SUBMITTED')
+                rate=int(cfg.get('upload_kib_per_second',512))*1024
+                upload=api.upload_video(video,q.home,display,bytes_per_second=rate,check=check_upload); remote=upload.get('file',{})
+                try:check_upload()
+                except api.GeminiError as e:
+                    name=remote.get('name')
+                    try:
+                        if name:api.delete_file(name,q.home)
+                    except api.GeminiError as cleanup_error:
+                        if cleanup_error.code!='NOT_FOUND':
+                            _save(q,row,'CLEANUP',now,remote=name or '',error='CLIP_DELETED' if e.code=='CLIP_DELETED' else e.code)
+                            return 'GEMINI_LIMPEZA_PENDENTE'
+                    if e.code=='PAUSED':_save(q,row,'PENDING',now,error='PAUSED');return 'GEMINI_PAUSADO'
+                    _save(q,row,'CANCELLED',now,error=e.code)
+                    return 'GEMINI_CLIPE_INDISPONIVEL' if e.code=='CLIP_DELETED' else 'GEMINI_JA_ENVIADO'
             if not remote.get('name') or not remote.get('uri'):_save(q,row,'FAILED',now,error='UPLOAD_RESPONSE_INVALID');return 'GEMINI_UPLOAD_INVALIDO'
             if not _current(q,row):
                 try: api.delete_file(remote['name'],q.home)
@@ -227,6 +263,13 @@ def tick(q,now=None):
         return 'GEMINI_AGUARDANDO'
     except api.GeminiError as e:
         remote=work['remote_name'] if work else ''
+        if e.code=='PAUSED':
+            if remote:_save(q,row,'PROCESSING',now,remote=remote,retry=now+POLL_SECONDS)
+            return 'GEMINI_PAUSADO'
+        if e.code in ('CLIP_DELETED','CLIP_ALREADY_SUBMITTED'):
+            if remote:_save(q,row,'CLEANUP',now,remote=remote,error='CLIP_DELETED' if e.code=='CLIP_DELETED' else 'CLIP_ALREADY_SUBMITTED')
+            else:_save(q,row,'CANCELLED',now,error=e.code)
+            return 'GEMINI_CLIPE_INDISPONIVEL' if e.code=='CLIP_DELETED' else 'GEMINI_JA_ENVIADO'
         attempts=(work['attempts']+1 if work else 1)
         if e.code=='RATE_LIMITED':
             delay=_retry_delay(e.retry_after,attempts);q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('cooldown_until',?)",(str(now+delay),));q.db.commit()

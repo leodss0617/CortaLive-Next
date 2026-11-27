@@ -22,6 +22,18 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual([c['series_title'] for c in s['clips']],[
             'Resgate do cachorro perdido — Parte 1','Resgate do cachorro perdido — Parte 2',
             'Resgate do cachorro perdido — Parte 3 (Final)'])
+    def test_explicit_evidence_backed_link_adds_gap_neighbor_only_after_acceptance(self):
+        first=clip(1,0)
+        second=clip(2,140)
+        self.assertEqual(history([first,second]),[])
+        accepted={'source_id':'1','candidate_id':'2','accepted':True,
+                  'provenance':'gemini-video-v1:human-accepted','confidence':0.85,
+                  'evidence':'Shared rescue topic and transcript evidence.'}
+        self.assertEqual(len(history([first,second],[accepted])),1)
+        self.assertEqual(history([first,second],[dict(accepted,evidence='')]),[])
+        self.assertEqual(history([first,second],[dict(accepted,provenance='manual')]),[])
+        self.assertEqual(history([first,clip(2,140,job='another-live')],[accepted]),[])
+
     def test_no_false_final_on_negation_or_continued_speech(self):
         for suffix in (' Não acabou a história.', ' Acabou a história? E agora vamos continuar.',
                        ' Quando acabou a história.'):

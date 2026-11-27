@@ -61,6 +61,13 @@ class GeminiApiTests(unittest.TestCase):
         args,kw=conn.calls[0]; self.assertEqual(args[1],'/v1beta/models?pageSize=100')
         self.assertEqual(kw['headers']['x-goog-api-key'],'TEST_KEY_NOT_REAL_012345678901234567890')
         self.assertNotIn('TEST_KEY',args[1])
+    def test_delete_missing_remote_file_is_an_idempotent_not_found_signal(self):
+        self.config()
+        conn=FakeConnection(FakeResponse(404,b'{}'))
+        with patch.object(g,'_connection',return_value=conn):
+            with self.assertRaises(g.GeminiError) as caught:g.delete_file('files/gone',self.home)
+        self.assertEqual(caught.exception.code,'NOT_FOUND')
+
     def test_upload_session_url_rejects_other_host_and_credentials(self):
         for url in ('https://evil.example/upload/a','https://key@generativelanguage.googleapis.com/upload/a','http://generativelanguage.googleapis.com/upload/a','https://generativelanguage.googleapis.com.evil/upload/a'):
             with self.assertRaises(g.GeminiError): g._session_path(url)
@@ -99,11 +106,42 @@ class GeminiApiTests(unittest.TestCase):
 
 
     def test_review_gate_requires_original_and_model_quality_scores(self):
-        value={'quality_score':85,'start_seconds':1,'end_seconds':10,'titles':['Primeiro título bom','Segundo título bom','Terceiro título bom'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'evidence':[{'start_seconds':1,'end_seconds':2,'text':'evidência','confidence':0.9}]}
+        value={'quality_score':85,'start_seconds':1,'end_seconds':10,'titles':['Primeiro título bom','Segundo título bom','Terceiro título bom'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'cut_incomplete':False,'evidence':[{'start_seconds':1,'end_seconds':2,'text':'início','confidence':0.9},{'start_seconds':9,'end_seconds':10,'text':'fim','confidence':0.9}]}
         self.assertTrue(g.usable_for_review(value,90,85))
         self.assertFalse(g.usable_for_review(value,90,84))
         value['quality_score']=84
         self.assertFalse(g.usable_for_review(value,90,100))
+
+    def test_review_gate_rejects_incomplete_cut_and_weak_or_malformed_evidence(self):
+        value={'quality_score':90,'start_seconds':1,'end_seconds':10,'cut_incomplete':False,
+          'titles':['Primeiro título bom','Segundo título bom','Terceiro título bom'],'best_title_index':0,
+          'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
+          'evidence':[{'start_seconds':1,'end_seconds':2,'text':'início','confidence':0.9},{'start_seconds':9,'end_seconds':10,'text':'fim','confidence':0.9}]}
+        self.assertTrue(g.usable_for_review(value,90,85))
+        value['cut_incomplete']=True
+        self.assertFalse(g.usable_for_review(value,90,85))
+        value['cut_incomplete']=False
+        value['evidence']=[{'start_seconds':4,'end_seconds':6,'text':'somente meio','confidence':0.95}]
+        self.assertFalse(g.usable_for_review(value,90,85))
+        value['evidence']=[{'start_seconds':1,'end_seconds':2,'text':'evidência','confidence':0.4}]
+        self.assertFalse(g.usable_for_review(value,90,85))
+        value['evidence']=[{'start_seconds':1,'end_seconds':2,'text':'evidência','confidence':0.9}]
+        value['end_seconds']=float('nan')
+        self.assertFalse(g.usable_for_review(value,90,85))
+
+    def test_structured_result_requires_list_titles_and_boolean_cut_flag(self):
+        value={'titles':['Primeiro título bom','Segundo título bom','Terceiro título'], 'best_title_index':1,
+          'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo curto',
+          'quality_score':88,'engagement_score':76,'category':'jogos','main_subject':'uma corrida','summary':'A pessoa reage a uma corrida.',
+          'start_seconds':4,'end_seconds':54,'cut_incomplete':False,'speaker_distinction':'uncertain',
+          'evidence':[{'start_seconds':9,'end_seconds':12,'text':'A corrida começa','confidence':0.9}],
+          'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':'Sem candidatos'}
+        self.assertIsNotNone(g.validate_analysis(value,90,[]))
+        value['titles']='abc'
+        self.assertIsNone(g.validate_analysis(value,90,[]))
+        value['titles']=['Primeiro título bom','Segundo título bom','Terceiro título']
+        value['cut_incomplete']=1
+        self.assertIsNone(g.validate_analysis(value,90,[]))
 
     def test_candidate_ids_and_evidence_order_are_strict(self):
         value={'titles':['Primeiro título bom','Segundo título bom','Terceiro título'], 'best_title_index':1,

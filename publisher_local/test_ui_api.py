@@ -87,6 +87,51 @@ class PublicationUITests(unittest.TestCase):
                 payload=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])
                 self.assertEqual(payload['caption'],'Minha edição — Parte 2')
             finally:q.db.close()
+    def test_sequence_link_requires_explicit_acceptance_and_survives_restart(self):
+        from publisher_local.gemini_worker import VERSION,init as init_gemini
+        from core.clip_series import read_history
+        q=Queue(self.home,self.source)
+        try:
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            init_gemini(q)
+            result={'titles':['Título recomendado número um','Alternativa contextual','Terceiro título bom'],
+              'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
+              'quality_score':90,'engagement_score':80,'category':'jogos','main_subject':'resgate','summary':'Resgate na floresta.',
+              'start_seconds':1,'end_seconds':30,'cut_incomplete':False,'speaker_distinction':'uncertain',
+              'evidence':[{'start_seconds':2,'end_seconds':5,'text':'pegadas iniciais','confidence':0.9},{'start_seconds':28,'end_seconds':30,'text':'fim do resgate','confidence':0.9}],
+              'continuity_candidate_ids':['next-clip'],'continuity_confidence':0.85,'continuity_reason':'Mesmo resgate e mesmas pegadas.'}
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json,updated) VALUES(?,?,?,'DONE',?,?)",
+                (self.ident,clip['digest'],VERSION,json.dumps(result),time.time()))
+            q.db.commit()
+            (self.source/'clips'/'next.mp4').write_bytes(b'next test media')
+            with sqlite3.connect(self.source/'next.sqlite3') as db:
+                db.execute('DROP TABLE clips')
+                db.execute('''CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,
+                    created REAL,source_name TEXT,job_id TEXT,source_platform TEXT,source_stream_id TEXT,
+                    source_channel_id TEXT,sequence_connection TEXT,sequence_start REAL,transcript TEXT)''')
+                db.executemany('INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',[
+                    (self.ident,'video.mp4','Resgate do cachorro perdido',95,90,1,'Streamer','live-a','kick','stream-a','channel-a','conn-a',0,
+                     'Resgate do cachorro perdido na floresta, encontramos pegadas perto da ponte.'),
+                    ('next-clip','next.mp4','Resgate do cachorro perdido',95,90,2,'Streamer','live-a','kick','stream-a','channel-a','conn-a',140,
+                     'Resgate do cachorro perdido seguimos pegadas pela ponte na floresta.')])
+            with self.assertRaises(ValueError):ui_api.accept_sequence(self.ident,{'candidate_id':'next-clip','accept':False})
+            q.db.execute("UPDATE gemini_work SET result_json='[]' WHERE clip_id=?",(self.ident,));q.db.commit()
+            with self.assertRaisesRegex(ValueError,'Sugestão Gemini inválida'):ui_api.accept_sequence(self.ident,{'candidate_id':'next-clip','accept':True})
+            q.db.execute("UPDATE gemini_work SET result_json=? WHERE clip_id=?",(json.dumps(result),self.ident));q.db.commit()
+            accepted=ui_api.accept_sequence(self.ident,{'candidate_id':'next-clip','accept':True})
+            self.assertTrue(accepted['accepted'])
+            q.db.close()
+            with patch.object(ui_api,'SOURCE',self.source):persisted=ui_api.accepted_sequence_links()
+            self.assertEqual(persisted[0]['provenance'],'gemini-video-v1:human-accepted')
+            (self.source/'clips'/'video.mp4').write_bytes(b'changed original media')
+            with patch.object(ui_api,'SOURCE',self.source):self.assertEqual(ui_api.accepted_sequence_links(),[])
+            with sqlite3.connect(self.source/'next.sqlite3') as db:
+                db.row_factory=sqlite3.Row
+                self.assertEqual(len(read_history(db.execute('SELECT * FROM clips'),persisted)),1)
+        finally:
+            try:q.db.close()
+            except sqlite3.Error:pass
+
     def test_visual_caption_only_matching_digest_and_complete(self):
         from publisher_local import visual_context as v
         self.finish_audio('RUNNING')
@@ -122,8 +167,8 @@ class PublicationUITests(unittest.TestCase):
                 PRIMARY KEY(clip_id,digest,version))''')
             result={'titles':['Título recomendado número um','Alternativa contextual','Terceiro título bom'],
               'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
-              'quality_score':85,'start_seconds':2,'end_seconds':60,
-              'evidence':[{'start_seconds':10,'end_seconds':14,'text':'Evidência visível','confidence':0.9}]}
+              'quality_score':85,'start_seconds':2,'end_seconds':60,'cut_incomplete':False,
+              'evidence':[{'start_seconds':2,'end_seconds':8,'text':'Início','confidence':0.9},{'start_seconds':55,'end_seconds':60,'text':'Fim','confidence':0.9}]}
             q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json) VALUES(?,?,?,'DONE',?)",
                 (self.ident,clip['digest'],VERSION,json.dumps(result)))
             q.db.commit()
@@ -131,10 +176,36 @@ class PublicationUITests(unittest.TestCase):
                 item=ui_api.listing()['clips'][0]
             self.assertEqual(item['context'],'gemini')
             self.assertTrue(item['audio_ready'])
-            self.assertTrue(item['caption'].startswith('Título recomendado número um\nLegenda factual'))
-            ui_api.enqueue(self.ident,self.body)
+            self.assertEqual(item['caption'],'Título recomendado número um\nLegenda factual\n#Games #Live #Clipes #Reacao #Momento')
+            ui_api.enqueue(self.ident,dict(self.body,caption=item['caption']))
             saved=json.loads(q.db.execute('SELECT payload FROM zernio_submissions').fetchone()[0])
-            self.assertEqual(saved['caption'],self.body['caption'])
+            self.assertEqual(saved['caption'],item['caption'])
+        finally:q.db.close()
+
+    def test_poor_gemini_requires_human_review_even_when_local_audio_is_ready(self):
+        from publisher_local.gemini_worker import VERSION
+        self.finish_audio('MANUAL')
+        q=Queue(self.home,self.source)
+        try:
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute('''CREATE TABLE gemini_work(clip_id TEXT,digest TEXT,version TEXT,state TEXT,
+                remote_name TEXT DEFAULT '',retry_at REAL DEFAULT 0,attempts INTEGER DEFAULT 0,updated REAL DEFAULT 0,
+                result_json TEXT DEFAULT '',error_code TEXT DEFAULT '',input_tokens INTEGER,output_tokens INTEGER,estimated_tokens INTEGER,
+                PRIMARY KEY(clip_id,digest,version))''')
+            poor={'titles':['Título recomendado número um','Alternativa contextual','Terceiro título bom'],
+              'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],
+              'quality_score':68,'engagement_score':70,'start_seconds':2,'end_seconds':60,'cut_incomplete':True,
+              'evidence':[{'start_seconds':10,'end_seconds':14,'text':'Evidência observável','confidence':0.95}]}
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json) VALUES(?,?,?,'DONE',?)",
+                (self.ident,clip['digest'],VERSION,json.dumps(poor)))
+            q.db.commit()
+            with patch.object(ui_api,'context_map',return_value={self.ident:{'context':'missing','caption':'','excerpt':''}}):
+                row=ui_api.listing()['clips'][0]
+            self.assertTrue(row['audio_ready'])
+            self.assertTrue(row['gemini_review_required'])
+            self.assertNotEqual(row['context'],'gemini')
+            # Existing per-video explicit review and consent still controls enqueue.
+            self.assertEqual(ui_api.enqueue(self.ident,self.body)['state'],'QUEUED')
         finally:q.db.close()
 
     def test_stale_gemini_result_cannot_supply_caption_or_review_gate(self):

@@ -104,7 +104,7 @@ def restore(backup,manifest):
 
 def main():
     os.umask(0o077)
-    if CLONE.resolve()==LIVE.resolve() or not SUP.is_file():
+    if CLONE.resolve()==LIVE.resolve() or CLONE.name!='CortaLive-Publisher-Local' or not SUP.is_file():
         raise RuntimeError('Candidato e motor local não conferem.')
     git('merge-base','--is-ancestor',PUBLISHER_LOCAL_FREE_RELEASE,'HEAD')
     if str(CLONE) not in sys.path:sys.path.insert(0,str(CLONE))
@@ -134,8 +134,10 @@ def main():
             if not valid:raise RuntimeError('Motor local diferente da base testada: '+rel+'. Nenhum arquivo alterado.')
         elif rel in EXISTING:raise RuntimeError('Arquivo original ausente: '+rel)
     if all((LIVE/rel).is_file() and (LIVE/rel).read_bytes()==candidate[rel] for rel in FILES):
-        api('/api/publisher/status');print('PUBLISHER_UI_JA_INSTALADA');return
+        api('/api/publisher/status');api('/api/publisher/gemini');print('PUBLISHER_UI_JA_INSTALADA');return
     idle()
+    publisher_before=api('/api/publisher/status')
+    context_was_active=publisher_before.get('context_service')=='ACTIVE'
     BACKUPS.mkdir(mode=0o700,exist_ok=True)
     backup=Path(tempfile.mkdtemp(prefix='publisher-ui-',dir=BACKUPS))
     manifest={}
@@ -165,6 +167,11 @@ def main():
         supervisor('start')
         api('/health',False)
         status=api('/api/publisher/status')
+        gemini_status=api('/api/publisher/gemini')
+        if not isinstance(gemini_status,dict) or 'configured' not in gemini_status:
+            raise RuntimeError('Smoke autenticado de Gemini inválido.')
+        if context_was_active and status.get('context_service')!='ACTIVE':
+            raise RuntimeError('Worker de contexto não voltou após o reload.')
         if not isinstance(api('/api/clip-series').get('series'),list):raise RuntimeError('Histórico inválido.')
         if not isinstance(status.get('clips'),list) or not isinstance(status.get('counts'),dict):
             raise RuntimeError('Resposta da Central inválida.')

@@ -590,7 +590,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/api/clip-series':
             from .clip_series import history
             rows = qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')
-            return self.out(200, {'series': history(rows)})
+            try:
+                from publisher_local.ui_api import accepted_sequence_links
+                links=accepted_sequence_links()
+            except Exception:links=[]
+            return self.out(200, {'series': history(rows,links)})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -648,6 +652,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/sequence',path)
+            if match and b is not None:return self.out(200,ui_api.accept_sequence(match.group(1),b))
         except ValueError as e:return self.out(400,{'error':str(e)[:160]})
         except Exception:return self.out(503,{'error':'Publisher indisponível ou ocupado; tente novamente'})
         return self.out(404,{'error':'Rota não encontrada'})

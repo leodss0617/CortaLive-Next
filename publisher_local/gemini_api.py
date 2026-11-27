@@ -46,8 +46,8 @@ def _read_secret(home=None):
  except (OSError,ValueError,TypeError): raise GeminiError('PRIVATE_CONFIG_UNAVAILABLE')
 def public_status(home=None):
  try:
-  x=_read_secret(home); return {'configured':True,'enabled':x.get('enabled') is True,'free_project_confirmed':x.get('free_project_confirmed') is True,'google_media_consent':x.get('google_media_consent') is True,'model':x.get('model') if x.get('model') in MODEL_ALLOWLIST else None,'key_masked':'••••'+x['api_key'][-4:],'quota':{'rpm':x.get('rpm'),'tpm':x.get('tpm'),'rpd':x.get('rpd'),'source':'user_entered'},'daily_goal':x.get('daily_goal',25),'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
- except GeminiError: return {'configured':False,'enabled':False,'free_project_confirmed':False,'google_media_consent':False,'model':None,'key_masked':None,'quota':{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'},'daily_goal':25,'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
+  x=_read_secret(home); return {'configured':True,'enabled':x.get('enabled') is True,'free_project_confirmed':x.get('free_project_confirmed') is True,'google_media_consent':x.get('google_media_consent') is True,'model':x.get('model') if x.get('model') in MODEL_ALLOWLIST else None,'key_masked':'••••'+x['api_key'][-4:],'quota':{'rpm':x.get('rpm'),'tpm':x.get('tpm'),'rpd':x.get('rpd'),'source':'user_entered'},'daily_goal':x.get('daily_goal',25),'upload_kib_per_second':x.get('upload_kib_per_second',512),'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
+ except GeminiError: return {'configured':False,'enabled':False,'free_project_confirmed':False,'google_media_consent':False,'model':None,'key_masked':None,'quota':{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'},'daily_goal':25,'upload_kib_per_second':512,'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
 def save_settings(payload,home=None):
  if not isinstance(payload,dict): raise ValueError('Configuração inválida')
  current={}
@@ -71,7 +71,9 @@ def save_settings(payload,home=None):
   elif type(v) is not int or not 1<=v<=high: raise ValueError('Limite informado inválido')
   quota[name]=v
  if enabled and any(quota[n] is None for n in ('rpm','tpm','rpd')): raise ValueError('Informe RPM, TPM e RPD verificados no AI Studio para ativar')
- obj={'api_key':key,'enabled':enabled,'free_project_confirmed':free,'google_media_consent':consent,'model':model,'daily_goal':goal,**quota}
+ speed=payload.get('upload_kib_per_second',current.get('upload_kib_per_second',512))
+ if type(speed) is not int or speed not in (512,768,1024,1536,2048): raise ValueError('Banda de upload inválida')
+ obj={'api_key':key,'enabled':enabled,'free_project_confirmed':free,'google_media_consent':consent,'model':model,'daily_goal':goal,'upload_kib_per_second':speed,**quota}
  p=secret_path(home)
  if p.parent.is_symlink() or p.is_symlink():raise ValueError('Caminho de configuração simbólico não permitido')
  p.parent.mkdir(mode=0o700,parents=True,exist_ok=True); os.chmod(p.parent,0o700); fd,tmp=tempfile.mkstemp(prefix='.gemini-',dir=p.parent)
@@ -87,7 +89,7 @@ def _response(conn,limit=MAX_RESPONSE):
  r=conn.getresponse()
  if r.status==204: return {}
  if r.status>=400:
-  retry=r.getheader('Retry-After'); code='RATE_LIMITED' if r.status==429 else 'AUTH_OR_PERMISSION' if r.status in (401,403) else 'REMOTE_ERROR'; raise GeminiError(code,retry[:40] if retry else None)
+  retry=r.getheader('Retry-After'); code='RATE_LIMITED' if r.status==429 else 'AUTH_OR_PERMISSION' if r.status in (401,403) else 'NOT_FOUND' if r.status==404 else 'REMOTE_ERROR'; raise GeminiError(code,retry[:40] if retry else None)
  size=r.getheader('Content-Length')
  if size and int(size)>limit: raise GeminiError('RESPONSE_TOO_LARGE')
  data=r.read(limit+1)
@@ -111,7 +113,7 @@ def _session_path(url):
   if p.scheme!='https' or p.hostname!=HOST or p.port not in (None,443) or p.username or p.password or not p.path.startswith('/upload/') or p.fragment: raise GeminiError('INVALID_UPLOAD_SESSION')
   return p.path+(('?'+p.query) if p.query else '')
  except ValueError: raise GeminiError('INVALID_UPLOAD_SESSION')
-def upload_video(path,home=None,display_name=None):
+def upload_video(path,home=None,display_name=None,bytes_per_second=None,check=None):
  x=_read_secret(home); f=Path(path)
  if f.is_symlink() or not f.is_file() or f.suffix.lower()!='.mp4': raise GeminiError('INVALID_VIDEO')
  size=f.stat().st_size
@@ -131,14 +133,19 @@ def upload_video(path,home=None,display_name=None):
  pathq=_session_path(location); c=_connection()
  try:
   c.putrequest('POST',pathq); c.putheader('Content-Type','video/mp4'); c.putheader('Content-Length',str(size)); c.putheader('X-Goog-Upload-Offset','0'); c.putheader('X-Goog-Upload-Command','upload, finalize'); c.endheaders()
-  started=time.monotonic(); sent=0
+  started=time.monotonic(); sent=0; rate=bytes_per_second or UPLOAD_BYTES_PER_SECOND
+  if type(rate) is not int or rate<UPLOAD_BYTES_PER_SECOND or rate>4*1024*1024: raise GeminiError('INVALID_UPLOAD_RATE')
   with f.open('rb') as stream:
    while True:
+    if check:check()
     b=stream.read(CHUNK)
     if not b: break
     c.send(b); sent+=len(b)
-    wait_for=sent/UPLOAD_BYTES_PER_SECOND-(time.monotonic()-started)
-    if wait_for>0:time.sleep(wait_for)
+    wait_for=sent/rate-(time.monotonic()-started)
+    while wait_for>0:
+     if check:check()
+     time.sleep(min(wait_for,1.0))
+     wait_for=sent/rate-(time.monotonic()-started)
   return _response(c)
  except (OSError,http.client.HTTPException,ssl.SSLError): raise GeminiError('UPLOAD_FAILED')
  finally: c.close()
@@ -174,20 +181,21 @@ def validate_analysis(data,duration,candidate_ids=()):
   if isinstance(data,str): data=json.loads(data)
   if not isinstance(data,dict): return None
   titles,tags,evidence=data['titles'],data['hashtags'],data['evidence']
-  if len(titles)!=3 or any(not isinstance(v,str) or not 8<=len(v.strip())<=90 for v in titles) or len({v.casefold() for v in titles})!=3: return None
+  if not isinstance(titles,list) or len(titles)!=3 or any(not isinstance(v,str) or not 8<=len(v.strip())<=90 for v in titles) or len({v.casefold() for v in titles})!=3: return None
   if type(data['best_title_index']) is not int or data['best_title_index'] not in range(3): return None
   if not isinstance(tags,list) or len(tags)!=5 or any(not isinstance(v,str) or not re.fullmatch(r'#[\wÀ-ÿ]{2,40}',v) for v in tags) or len({v.casefold() for v in tags})!=5: return None
   for k in ('quality_score','engagement_score'):
    if type(data[k]) is not int or not 0<=data[k]<=100: return None
   s,e=data['start_seconds'],data['end_seconds']
-  if not isinstance(s,(int,float)) or not isinstance(e,(int,float)) or not 0<=s<e<=duration: return None
+  if (type(s) not in (int,float) or type(e) not in (int,float) or not math.isfinite(s)
+      or not math.isfinite(e) or not 0<=s<e<=duration): return None
   if not isinstance(data['caption'],str) or not 1<=len(data['caption'])<=1000 or not isinstance(data['description'],str) or len(data['description'])>500: return None
   for key,limit in (('category',80),('main_subject',180),('summary',700),('continuity_reason',500)):
    if not isinstance(data[key],str) or len(data[key])>limit: return None
   if type(data['cut_incomplete']) is not bool: return None
   ids=data['continuity_candidate_ids']
   if not isinstance(ids,list) or len(ids)>3 or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',v) for v in ids) or len(set(ids))!=len(ids): return None
-  if not isinstance(data['continuity_confidence'],(int,float)) or not math.isfinite(data['continuity_confidence']) or not 0<=data['continuity_confidence']<=1: return None
+  if type(data['continuity_confidence']) not in (int,float) or not math.isfinite(data['continuity_confidence']) or not 0<=data['continuity_confidence']<=1: return None
   if ids and data['continuity_confidence']<0.70: return None
   if not isinstance(evidence,list) or len(evidence)>20: return None
   previous_start=0.0
@@ -199,7 +207,9 @@ def validate_analysis(data,duration,candidate_ids=()):
        or not 0<=previous_start<=start<=end<=duration or not isinstance(item['text'],str)
        or len(item['text'])>320 or not 0<=confidence<=1): return None
    previous_start=start
-  if any(v not in candidate_ids for v in data['continuity_candidate_ids']) or data['speaker_distinction'] not in ('discernible','uncertain'): return None
+  if (any(v not in candidate_ids for v in data['continuity_candidate_ids'])
+      or type(data['cut_incomplete']) is not bool
+      or data['speaker_distinction'] not in ('discernible','uncertain')): return None
   return data
  except (KeyError,TypeError,ValueError,json.JSONDecodeError): return None
 
@@ -210,6 +220,7 @@ def usable_for_review(data,duration,score):
   if type(score) not in (int,float) or not math.isfinite(score) or score<85:return False
   if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:return False
   if not isinstance(data,dict) or type(data.get('quality_score')) is not int or data['quality_score']<85:return False
+  if data.get('cut_incomplete') is not False:return False
   titles=data.get('titles');best=data.get('best_title_index');tags=data.get('hashtags')
   if (not isinstance(titles,list) or len(titles)!=3 or type(best) is not int or best not in range(3)
       or any(not isinstance(t,str) or not t.strip() for t in titles)
@@ -219,8 +230,18 @@ def usable_for_review(data,duration,score):
   start,end=data.get('start_seconds'),data.get('end_seconds')
   if type(start) not in (int,float) or type(end) not in (int,float) or not math.isfinite(start) or not math.isfinite(end) or not 0<=start<end<=duration:return False
   evidence=data.get('evidence')
-  return isinstance(evidence,list) and any(isinstance(x,dict) and type(x.get('confidence')) in (int,float)
+  if not isinstance(evidence,list):return False
+  proof=[x for x in evidence if isinstance(x,dict) and type(x.get('confidence')) in (int,float)
       and math.isfinite(x['confidence']) and x['confidence']>=0.85
       and type(x.get('start_seconds')) in (int,float) and type(x.get('end_seconds')) in (int,float)
-      and 0<=x['start_seconds']<=x['end_seconds']<=duration for x in evidence)
+      and math.isfinite(x['start_seconds']) and math.isfinite(x['end_seconds'])
+      and isinstance(x.get('text'),str) and bool(x['text'].strip())
+      and 0<=x['start_seconds']<=x['end_seconds']<=duration
+      and start<=x['start_seconds']<=x['end_seconds']<=end]
+  if not proof:return False
+  span=end-start; edge=max(0.5,span*0.2)
+  beginning=[x for x in proof if x['start_seconds']<=start+edge]
+  ending=[x for x in proof if x['end_seconds']>=end-edge]
+  if not beginning or not ending:return False
+  return span<10 or any(a is not b and a['start_seconds']<b['start_seconds'] for a in beginning for b in ending)
  except (TypeError,ValueError):return False
