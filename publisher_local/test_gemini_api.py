@@ -36,6 +36,20 @@ class GeminiApiTests(unittest.TestCase):
         self.assertNotIn('api_key',status)
         self.assertNotIn('TEST_KEY',json.dumps(status))
         self.assertFalse(status['enabled'])
+    def test_modern_auth_key_round_trip_and_header(self):
+        key='AQ.'+'a'*50
+        status=self.config(api_key=' '+key+' ')
+        self.assertTrue(status['configured'])
+        self.assertNotIn(key,json.dumps(status))
+        self.assertEqual(g._read_secret(self.home)['api_key'],key)
+        conn=FakeConnection(FakeResponse())
+        with patch.object(g,'_connection',return_value=conn):g.list_models(self.home)
+        self.assertEqual(conn.calls[0][1]['headers']['x-goog-api-key'],key)
+
+    def test_key_rejects_embedded_whitespace_and_header_injection(self):
+        for key in ('AQ.'+'a'*24+'\r\nX-Test: x','AQ.'+'a'*24+' b','AQ.'+'a'*24+'.extra'):
+            with self.subTest(key=key),self.assertRaises(ValueError):self.config(api_key=key)
+
     def test_blank_password_field_reuses_stored_key_without_returning_it(self):
         self.config()
         status=g.save_settings({'api_key':'','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':10000,'rpd':50},self.home)
