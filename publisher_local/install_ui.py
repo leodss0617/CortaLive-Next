@@ -42,12 +42,13 @@ PREVIOUS_VISUAL='1b55b9538d45342834a978dee6c8418840ad9ea7'
 PREVIOUS_RESOURCE_MODE='35773d223848664149e8fdd1d30881d70b406da9'
 PREVIOUS_ADAPTIVE_SWAP='3ef9a7128274910c26147cf405a420f5fb3b35d9'
 PREVIOUS_GEMINI='4bf8ce7d21ae742dd1411bca111299cbb6dbb9c8'
+PREVIOUS_GEMINI_KEY='12f95709ea5c5e67c8451cc99c8dfb50927b43d1'
 CLONE=Path(__file__).resolve().parent.parent
 LIVE=Path.home()/'CortaLive-Next'
 DATA=Path.home()/'.cortalive-termux'
 PUB=Path.home()/'.cortalive-publisher-local'
 BACKUPS=Path.home()/'CortaLive-Backups'
-EXISTING=('core/engine.py','core/render_queue_v28.py','web/app.js','web/index.html','web/style.css')
+EXISTING=('core/engine.py','core/render_queue_v28.py','core/camera_single.py','web/app.js','web/index.html','web/style.css')
 NEW=('core/clip_series.py','core/heavy_work.py','core/resource_mode.py','publisher_local/queue_local.py','publisher_local/zernio_send.py','publisher_local/ui_api.py','publisher_local/metadata.py','publisher_local/safe_caption.py','publisher_local/local_writer.py','publisher_local/context_audio.py','publisher_local/context_worker.py','publisher_local/refine_audio.py','publisher_local/visual_context.py','publisher_local/gemini_api.py','publisher_local/gemini_worker.py','publisher_local/requirements-timezone.txt')
 FILES=EXISTING+NEW
 STATES=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
@@ -150,7 +151,7 @@ def main():
             b=p.read_bytes()
             valid=b==candidate[rel]
             if not valid:
-                for rev in (PUBLISHER_LOCAL_FREE_RELEASE,BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED,PREVIOUS_VISUAL,PREVIOUS_RESOURCE_MODE,PREVIOUS_ADAPTIVE_SWAP,PREVIOUS_GEMINI):
+                for rev in (PUBLISHER_LOCAL_FREE_RELEASE,BASE,PREVIOUS,PREVIOUS_CONTEXT,PREVIOUS_CONSERVATIVE,PREVIOUS_STATUS,PREVIOUS_FILTERS,PREVIOUS_QUOTES,PREVIOUS_AUTO_THUMBS,PREVIOUS_CONSENT,PREVIOUS_SHORT,PREVIOUS_HOURLY,PREVIOUS_STUDIO,PREVIOUS_TAGS,PREVIOUS_GALLERY,PREVIOUS_DELETE,PREVIOUS_AUDIO_GATE,PREVIOUS_PROGRESS,PREVIOUS_PARALLEL,PREVIOUS_FIFO,PREVIOUS_TWO_MODES,PREVIOUS_DIRECT_DRAFT,PREVIOUS_SERIES,PREVIOUS_CONTEXT_TITLES,PREVIOUS_SMALL_PILOT,PREVIOUS_REFINED,PREVIOUS_VISUAL,PREVIOUS_RESOURCE_MODE,PREVIOUS_ADAPTIVE_SWAP,PREVIOUS_GEMINI,PREVIOUS_GEMINI_KEY):
                     try:
                         if b==git('show',rev+':'+rel):valid=True;break
                     except subprocess.CalledProcessError:pass
