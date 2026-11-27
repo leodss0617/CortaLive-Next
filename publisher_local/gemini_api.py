@@ -40,7 +40,7 @@ def _read_secret(home=None):
  try:
   if p.parent.is_symlink() or p.is_symlink() or p.stat().st_mode&0o077: raise GeminiError('PRIVATE_CONFIG_PERMISSIONS')
   x=json.loads(p.read_text(encoding='utf-8')); k=x.get('api_key')
-  if not isinstance(k,str) or not re.fullmatch(r'[A-Za-z0-9_-]{20,256}',k): raise GeminiError('KEY_NOT_CONFIGURED')
+  if not isinstance(k,str) or not re.fullmatch(r'(?:AQ\.)?[A-Za-z0-9_-]{20,256}',k): raise GeminiError('KEY_NOT_CONFIGURED')
   return x
  except FileNotFoundError: raise GeminiError('KEY_NOT_CONFIGURED')
  except (OSError,ValueError,TypeError): raise GeminiError('PRIVATE_CONFIG_UNAVAILABLE')
@@ -56,8 +56,9 @@ def save_settings(payload,home=None):
   if e.code!='KEY_NOT_CONFIGURED': raise ValueError('Configuração local indisponível')
  if payload.get('remove_key') is True: secret_path(home).unlink(missing_ok=True); return public_status(home)
  key=payload.get('api_key')
+ if isinstance(key,str): key=key.strip()
  if key in (None,''): key=current.get('api_key')
- if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{20,256}',key): raise ValueError('Informe uma chave válida no campo protegido')
+ if not isinstance(key,str) or not re.fullmatch(r'(?:AQ\.)?[A-Za-z0-9_-]{20,256}',key): raise ValueError('Informe uma chave válida no campo protegido')
  enabled=payload.get('enabled') is True; free=payload.get('free_project_confirmed') is True; consent=payload.get('google_media_consent') is True
  if enabled and not (free and consent): raise ValueError('Confirme projeto sem Cloud Billing e envio de mídia ao Google')
  model=payload.get('model',current.get('model',MODEL_ALLOWLIST[0]))
