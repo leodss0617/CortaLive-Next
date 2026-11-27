@@ -76,6 +76,16 @@
       <small id="sentVisibleCount" aria-live="polite"></small>
       <div id="sentList" class="clipgrid"></div>
     </section>
+    <section id="tab-settings" class="tabpage hidden">
+      <div class="intro studio-heading"><h1>Configurações</h1><details class="studio-help"><summary aria-label="Sobre os recursos" title="Sobre os recursos">?</summary><div class="studio-help-body">RAM física e swap são exibidas separadamente. O modo adia apenas renderizações; a captura continua.</div></details></div>
+      <article class="cloud-panel resource-panel">
+        <div class="section-title"><div><h2>Modo CortaLive</h2><p>Adia renderizações quando a RAM física estiver baixa. A captura continua.</p></div><label class="resource-switch"><input id="resourceModeEnabled" type="checkbox"><span>Ligado</span></label></div>
+        <label class="resource-option"><input id="resourceSafeOptimization" type="checkbox"><span>Otimização segura: descarregar o cache próprio quando o motor ficar ocioso</span></label>
+        <div id="resourceMetrics" class="resource-metrics" aria-live="polite"><span>Carregando estado do motor…</span></div>
+        <p id="resourceReason" class="help" role="status"></p>
+        <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
+      </article>
+    </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro studio-heading"><h1>Motor na nuvem</h1><details class="studio-help"><summary aria-label="Sobre Codespaces" title="Sobre Codespaces">?</summary><div class="studio-help-body">Abra o motor no GitHub Codespaces sem procurar nas configurações. A disponibilidade depende da instância e dos limites da conta.</div></details></div>
       <article class="cloud-panel">
