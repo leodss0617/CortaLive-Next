@@ -50,6 +50,16 @@
       <form id="channelForm" class="new-live channel-form"><label for="channelUrl">ADICIONAR CANAL</label><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><p class="help">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</p></form>
       <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
     </section>
+    <section id="tab-settings" class="tabpage hidden">
+      <div class="intro"><h1>Configurações</h1><p>Estado do motor e uso de memória deste aparelho.</p></div>
+      <article class="resource-panel">
+        <div class="section-title"><div><h2>Modo CortaLive</h2><p>Adia renderizações pesadas quando a RAM física está baixa. A captura continua.</p></div><label class="resource-switch"><input id="resourceModeEnabled" type="checkbox"><span>Ligado</span></label></div>
+        <label class="resource-option"><input id="resourceSafeOptimization" type="checkbox"><span>Otimização segura: descarregar cache próprio quando o motor ficar ocioso</span></label>
+        <div id="resourceMetrics" class="resource-metrics" aria-live="polite"><span>Carregando estado do motor…</span></div>
+        <p id="resourceReason" class="help" role="status"></p>
+        <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
+      </article>
+    </section>
     <section id="tab-cloud" class="tabpage hidden">
       <div class="intro"><h1>GitHub Codespaces</h1><p>Abra o motor na nuvem sem procurar nas configurações.</p></div>
       <article class="cloud-panel">

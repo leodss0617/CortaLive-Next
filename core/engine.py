@@ -6,12 +6,14 @@ from __future__ import annotations
 import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+from .resource_mode import ResourceMode
 
 ROOT=Path(__file__).resolve().parent.parent
 ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
 DB=DATA/'next.sqlite3'
+RESOURCE_MODE=ResourceMode(DATA/'resource-mode.json')
 KEYFILE=DATA/'token.txt'
 if not KEYFILE.exists():
     KEYFILE.write_text(secrets.token_urlsafe(32),encoding='utf-8')
@@ -22,8 +24,9 @@ HOSTS={'youtube.com':'youtube','youtu.be':'youtube','twitch.tv':'twitch','kick.c
 STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 STATES=STATE_ACTIVE+('STOPPED','FAILED','DONE')
 LOCK=threading.RLock()
-RENDER_LOCK=threading.Lock()  # low-memory PC: one video render at a time
-TRANSCRIBE_LOCK=threading.Lock()
+HEAVY_WORK_LOCK=threading.RLock()
+RENDER_LOCK=HEAVY_WORK_LOCK
+TRANSCRIBE_LOCK=HEAVY_WORK_LOCK
 MODEL_CACHE={}
 MAX_STREAMS=3
 MIN_AUTO_SCORE=86 # User requested strictly above 85
@@ -587,7 +590,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception: channels=[]
             for clip in clips:
                 if not clip.get('source_name'): clip['source_name']='Origem não identificada'
-            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot(),'resource_mode':RESOURCE_MODE.snapshot()})
         if path=='/api/channels':
             return self.out(200,{'channels':channel_monitor().list(),'engine_online':True,'max_streams':MAX_STREAMS})
         if path=='/api/codespaces/status':
@@ -613,6 +616,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if path=='/api/resource-mode':
+            try:
+                state=RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))
+                return self.out(200,{'resource_mode':state})
+            except ValueError as e:return self.out(400,{'error':str(e)})
         if path=='/api/channels':
             try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
             except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
