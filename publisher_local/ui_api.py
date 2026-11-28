@@ -391,10 +391,13 @@ def listing():
             """)}
         gemini_results={}
         if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
-            for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1'"):
+            from publisher_local.gemini_worker import MAX_ATTEMPTS, RETRYABLE_FAILURES, error_message
+            for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code,w.attempts,w.retry_at FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)"):
                 try: result=json.loads(item['result_json']) if item['result_json'] else None
                 except (ValueError,TypeError): result=None
-                gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code']}
+                can_retry=(item['state']=='FAILED' and result is None and item['attempts']<MAX_ATTEMPTS and item['error_code'] in RETRYABLE_FAILURES)
+                gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code'],
+                    'message':error_message(item['error_code']),'attempts':item['attempts'],'retry_at':item['retry_at'],'can_retry':can_retry}
         for r in clips:
             if r['id'] in gemini_results:r['gemini_analysis']=gemini_results[r['id']]
             ga=gemini_results.get(r['id'])
@@ -525,6 +528,63 @@ def set_pause(paused):
     elif paused is False:(HOME/'pause').unlink(missing_ok=True)
     else:raise ValueError('Estado inválido.')
     return {'paused':paused}
+
+
+def retry_gemini(ident):
+    from publisher_local import gemini_api
+    from publisher_local.gemini_worker import (MAX_ATTEMPTS, RETRYABLE_FAILURES, VERSION,
+        _retry_delay, error_message, init as init_gemini)
+    lock_path=HOME/'gemini-retry.lock'
+    with lock_path.open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError('Outra nova tentativa está em andamento.')
+        q=Queue()
+        try:
+            init_gemini(q);init_submissions(q.db)
+            if not re.fullmatch(r'[a-f0-9]{32}',ident):raise ValueError('Clipe inválido.')
+            clip=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
+            if not clip:raise ValueError('Clipe atual não encontrado para nova tentativa.')
+            work=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(ident,clip['digest'],VERSION)).fetchone()
+            if not work or work['state']!='FAILED' or work['result_json']:
+                raise ValueError('Somente falhas sem resultado podem ser tentadas novamente.')
+            if work['error_code'] not in RETRYABLE_FAILURES:
+                raise ValueError(error_message(work['error_code']))
+            if work['attempts']>=MAX_ATTEMPTS:raise ValueError('Limite de tentativas atingido; revise o erro antes de novo envio.')
+            if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,clip['digest'])).fetchone():
+                raise ValueError('Clipe já submetido; nova análise bloqueada.')
+            try:cfg=gemini_api._read_secret(HOME)
+            except gemini_api.GeminiError:raise ValueError('Chave Gemini local indisponível.')
+            if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True):
+                raise ValueError('Gemini desativado ou consentimento de mídia ausente.')
+            try:
+                with contextlib.closing(connect_source(q.source)) as source_db:
+                    source_columns={r[1] for r in source_db.execute('PRAGMA table_info(clips)')}
+                    source_row=source_db.execute('SELECT id'+(',filename' if 'filename' in source_columns else '')+' FROM clips WHERE id=?',(ident,)).fetchone()
+            except sqlite3.Error:source_row=None
+            if not source_row or ('filename' in source_columns and source_row['filename']!=clip['filename']):
+                raise ValueError('Clipe de origem excluído ou alterado.')
+            try:video=clip_path(q.source,clip['filename'])
+            except (OSError,ValueError):raise ValueError('Arquivo local do clipe indisponível.')
+            if digest(video)!=clip['digest']:raise ValueError('Digest local não confere; nova tentativa bloqueada.')
+            remote=work['remote_name']
+            if remote:
+                try:files=gemini_api.list_files(HOME)
+                except gemini_api.GeminiError:raise ValueError('Não foi possível reconciliar o handle remoto; tente mais tarde.')
+                found=next((x for x in files if isinstance(x,dict) and x.get('name')==remote),None)
+                if found:
+                    expected='cortalive-'+gemini_api.instance_id(HOME)+'-'+ident+'-'+clip['digest'][:12]
+                    if found.get('displayName')!=expected:
+                        raise ValueError('Handle remoto não corresponde a esta tarefa; não foi removido.')
+                    try:gemini_api.delete_file(remote,HOME)
+                    except gemini_api.GeminiError as exc:
+                        if exc.code not in ('NOT_FOUND','REMOTE_FILE_NOT_FOUND'):raise ValueError('Não foi possível limpar o handle remoto.')
+            now=time.time();delay=_retry_delay(None,max(1,work['attempts']))
+            q.db.execute('UPDATE gemini_work SET state=?,remote_name=?,retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=? AND state=?',
+                ('RETRY_WAIT','',now+delay,now,ident,clip['digest'],VERSION,'FAILED'))
+            if q.db.execute('SELECT changes()').fetchone()[0]!=1:raise ValueError('Estado mudou durante a solicitação; recarregue a fila.')
+            q.db.commit()
+            return {'state':'RETRY_WAIT','retry_after_seconds':int(delay),'message':'Nova tentativa agendada com backoff; nenhuma edição do clipe foi alterada.'}
+        finally:q.db.close()
 
 
 def gemini_status():

@@ -176,6 +176,43 @@ class GeminiWorkerTests(unittest.TestCase):
    db.executemany('INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',rows)
   self.assertEqual(worker._candidate_ids(self.q,{'id':'clip-a'}),['clip-next'])
 
+ def test_ambiguous_not_found_cleans_handle_without_automatic_retry(self):
+  self.enable();worker.init(self.q)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]), \
+       patch.object(api,'list_models',return_value={'compatible':True}), \
+       patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
+   self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',side_effect=api.GeminiError('NOT_FOUND')):
+   self.assertEqual(worker.tick(self.q,112),'GEMINI_FALLBACK_LOCAL')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file',side_effect=api.GeminiError('NOT_FOUND')):
+   self.assertEqual(worker.tick(self.q,113),'GEMINI_LIMPEZA')
+  row=self.q.db.execute('SELECT state,remote_name,retry_at,attempts FROM gemini_work').fetchone()
+  self.assertEqual(row['state'],'FAILED')
+  self.assertEqual(row['remote_name'],'')
+  self.assertEqual(row['attempts'],1)
+  self.assertEqual(self.q.db.execute('SELECT COUNT(*) FROM gemini_requests').fetchone()[0],1)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'upload_video') as upload:
+   self.assertEqual(worker.tick(self.q,1000),'GEMINI_SEM_PENDENCIAS')
+   upload.assert_not_called()
+
+ def test_confirmed_missing_remote_file_enters_automatic_backoff(self):
+  self.enable();worker.init(self.q)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]), \
+       patch.object(api,'list_models',return_value={'compatible':True}), \
+       patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
+   self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',side_effect=api.GeminiError('REMOTE_FILE_NOT_FOUND')):
+   self.assertEqual(worker.tick(self.q,112),'GEMINI_FALLBACK_LOCAL')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file',side_effect=api.GeminiError('REMOTE_FILE_NOT_FOUND')):
+   self.assertEqual(worker.tick(self.q,113),'GEMINI_LIMPEZA')
+  row=self.q.db.execute('SELECT state,remote_name,retry_at,attempts FROM gemini_work').fetchone()
+  self.assertEqual((row['state'],row['remote_name'],row['attempts']),('RETRY_WAIT','',1))
+  self.assertGreater(row['retry_at'],113)
+
  def test_pacific_timezone_uses_termux_iana_file_and_fails_closed(self):
   from zoneinfo import ZoneInfoNotFoundError
   class FakeZoneInfo:

@@ -100,7 +100,15 @@ def _json_request(method,path,key,payload=None):
  if not path.startswith('/') or path.startswith('//') or '\r' in path or '\n' in path: raise GeminiError('INVALID_ENDPOINT')
  c=_connection(); h={'x-goog-api-key':key,'Accept':'application/json'}; body=None
  if payload is not None: body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode(); h['Content-Type']='application/json'
- try: c.request(method,path,body=body,headers=h); return _response(c)
+ try:
+  c.request(method,path,body=body,headers=h)
+  try:return _response(c)
+  except GeminiError as e:
+   if e.code=='NOT_FOUND' and path.startswith(API_ROOT+'/files/'):
+    raise GeminiError('REMOTE_FILE_NOT_FOUND')
+   if e.code=='NOT_FOUND' and method=='POST' and ':generateContent' in path:
+    raise GeminiError('GENERATION_RESOURCE_NOT_FOUND')
+   raise
  except (OSError,http.client.HTTPException,ssl.SSLError): raise GeminiError('NETWORK_ERROR')
  finally: c.close()
 def list_models(home=None):

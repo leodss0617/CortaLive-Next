@@ -66,7 +66,7 @@ class GeminiApiTests(unittest.TestCase):
         conn=FakeConnection(FakeResponse(404,b'{}'))
         with patch.object(g,'_connection',return_value=conn):
             with self.assertRaises(g.GeminiError) as caught:g.delete_file('files/gone',self.home)
-        self.assertEqual(caught.exception.code,'NOT_FOUND')
+        self.assertEqual(caught.exception.code,'REMOTE_FILE_NOT_FOUND')
 
     def test_upload_session_url_rejects_other_host_and_credentials(self):
         for url in ('https://evil.example/upload/a','https://key@generativelanguage.googleapis.com/upload/a','http://generativelanguage.googleapis.com/upload/a','https://generativelanguage.googleapis.com.evil/upload/a'):
@@ -93,6 +93,17 @@ class GeminiApiTests(unittest.TestCase):
         with self.assertRaises(g.GeminiError) as caught: g._response(conn)
         self.assertEqual(caught.exception.code,'RATE_LIMITED'); self.assertEqual(caught.exception.retry_after,'37')
         self.assertNotIn('do not log',str(caught.exception))
+    def test_404_codes_identify_file_lookup_and_generation_stages(self):
+        self.config()
+        with patch.object(g,'_connection',return_value=FakeConnection(FakeResponse(404,b'{"error":"private body"}'))):
+            with self.assertRaises(g.GeminiError) as file_error:g.get_file('files/x',self.home)
+            self.assertEqual(file_error.exception.code,'REMOTE_FILE_NOT_FOUND')
+        with patch.object(g,'_connection',return_value=FakeConnection(FakeResponse(404,b'{"error":"private body"}'))):
+            with self.assertRaises(g.GeminiError) as generation_error:
+                g.generate_content('gemini-2.5-flash-lite','https://generativelanguage.googleapis.com/files/x','safe test prompt',self.home)
+            self.assertEqual(generation_error.exception.code,'GENERATION_RESOURCE_NOT_FOUND')
+            self.assertNotIn('private body',str(generation_error.exception))
+
     def test_structured_result_validates_ranges_and_candidates(self):
         value={'titles':['Primeiro título bom','Segundo título bom','Terceiro título'], 'best_title_index':1,
           'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo curto',

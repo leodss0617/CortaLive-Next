@@ -116,6 +116,26 @@ class RenderQueueCancellationTests(unittest.TestCase):
         self.assertEqual(len(queue._heap), 1)
         self.assertEqual(queue._heap[0][2], task)
 
+    def test_interrupted_automatic_render_is_requeued_behind_manual_mark(self):
+        task = ('auto', 'job-b', '7', ('segment.mp4',), 0, 90, 91)
+        key = 'auto:job-b:7'
+        queue._enqueue(10, key, task)
+        with queue._condition:
+            queue._heap.clear()
+            queue._current = {'kind': 'auto', 'task_id': None, 'job_id': 'job-b',
+                              'progress': 12, 'note': 'Codificando',
+                              'cancel_event': None}
+            queue._heap.append((0, next(queue._serial),
+                                ('manual', 'job-a', 'manual-1', (), 0, 90, 99)))
+            queue._keys.add('manual:manual-1')
+            queue._condition.notify_all()
+
+        requeued = queue._requeue_interrupted_auto(task)
+
+        self.assertTrue(requeued)
+        self.assertEqual([entry[2][0] for entry in sorted(queue._heap)], ['manual', 'auto'])
+        self.assertIn(key, queue._keys)
+
     def test_automatic_and_finished_tasks_are_not_cancelable(self):
         queue._enqueue(10, 'auto:job-b:7', ('auto', 'job-b', '7', (), 0, 90, 91))
         self.engine.marks['manual-1'] = 'done'

@@ -521,4 +521,113 @@ class PublicationUITests(unittest.TestCase):
         ui_api.set_pause(False)
         self.assertFalse(ui_api.listing()['paused'])
 
+    def test_gemini_retry_is_current_unsubmitted_and_preserves_clip_fields(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,remote_name,attempts,updated,error_code) VALUES(?,?,?,'FAILED','files/missing',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.commit()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20},self.home)
+            with patch.object(gemini_api,'list_files',return_value=[]):
+                result=ui_api.retry_gemini(self.ident)
+            self.assertEqual(result['state'],'RETRY_WAIT')
+            row=q.db.execute('SELECT state,remote_name,attempts,retry_at FROM gemini_work WHERE clip_id=?',(self.ident,)).fetchone()
+            self.assertEqual((row['state'],row['remote_name'],row['attempts']),('RETRY_WAIT','',1))
+            self.assertGreater(row['retry_at'],time.time())
+            after=q.db.execute('SELECT state,caption FROM clips WHERE id=?',(self.ident,)).fetchone()
+            self.assertEqual((after['state'],after['caption']),(clip['state'],clip['caption']))
+        finally:q.db.close()
+
+    def test_gemini_failure_reason_and_retry_action_are_visible_for_current_clip(self):
+        from publisher_local import gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.commit()
+            item=ui_api.listing()['clips'][0]
+            self.assertEqual(item['gemini_analysis']['message'],'O Gemini retornou HTTP 404; o estágio da falha antiga não foi registrado.')
+            self.assertTrue(item['gemini_analysis']['can_retry'])
+        finally:q.db.close()
+
+    def test_gemini_retry_refuses_completed_result(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20},self.home)
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,result_json,error_code) VALUES(?,?,?,'DONE',1,100,'{}','')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.commit()
+            with patch.object(gemini_api,'list_files') as list_files:
+                with self.assertRaisesRegex(ValueError,'Somente falhas'):
+                    ui_api.retry_gemini(self.ident)
+                list_files.assert_not_called()
+            self.assertEqual(q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'DONE')
+        finally:q.db.close()
+
+    def test_gemini_retry_refuses_deleted_source(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20},self.home)
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION));q.db.commit()
+            with sqlite3.connect(self.source/'next.sqlite3') as source:source.execute('DELETE FROM clips WHERE id=?',(self.ident,))
+            with patch.object(gemini_api,'list_files') as list_files:
+                with self.assertRaisesRegex(ValueError,'origem excluído'):
+                    ui_api.retry_gemini(self.ident)
+                list_files.assert_not_called()
+            self.assertEqual(q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'FAILED')
+        finally:q.db.close()
+
+    def test_gemini_retry_refuses_exhausted_work(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20},self.home)
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',3,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.commit()
+            with patch.object(gemini_api,'list_files') as list_files:
+                with self.assertRaisesRegex(ValueError,'(?i)limite'):
+                    ui_api.retry_gemini(self.ident)
+                list_files.assert_not_called()
+            row=q.db.execute('SELECT state,attempts FROM gemini_work WHERE clip_id=?',(self.ident,)).fetchone()
+            self.assertEqual((row['state'],row['attempts']),('FAILED',3))
+        finally:q.db.close()
+
+    def test_gemini_retry_refuses_published_or_exhausted_work(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20},self.home)
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.execute("INSERT INTO zernio_submissions(clip_id,digest,state) VALUES(?,?,'PUBLISHED')",(self.ident,clip['digest']))
+            q.db.commit()
+            with patch.object(gemini_api,'list_files',return_value=[]):
+                with self.assertRaisesRegex(ValueError,'(?i)submetido|submissão'):
+                    ui_api.retry_gemini(self.ident)
+            row=q.db.execute('SELECT state,attempts FROM gemini_work WHERE clip_id=?',(self.ident,)).fetchone()
+            self.assertEqual((row['state'],row['attempts']),('FAILED',1))
+        finally:q.db.close()
+
 if __name__=='__main__':unittest.main()
