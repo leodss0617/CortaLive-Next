@@ -243,7 +243,7 @@ def tick(q,now=None):
             recovered=remote is not None
             if not recovered:
                 models=api.list_models(q.home)
-                if not models.get('compatible'):_save(q,row,'FAILED',now,error='NO_FREE_COMPATIBLE_MODEL');return 'GEMINI_MODELO_INDISPONIVEL'
+                if not models.get('selected_model_available'):_save(q,row,'FAILED',now,error='NO_FREE_COMPATIBLE_MODEL');return 'GEMINI_MODELO_INDISPONIVEL'
                 def check_upload():
                     if (q.home/'context.stop').exists():raise api.GeminiError('PAUSED')
                     if not _current(q,row):raise api.GeminiError('CLIP_DELETED')
@@ -257,7 +257,7 @@ def tick(q,now=None):
                     try:
                         if name:api.delete_file(name,q.home)
                     except api.GeminiError as cleanup_error:
-                        if cleanup_error.code!='NOT_FOUND':
+                        if cleanup_error.code not in ('NOT_FOUND','REMOTE_FILE_NOT_FOUND'):
                             _save(q,row,'CLEANUP',now,remote=name or '',error='CLIP_DELETED' if e.code=='CLIP_DELETED' else e.code)
                             return 'GEMINI_LIMPEZA_PENDENTE'
                     if e.code=='PAUSED':_save(q,row,'PENDING',now,error='PAUSED');return 'GEMINI_PAUSADO'
