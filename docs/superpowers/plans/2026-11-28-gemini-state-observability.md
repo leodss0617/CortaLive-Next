@@ -41,6 +41,6 @@
 - [x] Cobrir lógica de sequência existente sem relaxar os critérios de agrupamento/aceite.
 - [x] Rodar as suítes Gemini/API/UI/mobile/escritor local/sequência/fila de render no worktree isolado.
 - [x] Rodar a suíte completa e revisar o diff final sobre a base atual.
-- [ ] Publicar branch remota e PR de revisão com SHA final; não instalar.
+- [x] Publicar branch remota e PR de revisão com SHA final; não instalar.
 
-**Verificação direcionada nesta ponta remota:** 182 testes passaram com `ResourceWarning` tratado como erro. A suíte completa executou 422 testes em 42 módulos, todos aprovados. `node --check web/app.js`, `py_compile` e `git diff --check` também passaram. Captura/render estavam ociosas antes da suíte. O envio do branch/PR permanece pendente.
+**Verificação direcionada nesta ponta remota:** 182 testes passaram com `ResourceWarning` tratado como erro. A suíte completa executou 422 testes em 42 módulos, todos aprovados. `node --check web/app.js`, `py_compile` e `git diff --check` também passaram. Captura/render estavam ociosas antes da suíte. Branch `codex/gemini-observability-current` e PR #84 publicados para revisão; nenhuma instalação foi feita.
