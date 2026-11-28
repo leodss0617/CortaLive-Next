@@ -395,7 +395,7 @@ def listing():
             for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code,w.attempts,w.retry_at FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)"):
                 try: result=json.loads(item['result_json']) if item['result_json'] else None
                 except (ValueError,TypeError): result=None
-                can_retry=(item['state']=='FAILED' and result is None and item['attempts']<MAX_ATTEMPTS and item['error_code'] in RETRYABLE_FAILURES)
+                can_retry=(item['state']=='FAILED' and result is None and item['attempts']<MAX_ATTEMPTS and (item['error_code'] in RETRYABLE_FAILURES or legacy_gemini_retry(q.db,item['clip_id'],item['error_code'])))
                 gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code'],
                     'message':error_message(item['error_code']),'attempts':item['attempts'],'retry_at':item['retry_at'],'can_retry':can_retry}
         for r in clips:
@@ -530,6 +530,14 @@ def set_pause(paused):
     return {'paused':paused}
 
 
+def legacy_gemini_retry(db,ident,error_code):
+    # Only an explicit retry of a recorded 2.5 request, never a blind retry of a new model's 404.
+    if error_code not in ('NOT_FOUND','GENERATION_RESOURCE_NOT_FOUND','MODEL_NOT_FOUND'):return False
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_requests'").fetchone():return False
+    row=db.execute('SELECT model FROM gemini_requests WHERE clip_id=? ORDER BY at DESC,rowid DESC LIMIT 1',(ident,)).fetchone()
+    return bool(row and row[0]=='gemini-2.5-flash-lite')
+
+
 def retry_gemini(ident):
     from publisher_local import gemini_api
     from publisher_local.gemini_worker import (MAX_ATTEMPTS, RETRYABLE_FAILURES, VERSION,
@@ -547,7 +555,8 @@ def retry_gemini(ident):
             work=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(ident,clip['digest'],VERSION)).fetchone()
             if not work or work['state']!='FAILED' or work['result_json']:
                 raise ValueError('Somente falhas sem resultado podem ser tentadas novamente.')
-            if work['error_code'] not in RETRYABLE_FAILURES:raise ValueError(error_message(work['error_code']))
+            legacy_retry=legacy_gemini_retry(q.db,ident,work['error_code'])
+            if work['error_code'] not in RETRYABLE_FAILURES and not legacy_retry:raise ValueError(error_message(work['error_code']))
             if work['attempts']>=MAX_ATTEMPTS:raise ValueError('Limite de tentativas atingido; revise o erro antes de novo envio.')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,clip['digest'])).fetchone():
                 raise ValueError('Clipe já submetido; nova análise bloqueada.')
@@ -569,6 +578,10 @@ def retry_gemini(ident):
             try:video=clip_path(q.source,clip['filename'])
             except (OSError,ValueError):raise ValueError('Arquivo local do clipe indisponível.')
             if digest(video)!=clip['digest']:raise ValueError('Digest local não confere; nova tentativa bloqueada.')
+            if legacy_retry:
+                try:models=gemini_api.list_models(HOME)
+                except gemini_api.GeminiError:raise ValueError('Não foi possível verificar o novo modelo.')
+                if not models.get('selected_model_available'):raise ValueError('O novo modelo não está disponível neste projeto.')
             remote=work['remote_name']
             if remote:
                 try:files=gemini_api.list_files(HOME)
