@@ -35,7 +35,7 @@ class ContextWorkerTests(unittest.TestCase):
              patch.object(w,'whisper_binary',return_value=None), \
              patch.object(w,'MODEL',Path('/missing-whisper-model')), \
              patch.object(gemini_api,'list_files',return_value=[]), \
-             patch.object(gemini_api,'list_models',return_value={'compatible':True}), \
+             patch.object(gemini_api,'list_models',return_value={'compatible':True,'selected_model_available':True}), \
              patch.object(gemini_api,'upload_video',return_value={'file':{'name':'files/fake','uri':'https://generativelanguage.googleapis.com/files/fake','state':'PROCESSING'}}):
             self.assertEqual(w.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
         self.assertEqual(self.q.db.execute("SELECT state FROM clips WHERE id='a'").fetchone()[0],'REVIEW')
@@ -59,7 +59,7 @@ class ContextWorkerTests(unittest.TestCase):
         with patch.object(gemini_api,'_read_secret',return_value={'enabled':True,'free_project_confirmed':True,
              'google_media_consent':True,'model':'gemini-2.5-flash-lite','rpm':5,'tpm':200000,'rpd':50}), \
              patch.object(gemini_worker,'PACIFIC',timezone.utc), patch.object(gemini_api,'list_files',return_value=[]), \
-             patch.object(gemini_api,'list_models',return_value={'compatible':True}), patch.object(gemini_api,'upload_video') as upload:
+             patch.object(gemini_api,'list_models',return_value={'compatible':True,'selected_model_available':True}), patch.object(gemini_api,'upload_video') as upload:
             self.assertEqual(gemini_worker.tick(self.q,100),'GEMINI_SEM_PENDENCIAS')
         upload.assert_not_called()
 
