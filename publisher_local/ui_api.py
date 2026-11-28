@@ -390,14 +390,31 @@ def listing():
                 JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest
             """)}
         gemini_results={}
+        gemini_events={}
         if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
             from publisher_local.gemini_worker import MAX_ATTEMPTS, RETRYABLE_FAILURES, error_message
+            from publisher_local.gemini_api import MODEL_ALLOWLIST
             for item in q.db.execute("SELECT w.clip_id,w.state,w.result_json,w.error_code,w.attempts,w.retry_at FROM gemini_work w JOIN clips c ON c.id=w.clip_id AND c.digest=w.digest WHERE w.version='gemini-video-v1' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)"):
                 try: result=json.loads(item['result_json']) if item['result_json'] else None
                 except (ValueError,TypeError): result=None
                 can_retry=(item['state']=='FAILED' and result is None and item['attempts']<MAX_ATTEMPTS and (item['error_code'] in RETRYABLE_FAILURES or legacy_gemini_retry(q.db,item['clip_id'],item['error_code'])))
                 gemini_results[item['clip_id']]={'state':item['state'],'result':result,'error':item['error_code'],
                     'message':error_message(item['error_code']),'attempts':item['attempts'],'retry_at':item['retry_at'],'can_retry':can_retry}
+            if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_events'").fetchone():
+                for item in q.db.execute("SELECT e.* FROM gemini_events e JOIN clips c ON c.id=e.clip_id AND c.digest=e.digest WHERE e.version='gemini-video-v1' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest) ORDER BY e.id"):
+                    metrics=gemini_events.setdefault(item['clip_id'],{'stages':{},'model':None,'stage':'PENDING','elapsed':0})
+                    stage=item['stage'] if item['stage'] in ('UPLOAD','FILE_PROCESSING','GENERATION','CLEANUP') else 'OTHER'
+                    duration=max(0,int(item['duration_ms'] or 0))
+                    if item['state']=='RUNNING':
+                        try:duration=max(duration,max(0,int((time.time()-float(item['started_at']))*1000)))
+                        except (TypeError,ValueError,OverflowError):pass
+                    agg=metrics['stages'].setdefault(stage,{'attempts':0,'duration_ms':0,'state':item['state']})
+                    agg['attempts']+=1
+                    agg['duration_ms']+=duration
+                    agg['state']=item['state']
+                    metrics['elapsed']+=duration
+                    if item['model'] in MODEL_ALLOWLIST:metrics['model']=item['model']
+                    metrics['stage']=stage
         for r in clips:
             if r['id'] in gemini_results:r['gemini_analysis']=gemini_results[r['id']]
             ga=gemini_results.get(r['id'])
@@ -431,10 +448,19 @@ def listing():
             state=work.get(r['id'])
             ga=gemini_results.get(r['id'])
             gemini_ok=bool(ga and ga.get('state')=='DONE' and gemini_caption(ga.get('result'),r['score'],r['duration']))
+            r['gemini_ready']=gemini_ok
+            r['audio_transcript_ready']=bool(clean(cached.get(r['id'],'')))
             r['gemini_review_required']=bool(ga and ga.get('state')=='DONE' and not gemini_ok)
             r['audio_ready']=audio_completion(state,cached.get(r['id'],'')) or gemini_ok
+            r['review_ready']=r['audio_ready']
+            telemetry=gemini_events.get(r['id'],{'stages':{},'model':None,'stage':'PENDING','elapsed':0})
+            r['gemini_model']=telemetry['model']
+            r['gemini_stage']='COMPLETE' if ga and ga.get('state')=='DONE' and gemini_ok else telemetry['stage']
+            r['gemini_elapsed']=telemetry['elapsed']
+            r['gemini_metrics']=telemetry['stages']
+            r['gemini_error']=ga.get('message') if ga and ga.get('error') and ga.get('state') in ('FAILED','RETRY_WAIT','CLEANUP') else ''
             if r['audio_ready']:
-                state='READY' if r['context'] in ('conservative','short_speech','visual','gemini') else 'MANUAL'
+                state='READY' if (gemini_ok or r['context'] in ('conservative','short_speech','visual','gemini')) else 'MANUAL'
             elif state=='RUNNING' and service!='ACTIVE':state='DEFERRED'
             r['analysis_state']=state or 'PENDING'
             p=progress.get(r['id'])

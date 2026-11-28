@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -104,7 +105,7 @@ class PublicationUITests(unittest.TestCase):
                 (self.ident,clip['digest'],VERSION,json.dumps(result),time.time()))
             q.db.commit()
             (self.source/'clips'/'next.mp4').write_bytes(b'next test media')
-            with sqlite3.connect(self.source/'next.sqlite3') as db:
+            with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
                 db.execute('DROP TABLE clips')
                 db.execute('''CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,
                     created REAL,source_name TEXT,job_id TEXT,source_platform TEXT,source_stream_id TEXT,
@@ -125,7 +126,7 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(persisted[0]['provenance'],'gemini-video-v1:human-accepted')
             (self.source/'clips'/'video.mp4').write_bytes(b'changed original media')
             with patch.object(ui_api,'SOURCE',self.source):self.assertEqual(ui_api.accepted_sequence_links(),[])
-            with sqlite3.connect(self.source/'next.sqlite3') as db:
+            with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
                 db.row_factory=sqlite3.Row
                 self.assertEqual(len(read_history(db.execute('SELECT * FROM clips'),persisted)),1)
         finally:
@@ -251,12 +252,71 @@ class PublicationUITests(unittest.TestCase):
         self.assertIsNone(ui_api.short_context_caption('gabepeixe','Vamos cheirar, '*20))
     def test_missing_audio_is_not_context_ready(self):
         self.finish_audio('MANUAL')
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute("UPDATE clips SET title='Trecho da transmissão'")
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['analysis_state'],'MANUAL')
         self.assertEqual(row['analysis_percent'],100)
         self.assertEqual(row['context'],'missing')
+    def test_valid_gemini_overrides_manual_and_exposes_safe_stage_metrics(self):
+        from publisher_local.gemini_worker import VERSION,init as init_gemini
+        from publisher_local.gemini_api import DEFAULT_MODEL
+        self.finish_audio('MANUAL')
+        q=Queue(self.home,self.source)
+        try:
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            init_gemini(q)
+            result={'titles':['O resgate começa na floresta','As pegadas levam até a ponte','A busca muda de direção'],
+                'best_title_index':0,'caption':'A busca começa após encontrar pegadas.','description':'A busca começa após encontrar pegadas.','hashtags':['#Games','#Clipes','#Live','#Momento','#Reacao'],
+                'quality_score':90,'engagement_score':80,'category':'jogos','main_subject':'resgate','summary':'Pegadas levam à ponte.',
+                'start_seconds':1,'end_seconds':30,'cut_incomplete':False,'speaker_distinction':'uncertain',
+                'evidence':[{'start_seconds':2,'end_seconds':5,'text':'pegadas na floresta','confidence':0.9},
+                    {'start_seconds':28,'end_seconds':30,'text':'busca chega à ponte','confidence':0.9}],
+                'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':''}
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,result_json,updated) VALUES(?,?,?,'DONE',?,?)",
+                (self.ident,clip['digest'],VERSION,json.dumps(result),time.time()))
+            q.db.executemany('''INSERT INTO gemini_events
+                (clip_id,digest,version,attempt,stage,model,state,started_at,finished_at,duration_ms,error_code)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)''',[
+                (self.ident,clip['digest'],VERSION,1,'UPLOAD',DEFAULT_MODEL,'DONE',100,102,2000,''),
+                (self.ident,clip['digest'],VERSION,1,'GENERATION',DEFAULT_MODEL,'DONE',102,107,5000,'')])
+            q.db.commit()
+        finally:q.db.close()
+        row=ui_api.listing()['clips'][0]
+        self.assertTrue(row['gemini_ready'])
+        self.assertFalse(row['audio_transcript_ready'])
+        self.assertTrue(row['review_ready'])
+        self.assertEqual(row['analysis_state'],'READY')
+        self.assertEqual(row['analysis_percent'],100)
+        self.assertEqual(row['context'],'gemini')
+        self.assertEqual(row['gemini_model'],DEFAULT_MODEL)
+        self.assertEqual(row['gemini_stage'],'COMPLETE')
+        self.assertEqual(row['gemini_elapsed'],7000)
+        self.assertEqual(row['gemini_metrics']['UPLOAD']['duration_ms'],2000)
+        self.assertEqual(row['gemini_metrics']['GENERATION']['duration_ms'],5000)
+        serialized=json.dumps(row)
+        self.assertNotIn('https://',serialized)
+        self.assertNotIn('api_key',serialized)
+
+    def test_running_gemini_stage_reports_elapsed_duration(self):
+        from publisher_local.gemini_worker import VERSION,init as init_gemini
+        q=Queue(self.home,self.source)
+        try:
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            init_gemini(q)
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,updated) VALUES(?,?,?,'PROCESSING',?)",
+                (self.ident,clip['digest'],VERSION,time.time()))
+            q.db.execute('''INSERT INTO gemini_events
+                (clip_id,digest,version,attempt,stage,model,state,started_at,duration_ms)
+                VALUES(?,?,?,1,'FILE_PROCESSING','gemini-3.5-flash-lite','RUNNING',?,1000)''',
+                (self.ident,clip['digest'],VERSION,time.time()-4))
+            q.db.commit()
+        finally:q.db.close()
+        row=ui_api.listing()['clips'][0]
+        self.assertEqual(row['gemini_stage'],'FILE_PROCESSING')
+        self.assertGreaterEqual(row['gemini_metrics']['FILE_PROCESSING']['duration_ms'],3000)
+        self.assertGreaterEqual(row['gemini_elapsed'],3000)
+
     def test_contextual_caption_only_for_unapproved_matching_clip(self):
         q=Queue(self.home,self.source)
         q.db.execute('CREATE TABLE IF NOT EXISTS publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT NOT NULL,text TEXT NOT NULL)')
@@ -324,7 +384,7 @@ class PublicationUITests(unittest.TestCase):
         q.db.commit();q.db.close()
         # The source DB also supplies the title and streamer to context_map.
         # Use a generic title so this fixture actually exercises the fallback.
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute("UPDATE clips SET title='Trecho da transmissão',source_name='gabepeixe' WHERE id=?",(self.ident,))
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['context'],'missing')
@@ -339,7 +399,7 @@ class PublicationUITests(unittest.TestCase):
         q=Queue(self.home,self.source)
         q.db.execute("UPDATE clips SET source_name='gabepeixe'")
         q.db.commit();q.db.close()
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute("UPDATE clips SET title='Pular de moto',source_name='gabepeixe' WHERE id=?",(self.ident,))
         row=ui_api.listing()['clips'][0]
         self.assertEqual(row['context'],'title')
@@ -368,13 +428,13 @@ class PublicationUITests(unittest.TestCase):
                 self.assertEqual(ui_api.listing()['clips'][0]['analysis_percent'],0)
         finally:q.db.close()
     def test_waiting_engine_visible(self):
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE jobs(state TEXT)')
             db.execute("INSERT INTO jobs VALUES('CAPTURING')")
         with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
             item=ui_api.listing()['clips'][0]
             self.assertEqual(item['analysis_phase'],'PENDING')
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute("UPDATE jobs SET state='RENDERING'")
         with patch.object(ui_api,'context_service_state',return_value='ACTIVE'):
             item=ui_api.listing()['clips'][0]
@@ -466,7 +526,7 @@ class PublicationUITests(unittest.TestCase):
         with self.assertRaises(ValueError):ui_api.delete_local(self.ident)
         self.assertTrue((self.source/'clips'/'video.mp4').exists())
     def test_legacy_deleted_review_not_visible(self):
-        with sqlite3.connect(self.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute('DELETE FROM clips WHERE id=?',(self.ident,))
         self.assertEqual(ui_api.listing()['clips'],[])
     def test_delete_review_clears_cached_transcript(self):

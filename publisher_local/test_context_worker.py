@@ -1,3 +1,4 @@
+import contextlib
 import sqlite3
 import tempfile
 import unittest
@@ -24,7 +25,7 @@ class ContextWorkerTests(unittest.TestCase):
         video=self.q.source/'clips'/'a.mp4';video.write_bytes(b'isolation fixture')
         sha=digest(video)
         self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,));self.q.db.commit()
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('''CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,
                 created REAL,source_name TEXT,transcript TEXT)''')
             db.execute("INSERT INTO clips VALUES('a','a.mp4','Título original',95,90,1,'Streamer','')")
@@ -52,7 +53,7 @@ class ContextWorkerTests(unittest.TestCase):
         from publisher_local import gemini_worker
         self.q.db.execute("INSERT INTO zernio_submissions(clip_id,digest,state) VALUES('a','hash-a','QUEUED')")
         self.q.source.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('a')")
         self.q.db.commit()
@@ -73,7 +74,7 @@ class ContextWorkerTests(unittest.TestCase):
         self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
         self.q.db.commit()
         self.q.source.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('a')")
             db.execute('CREATE TABLE jobs(state TEXT)')
@@ -96,7 +97,7 @@ class ContextWorkerTests(unittest.TestCase):
         self.q.db.execute("UPDATE clips SET digest=? WHERE id='a'",(sha,))
         self.q.db.commit()
         self.q.source.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('a')")
             db.execute('CREATE TABLE jobs(state TEXT)')
@@ -113,7 +114,7 @@ class ContextWorkerTests(unittest.TestCase):
     def test_decoding_profile_preserves_live_capture_priority(self):
         from publisher_local.context_audio import decoding_profile
         self.q.source.mkdir(exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE jobs(state TEXT)')
             db.commit()
             self.assertEqual(decoding_profile(self.q),('4','1'))
@@ -129,7 +130,7 @@ class ContextWorkerTests(unittest.TestCase):
     def test_audio_inference_defers_when_capture_becomes_active(self):
         from publisher_local.context_audio import analyze, AnalysisDeferred
         self.q.source.mkdir(exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE jobs(state TEXT)')
             db.execute("INSERT INTO jobs VALUES('CAPTURING')")
             db.execute('CREATE TABLE clips(id TEXT)')
@@ -147,7 +148,7 @@ class ContextWorkerTests(unittest.TestCase):
     def test_deleted_old_entries_cannot_starve_the_only_visible_clip(self):
         self.q.source.mkdir(exist_ok=True)
         self.q.source.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE clips(id TEXT)')
             db.execute("INSERT INTO clips VALUES('b')")
         self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created) VALUES('b','b.mp4','hash-b',86.7,120,'b',2)")
@@ -211,7 +212,7 @@ class ContextWorkerTests(unittest.TestCase):
         speech=('Vamos buscar aquele carro perto da ponte. Precisamos chegar antes do fechamento da garagem. '
                 'Depois podemos devolver a moto para o mecânico e conversar sobre a próxima missão. '
                 'O motorista esqueceu a chave dentro do caminhão.')
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE jobs(state TEXT)')
             db.execute('CREATE TABLE clips(id TEXT,title TEXT,source_name TEXT,transcript TEXT)')
             db.execute('INSERT INTO clips VALUES(?,?,?,?)',('a','Trecho da transmissão','gabepeixe',speech))
@@ -256,7 +257,7 @@ class ContextWorkerTests(unittest.TestCase):
     def test_capture_and_reconnect_allow_audio_but_rendering_blocks(self):
         from publisher_local.context_audio import audio_slot_available
         self.q.source.mkdir(exist_ok=True)
-        with sqlite3.connect(self.q.source/'next.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.q.source/'next.sqlite3')) as db, db:
             db.execute('CREATE TABLE jobs(state TEXT)')
             db.execute('CREATE TABLE marks(status TEXT)')
             for state in ('CAPTURING','RECONNECTING','CONNECTING','QUEUED','ANALYZING'):

@@ -1,3 +1,4 @@
+import contextlib
 import json, sqlite3, tempfile, time, unittest
 from datetime import timezone
 from pathlib import Path
@@ -12,7 +13,7 @@ class GeminiWorkerTests(unittest.TestCase):
   (self.source/'clips').mkdir(parents=True); self.video=self.source/'clips'/'a.mp4'; self.video.write_bytes(b'fake-video')
   sha=digest(self.video)
   self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created,state,source_name) VALUES('clip-a','a.mp4',?,95,90,'old caption',1,'REVIEW','Streamer')",(sha,));self.q.db.commit()
-  with sqlite3.connect(self.source/'next.sqlite3') as db: db.execute('CREATE TABLE clips(id TEXT)');db.execute("INSERT INTO clips VALUES('clip-a')")
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db: db.execute('CREATE TABLE clips(id TEXT)');db.execute("INSERT INTO clips VALUES('clip-a')")
  def tearDown(self): self.q.db.close();self.tmp.cleanup()
  def enable(self):
   return api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'model':'gemini-3.5-flash-lite','rpm':5,'tpm':200000,'rpd':50,'quota_confirmed':True},self.home)
@@ -93,7 +94,7 @@ class GeminiWorkerTests(unittest.TestCase):
  def test_pause_after_upload_finalization_deletes_remote_file(self):
   from datetime import timezone
   self.enable();worker.init(self.q)
-  with sqlite3.connect(self.source/'next.sqlite3') as db:db.execute("INSERT INTO clips VALUES('clip-a')")
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:db.execute("INSERT INTO clips VALUES('clip-a')")
   def upload(*args,**kwargs):
    kwargs['check']()
    (self.home/'context.stop').touch()
@@ -113,11 +114,82 @@ class GeminiWorkerTests(unittest.TestCase):
        patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=fail_upload):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_FALLBACK_LOCAL')
   self.assertEqual(self.q.db.execute('SELECT state FROM clips').fetchone()[0],'REVIEW')
-  self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'FAILED')
+  self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'RETRY_WAIT')
   self.assertTrue(self.video.is_file())
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'upload_video',side_effect=fail_upload):
    self.assertEqual(worker.tick(self.q,101),'GEMINI_SEM_PENDENCIAS')
   self.assertEqual(len(calls),1)
+
+ def test_prompt_anchors_distinct_titles_to_observed_evidence(self):
+  prompt=worker.PROMPT.casefold()
+  self.assertIn('três títulos contextuais distintos',prompt)
+  self.assertIn('cada um ancorado nas evidências observáveis',prompt)
+  self.assertIn('não acrescente fatos ausentes das evidências',prompt)
+
+ def test_stage_events_record_upload_processing_generation_and_cleanup(self):
+  self.enable();_model=api.DEFAULT_MODEL
+  def listed(*args,**kwargs):return {'compatible':True,'selected_model_available':True}
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',side_effect=listed),patch.object(api,'upload_video',return_value={'file':{'name':'files/event','uri':'https://example.invalid/file','state':'PROCESSING'}}):
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/event','uri':'https://example.invalid/file','state':'ACTIVE'}):
+   self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/event','uri':'https://example.invalid/file','state':'ACTIVE'}),patch.object(api,'generate_content',return_value=self.response()):
+   self.assertEqual(worker.tick(self.q,112),'GEMINI_ANALISE_PRONTA')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file'):
+   self.assertEqual(worker.tick(self.q,113),'GEMINI_LIMPEZA')
+  rows=self.q.db.execute('SELECT stage,state,model,started_at,finished_at,duration_ms,error_code FROM gemini_events ORDER BY id').fetchall()
+  self.assertTrue({'UPLOAD','FILE_PROCESSING','GENERATION','CLEANUP'}<={r['stage'] for r in rows})
+  self.assertTrue(all(r['state']=='DONE' for r in rows))
+  self.assertTrue(all(r['model']==_model for r in rows))
+  self.assertTrue(all(r['started_at'] is not None and r['finished_at'] is not None and r['duration_ms']>=0 for r in rows))
+  serialized=json.dumps([dict(r) for r in rows])
+  self.assertNotIn('TEST_KEY',serialized);self.assertNotIn('example.invalid',serialized)
+
+ def test_invalid_structured_result_retries_after_cleanup_with_limit(self):
+  self.enable()
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/retry','uri':'https://example.invalid/file','state':'PROCESSING'}}):
+   worker.tick(self.q,100)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/retry','uri':'https://example.invalid/file','state':'ACTIVE'}):
+   worker.tick(self.q,111)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/retry','uri':'https://example.invalid/file','state':'ACTIVE'}),patch.object(api,'generate_content',return_value={'candidates':[]}):
+   self.assertEqual(worker.tick(self.q,112),'GEMINI_RESPOSTA_INVALIDA')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file'):
+   worker.tick(self.q,113)
+  row=self.q.db.execute('SELECT state,attempts,retry_at,error_code FROM gemini_work').fetchone()
+  self.assertEqual((row['state'],row['attempts'],row['error_code']),('RETRY_WAIT',1,'INVALID_STRUCTURED_RESULT'))
+  self.assertGreater(row['retry_at'],113)
+  event=self.q.db.execute("SELECT state,error_code FROM gemini_events WHERE stage='GENERATION'").fetchone()
+  self.assertEqual(tuple(event),('FAILED','INVALID_STRUCTURED_RESULT'))
+
+ def test_network_upload_retry_is_bounded(self):
+  self.enable();calls=[]
+  def fail(*args,**kwargs):calls.append(1);raise api.GeminiError('NETWORK_ERROR')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=fail):
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_FALLBACK_LOCAL')
+   self.assertEqual(worker.tick(self.q,101),'GEMINI_SEM_PENDENCIAS')
+   for now in (200,300):
+    self.q.db.execute('UPDATE gemini_work SET retry_at=0');self.q.db.commit()
+    self.assertEqual(worker.tick(self.q,now),'GEMINI_FALLBACK_LOCAL')
+   self.q.db.execute('UPDATE gemini_work SET retry_at=0');self.q.db.commit()
+   self.assertEqual(worker.tick(self.q,400),'GEMINI_SEM_PENDENCIAS')
+  row=self.q.db.execute('SELECT state,attempts FROM gemini_work').fetchone()
+  self.assertEqual((row['state'],row['attempts']),('FAILED',3))
+  self.assertEqual(len(calls),3)
+
+ def test_running_stage_event_is_interrupted_after_restart(self):
+  worker.init(self.q)
+  clip=self.q.db.execute("SELECT id,digest FROM clips WHERE id='clip-a'").fetchone()
+  self.q.db.execute("INSERT INTO gemini_events(clip_id,digest,version,attempt,stage,model,state,started_at,duration_ms) VALUES(?,?,?,1,'GENERATION',?,'RUNNING',100,4000)",
+      (clip['id'],clip['digest'],worker.VERSION,api.DEFAULT_MODEL));self.q.db.commit()
+  worker._EVENT_MONOTONIC.clear();worker.init(self.q)
+  row=self.q.db.execute('SELECT state,error_code,duration_ms FROM gemini_events').fetchone()
+  self.assertEqual(tuple(row),('INTERRUPTED','WORKER_RESTARTED',4000))
+
+ def test_prompt_anchors_distinct_titles_to_observed_evidence(self):
+  prompt=worker.PROMPT.casefold()
+  self.assertIn('três títulos contextuais distintos',prompt)
+  self.assertIn('cada um ancorado nas evidências observáveis',prompt)
+  self.assertIn('não acrescente fatos ausentes das evidências',prompt)
 
  def test_legacy_model_never_reaches_generation_or_upload(self):
   self.enable();cfg=api._read_secret(self.home);cfg.update(model='gemini-2.5-flash-lite',enabled=True)
@@ -178,13 +250,13 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_deleted_source_cannot_be_uploaded(self):
   self.enable()
-  with sqlite3.connect(self.source/'next.sqlite3') as db: db.execute("DELETE FROM clips WHERE id='clip-a'")
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db: db.execute("DELETE FROM clips WHERE id='clip-a'")
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'upload_video') as upload:
    self.assertEqual(worker.tick(self.q,100),'GEMINI_CLIPE_INDISPONIVEL');upload.assert_not_called()
 
 
  def test_sequence_candidates_are_limited_to_same_stream_session_time_and_context(self):
-  with sqlite3.connect(self.source/'next.sqlite3') as db:
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
    db.execute('DROP TABLE clips')
    db.execute('''CREATE TABLE clips(id TEXT,job_id TEXT,source_name TEXT,source_platform TEXT,
       source_stream_id TEXT,source_channel_id TEXT,sequence_connection TEXT,sequence_start REAL,
@@ -198,7 +270,7 @@ class GeminiWorkerTests(unittest.TestCase):
   self.assertEqual(worker._candidate_ids(self.q,{'id':'clip-a'}),['clip-b'])
 
  def test_sequence_candidates_include_unmatched_continuation_suggestions(self):
-  with sqlite3.connect(self.source/'next.sqlite3') as db:
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
    db.execute('DROP TABLE clips')
    db.execute('''CREATE TABLE clips(id TEXT,job_id TEXT,source_name TEXT,source_platform TEXT,
       source_stream_id TEXT,source_channel_id TEXT,sequence_connection TEXT,sequence_start REAL,

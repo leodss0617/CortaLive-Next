@@ -195,6 +195,19 @@ def draft(q,ident,model=MODEL,save=True):
         q.db.commit()
         return result
 
+def gemini_ready_ids(q):
+    """Current-digest clips with a validated completed Gemini result."""
+    if not q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():return set()
+    from publisher_local.gemini_api import usable_for_review
+    ready=set()
+    rows=q.db.execute("SELECT g.clip_id,g.result_json,c.score,c.duration FROM gemini_work g JOIN clips c ON c.id=g.clip_id AND c.digest=g.digest WHERE g.version='gemini-video-v1' AND g.state='DONE' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)")
+    for row in rows:
+        try:result=json.loads(row['result_json']) if row['result_json'] else None
+        except (TypeError,ValueError):result=None
+        if usable_for_review(result,row['duration'],row['score']):ready.add(row['clip_id'])
+    return ready
+
+
 def auto_tick(q,visible_ids):
     """Opt-in, one draft at a time; no live capture, no publication."""
     model=MODELS['1.5b']
@@ -213,8 +226,9 @@ def auto_tick(q,visible_ids):
         AND NOT EXISTS(SELECT 1 FROM writer_drafts d WHERE d.clip_id=c.id AND d.digest=c.digest)
         AND NOT EXISTS(SELECT 1 FROM writer_attempts a WHERE a.clip_id=c.id AND a.digest=c.digest)
         ORDER BY EXISTS(SELECT 1 FROM audio_refinement a WHERE a.clip_id=c.id AND a.digest=c.digest AND a.state='READY') DESC,c.created,c.id""").fetchall()
+    gemini_ready=gemini_ready_ids(q)
     for row in rows:
-        if row['id'] not in visible_ids:continue
+        if row['id'] not in visible_ids or row['id'] in gemini_ready:continue
         try:
             available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
         except (OSError,ValueError,StopIteration,IndexError):return 'IA_LOCAL_MEMORIA_DESCONHECIDA'
