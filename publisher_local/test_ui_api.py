@@ -521,4 +521,89 @@ class PublicationUITests(unittest.TestCase):
         ui_api.set_pause(False)
         self.assertFalse(ui_api.listing()['paused'])
 
+    def test_model_switch_keeps_quota_request_counters_for_each_model(self):
+        from publisher_local import gemini_api,gemini_worker
+        gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','model':'gemini-3.5-flash-lite',
+          'enabled':False,'free_project_confirmed':True,'google_media_consent':True,
+          'rpm':5,'tpm':250000,'rpd':20,'quota_confirmed':True},self.home)
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q);q.db.execute('DELETE FROM gemini_requests')
+            q.db.executemany('INSERT INTO gemini_requests(at,model,estimate,clip_id) VALUES(?,?,?,?)',[
+              (time.time(),'gemini-2.5-flash-lite',111,'legacy'),(time.time(),'gemini-3.5-flash-lite',222,'current')])
+            q.db.commit()
+            before=ui_api.gemini_status()['usage_by_model']
+            self.assertEqual(before['gemini-2.5-flash-lite']['tpm_reserved'],111)
+            self.assertEqual(before['gemini-3.5-flash-lite']['tpm_reserved'],222)
+            gemini_api.save_settings({'api_key':'','model':'gemini-3.8-flash','enabled':False,
+              'free_project_confirmed':True,'google_media_consent':True,'rpm':None,'tpm':None,'rpd':None},self.home)
+            after=ui_api.gemini_status()['usage_by_model']
+            self.assertEqual(after['gemini-2.5-flash-lite']['tpm_reserved'],111)
+            self.assertEqual(after['gemini-3.5-flash-lite']['tpm_reserved'],222)
+            self.assertEqual(after['gemini-3.8-flash']['tpm_reserved'],0)
+        finally:q.db.close()
+
+    def test_gemini_connection_test_reports_listing_without_generating(self):
+        from publisher_local import gemini_api
+        status={'configured':True,'model':'gemini-3.5-flash-lite','enabled':False,
+          'free_project_confirmed':False,'google_media_consent':False,
+          'quota':{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'},'generation_eligible':False}
+        with patch.object(gemini_api,'public_status',return_value=status), \
+             patch.object(gemini_api,'list_models',return_value={'models':['gemini-3.5-flash-lite'],'compatible':True}), \
+             patch.object(gemini_api,'generate_content') as generation:
+            result=ui_api.gemini_test()
+        self.assertEqual(result['stage'],'listModels')
+        self.assertFalse(result['generation_attempted'])
+        self.assertFalse(result['generation_eligible'])
+        self.assertTrue(result['compatible'])
+        generation.assert_not_called()
+
+    def test_gemini_retry_is_current_unsubmitted_and_preserves_clip_fields(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,remote_name,attempts,updated,error_code) VALUES(?,?,?,'FAILED','files/missing',1,100,'REMOTE_FILE_NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.commit()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','model':'gemini-3.5-flash-lite','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20,'quota_confirmed':True},self.home)
+            with patch.object(gemini_api,'list_files',return_value=[]):result=ui_api.retry_gemini(self.ident)
+            self.assertEqual(result['state'],'RETRY_WAIT')
+            row=q.db.execute('SELECT state,remote_name,attempts,retry_at FROM gemini_work WHERE clip_id=?',(self.ident,)).fetchone()
+            self.assertEqual((row['state'],row['remote_name'],row['attempts']),('RETRY_WAIT','',1))
+            self.assertGreater(row['retry_at'],time.time())
+            after=q.db.execute('SELECT state,caption FROM clips WHERE id=?',(self.ident,)).fetchone()
+            self.assertEqual((after['state'],after['caption']),(clip['state'],clip['caption']))
+        finally:q.db.close()
+
+    def test_unknown_not_found_is_never_offered_as_a_blind_retry(self):
+        from publisher_local import gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q);clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION));q.db.commit()
+            analysis=ui_api.listing()['clips'][0]['gemini_analysis']
+            self.assertFalse(analysis['can_retry'])
+            self.assertIn('404',analysis['message'])
+            with self.assertRaisesRegex(ValueError,'404'):
+                ui_api.retry_gemini(self.ident)
+        finally:q.db.close()
+
+    def test_gemini_generation_404_is_not_retryable(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q);clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'GENERATION_RESOURCE_NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION));q.db.commit()
+            with patch.object(gemini_api,'list_files') as list_files:
+                with self.assertRaisesRegex(ValueError,'generateContent|404|recurso'):
+                    ui_api.retry_gemini(self.ident)
+                list_files.assert_not_called()
+            self.assertEqual(q.db.execute('SELECT state,attempts FROM gemini_work').fetchone()[:],('FAILED',1))
+        finally:q.db.close()
+
 if __name__=='__main__':unittest.main()

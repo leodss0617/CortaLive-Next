@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.request import Request,urlopen
 
 BASE='f3581e848c46cdb49d7539a4eb1db17d0f5db2be'
-PUBLISHER_LOCAL_FREE_RELEASE='98d6933234036a9badd9ef2df0cf8906e6f5a6a5'
+PUBLISHER_LOCAL_FREE_RELEASE='b631468b3950b58fe03cb143228729f4e803e072'
 PREVIOUS='469d88d8e2fbd30479d9f1290fe25f086927c2bd'
 PREVIOUS_CONTEXT='13d1206eed45b3c2c9bd48ffe46fe5165107a3a9'
 PREVIOUS_CONSERVATIVE='e58bb84a63d1a6fb3207a5ed22b3d7b724d858f2'
@@ -58,6 +58,7 @@ def git(*args):
     return subprocess.check_output(['git','-C',str(CLONE),*args],stderr=subprocess.DEVNULL)
 
 def sha(b):return hashlib.sha256(b).hexdigest()
+def new_manifest():return {'_base_commit':PUBLISHER_LOCAL_FREE_RELEASE}
 
 def api(path,auth=True):
     headers={}
@@ -164,7 +165,7 @@ def main():
     context_was_active=publisher_before.get('context_service')=='ACTIVE'
     BACKUPS.mkdir(mode=0o700,exist_ok=True)
     backup=Path(tempfile.mkdtemp(prefix='publisher-ui-',dir=BACKUPS))
-    manifest={}
+    manifest=new_manifest()
     for rel in FILES:
         p=LIVE/rel
         if p.is_file():

@@ -30,7 +30,7 @@ class ContextWorkerTests(unittest.TestCase):
             db.execute("INSERT INTO clips VALUES('a','a.mp4','Título original',95,90,1,'Streamer','')")
             db.execute('CREATE TABLE jobs(state TEXT)')
         gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
-            'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':200000,'rpd':50},self.q.home)
+            'free_project_confirmed':True,'google_media_consent':True,'model':'gemini-3.5-flash-lite','rpm':5,'tpm':200000,'rpd':50,'quota_confirmed':True},self.q.home)
         with patch.object(gemini_worker,'PACIFIC',timezone.utc), \
              patch.object(w,'whisper_binary',return_value=None), \
              patch.object(w,'MODEL',Path('/missing-whisper-model')), \

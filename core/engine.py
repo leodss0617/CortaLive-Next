@@ -649,6 +649,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path=='/api/publisher/gemini' and b is None:return self.out(200,ui_api.gemini_status())
             if path=='/api/publisher/gemini/settings' and b is not None:return self.out(200,ui_api.gemini_settings(b))
             if path=='/api/publisher/gemini/test' and b is not None:return self.out(200,ui_api.gemini_test())
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/gemini/retry',path)
+            if match and b is not None:return self.out(202,ui_api.retry_gemini(match.group(1)))
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
