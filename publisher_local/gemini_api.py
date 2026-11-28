@@ -4,9 +4,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 HOST='generativelanguage.googleapis.com'; API_ROOT='/v1beta'; UPLOAD_ROOT='/upload/v1beta/files'
-MODEL_ALLOWLIST=('gemini-3.5-flash-lite','gemini-3.8-flash'); LEGACY_MODEL='gemini-2.5-flash-lite'; DEFAULT_MODEL=MODEL_ALLOWLIST[0]; MAX_RESPONSE=8*1024*1024; CHUNK=256*1024; UPLOAD_BYTES_PER_SECOND=512*1024; TIMEOUT=30
+MODEL_ALLOWLIST=('gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.1-flash-lite'); LEGACY_MODEL='gemini-2.5-flash-lite'; DEFAULT_MODEL=MODEL_ALLOWLIST[0]; MAX_RESPONSE=8*1024*1024; CHUNK=256*1024; UPLOAD_BYTES_PER_SECOND=512*1024; TIMEOUT=30
 AI_STUDIO_LIMITS='https://aistudio.google.com/rate-limit'; PRIVACY_URL='https://ai.google.dev/gemini-api/terms'
-MODEL_CATALOG=({'id':'gemini-3.5-flash-lite','label':'Gemini 3.5 Flash-Lite','tier':'Standard gratuito','default':True},{'id':'gemini-3.8-flash','label':'Gemini 3.8 Flash','tier':'Standard gratuito','default':False})
+MODEL_CATALOG=({'id':'gemini-3.5-flash-lite','label':'Gemini 3.5 Flash-Lite','tier':'Standard gratuito','default':True},{'id':'gemini-3.8-flash','label':'Gemini 3.8 Flash','tier':'Standard gratuito','default':False},{'id':'gemini-3.1-flash-lite','label':'Gemini 3.1 Flash-Lite','tier':'Standard gratuito','default':False})
 QUOTA_FIELDS=('rpm','tpm','rpd')
 QUOTA_LIMITS={'rpm':10000,'tpm':100000000,'rpd':1000000}
 SAFE_404_REASONS=frozenset({'MODEL_NOT_FOUND','NOT_FOUND','METHOD_NOT_FOUND','API_NOT_ENABLED'})
