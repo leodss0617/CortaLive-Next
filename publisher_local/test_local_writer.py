@@ -1,6 +1,11 @@
+import contextlib
 import json
+import sqlite3
 import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from publisher_local.local_writer import validate,prompt,parse_line,select_evidence,writer_command,MODELS
 
 class WriterTests(unittest.TestCase):
@@ -101,3 +106,37 @@ class WriterResourceTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):check_writer_resources(q)
 
 if __name__=='__main__':unittest.main()
+
+
+class GeminiWriterGateTests(unittest.TestCase):
+    def test_valid_gemini_skips_duplicate_local_writer_without_removing_transcript(self):
+        from publisher_local.queue_local import Queue
+        from publisher_local.zernio_send import init_submissions
+        from publisher_local import local_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);home=root/'home';source=root/'source';(source/'clips').mkdir(parents=True)
+            q=Queue(home,source)
+            try:
+                init_submissions(q.db)
+                ident='a'*32;sha='b'*64
+                q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,created,state,source_name,caption) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (ident,'video.mp4',sha,95,90,time.time(),'REVIEW','Streamer',''))
+                q.db.execute('CREATE TABLE publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT,text TEXT)')
+                transcript='Encontramos pegadas na floresta e seguimos até a ponte.'
+                q.db.execute('INSERT INTO publication_transcripts VALUES(?,?,?)',(ident,sha,transcript))
+                q.db.execute('CREATE TABLE context_work(clip_id TEXT PRIMARY KEY,digest TEXT,state TEXT)')
+                q.db.execute('INSERT INTO context_work VALUES(?,?,?)',(ident,sha,'DONE'))
+                q.db.execute('''CREATE TABLE gemini_work(clip_id TEXT,digest TEXT,version TEXT,state TEXT,result_json TEXT)''')
+                result={'titles':['Pegadas levam à ponte da floresta','A busca segue as pegadas','O caminho muda perto da ponte'],
+                    'best_title_index':0,'caption':'Encontramos pegadas e seguimos pela floresta.','hashtags':['#Games','#Clipes','#Live','#Momento','#Reacao'],
+                    'quality_score':90,'cut_incomplete':False,'start_seconds':1,'end_seconds':30,
+                    'evidence':[{'start_seconds':2,'end_seconds':4,'text':'pegadas na floresta','confidence':0.9},
+                        {'start_seconds':28,'end_seconds':30,'text':'chegamos à ponte','confidence':0.9}]}
+                q.db.execute('INSERT INTO gemini_work VALUES(?,?,?,?,?)',(ident,sha,'gemini-video-v1','DONE',json.dumps(result)))
+                q.db.commit()
+                binary=root/'llama';model=root/'model';binary.write_text('');model.write_text('')
+                with patch.object(local_writer,'BIN',binary),patch.dict(local_writer.MODELS,{'1.5b':model}),patch.object(local_writer,'idle',return_value=True),patch.object(local_writer,'draft') as draft:
+                    self.assertEqual(local_writer.auto_tick(q,{ident}),'SEM_PENDENCIAS')
+                    draft.assert_not_called()
+                self.assertEqual(q.db.execute('SELECT text FROM publication_transcripts WHERE clip_id=?',(ident,)).fetchone()[0],transcript)
+            finally:q.db.close()

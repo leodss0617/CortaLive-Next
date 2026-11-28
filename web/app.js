@@ -40,12 +40,28 @@ function pubAnalysisLabel(row){
  const phases={EXTRACTING:'Extraindo áudio',TRANSCRIBING:'Transcrevendo áudio',FINALIZING:'Finalizando descrição',VISUAL:'Lendo textos do vídeo · etapa visual',STARTING:'Iniciando análise',WAITING_ENGINE:'Aguardando renderização de um corte',OFFLINE:'Analisador parado',PAUSED:'Análise pausada',UNKNOWN:'Estado indisponível'};
  return phases[row.analysis_phase]||PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio';
 }
+function pubDuration(ms){
+ const seconds=Math.max(0,Math.round((Number(ms)||0)/1000));
+ return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+String(seconds%60).padStart(2,'0')+'s';
+}
 function pubProgress(row){
  const percent=Math.max(0,Math.min(100,Number(row.analysis_percent)||0));
  const wrap=el('div',null,'audio-progress'),line=el('div',null,'audio-progress-label');
- line.append(el('span',row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · sem título confiável':'Áudio analisado'):pubAnalysisLabel(row)),el('strong',percent+'%'));
+ const label=row.gemini_ready?'Sugestão contextual Gemini pronta · revise antes de autorizar':row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · requer revisão manual':'Áudio analisado'):pubAnalysisLabel(row);
+ line.append(el('span',label),el('strong',percent+'%'));
  const bar=el('progress');bar.max=100;bar.value=percent;bar.setAttribute('aria-label','Progresso da análise do áudio');
- wrap.append(line,bar);return wrap;
+ wrap.append(line,bar);
+ if(row.gemini_model||row.gemini_error||row.gemini_elapsed){
+  const names={UPLOAD:'envio',FILE_PROCESSING:'processamento',GENERATION:'geração',CLEANUP:'limpeza'};
+  const pieces=[];
+  if(row.gemini_model)pieces.push('Gemini '+row.gemini_model);
+  if(row.gemini_stage&&row.gemini_stage!=='PENDING')pieces.push(row.gemini_stage==='COMPLETE'?'concluído':'etapa: '+(names[row.gemini_stage]||'análise'));
+  for(const [stage,metric] of Object.entries(row.gemini_metrics||{})){const state=metric.state==='FAILED'?' · falhou':metric.state==='RUNNING'?' · em andamento':'';pieces.push((names[stage]||'etapa')+' '+pubDuration(metric.duration_ms)+state)}
+  if(row.gemini_elapsed)pieces.push('total '+pubDuration(row.gemini_elapsed));
+  if(pieces.length)wrap.append(el('small',pieces.join(' · '),'gemini-progress-meta'));
+  if(row.gemini_error)wrap.append(el('small','Gemini: '+row.gemini_error,'gemini-progress-error'));
+ }
+ return wrap;
 }
 let pubLoading=false,pubPaused=null,pubReviewVersion=0,pubRows=[],pubSignature='';
 const pubThumbs=new Map();
