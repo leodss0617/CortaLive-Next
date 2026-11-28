@@ -230,3 +230,17 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 @media(max-width:360px){.job,.channel-card,.resource-panel,.publisher-dashboard,.publisher-filters{padding:9px}.jobhead{grid-template-columns:minmax(0,1fr) auto;gap:5px}.jobhead>.state{font-size:9px;padding:4px 5px}.job-identity{font-size:13px}.jobfoot{gap:5px}.jobfoot .btn{font-size:10px;padding:7px 6px}.resource-metrics{grid-template-columns:minmax(0,1fr)}.publisher-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .gemini-panel{margin-top:1rem}.gemini-field{display:grid;gap:.45rem;margin:.8rem 0;font-weight:600}.gemini-field input,.gemini-quota input,.gemini-quota select{min-width:0;border:1px solid var(--line,#39414d);border-radius:.6rem;padding:.65rem;background:var(--surface,#151a22);color:inherit;font:inherit}.gemini-consent{display:grid;gap:.65rem;margin:1rem 0}.gemini-consent label{display:flex;align-items:flex-start;gap:.55rem}.gemini-consent input{margin-top:.2rem}.gemini-quota{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem}.gemini-quota label{display:grid;gap:.35rem;font-size:.9rem}.gemini-actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.8rem}@media(max-width:560px){.gemini-quota{grid-template-columns:repeat(2,minmax(0,1fr))}.gemini-actions>*{flex:1 1 100%}}
 .gemini-result{display:grid;gap:.5rem;margin:.7rem 0;padding:.8rem;border:1px solid var(--line,#39414d);border-radius:.7rem}.gemini-result summary{cursor:pointer;font-weight:650}.gemini-result .btn{text-align:left;white-space:normal}
+
+
+/* Gemini settings: native select intrinsic width must not expand the mobile panel. */
+.gemini-panel,.gemini-panel .section-title,.gemini-panel .section-title>div,.gemini-field,.gemini-quota,.gemini-quota label,.gemini-consent,.gemini-consent label,.gemini-actions,.gemini-panel .help{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.gemini-panel{width:100%;box-sizing:border-box}
+.gemini-panel>.section-title{display:grid;grid-template-columns:minmax(0,1fr);align-items:start}
+.gemini-field{grid-template-columns:minmax(0,1fr)}
+.gemini-field input,.gemini-field select,.gemini-quota input,.gemini-quota select{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+.gemini-consent label{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;white-space:normal}
+.gemini-consent input,.gemini-panel .resource-option input{width:20px;height:20px;flex:0 0 20px}
+.gemini-actions>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;box-sizing:border-box}
+#geminiState{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:560px){.gemini-quota{grid-template-columns:repeat(2,minmax(0,1fr))}.gemini-actions>*{width:100%;flex:1 1 100%}}
+@media(max-width:360px){.gemini-quota{grid-template-columns:minmax(0,1fr)}}
