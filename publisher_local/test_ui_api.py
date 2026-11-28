@@ -592,6 +592,27 @@ class PublicationUITests(unittest.TestCase):
                 ui_api.retry_gemini(self.ident)
         finally:q.db.close()
 
+    def test_legacy_404_retry_requires_recorded_old_model_and_verified_new_model(self):
+        from publisher_local import gemini_api,gemini_worker
+        q=Queue(self.home,self.source)
+        try:
+            gemini_worker.init(q)
+            clip=q.db.execute('SELECT * FROM clips WHERE id=?',(self.ident,)).fetchone()
+            q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',1,100,'NOT_FOUND')",
+                (self.ident,clip['digest'],gemini_worker.VERSION))
+            q.db.execute("INSERT INTO gemini_requests(at,model,estimate,clip_id) VALUES(100,'gemini-2.5-flash-lite',96000,?)",(self.ident,))
+            q.db.commit()
+            gemini_api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','model':'gemini-3.5-flash-lite','enabled':True,
+                'free_project_confirmed':True,'google_media_consent':True,'rpm':10,'tpm':250000,'rpd':20,'quota_confirmed':True},self.home)
+            self.assertTrue(ui_api.legacy_gemini_retry(q.db,self.ident,'NOT_FOUND'))
+            with patch.object(gemini_api,'list_models',return_value={'selected_model_available':False}):
+                with self.assertRaisesRegex(ValueError,'modelo'):ui_api.retry_gemini(self.ident)
+            with patch.object(gemini_api,'list_models',return_value={'selected_model_available':True}):
+                self.assertEqual(ui_api.retry_gemini(self.ident)['state'],'RETRY_WAIT')
+            self.assertEqual(q.db.execute('SELECT state,attempts FROM gemini_work').fetchone()[:],('RETRY_WAIT',1))
+            self.assertEqual(q.db.execute('SELECT COUNT(*) FROM gemini_requests').fetchone()[0],1)
+        finally:q.db.close()
+
     def test_gemini_generation_404_is_not_retryable(self):
         from publisher_local import gemini_api,gemini_worker
         q=Queue(self.home,self.source)
