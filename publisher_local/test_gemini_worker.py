@@ -32,7 +32,7 @@ class GeminiWorkerTests(unittest.TestCase):
   with patch.object(api,'_connection',side_effect=AssertionError('network')): self.assertIsNone(worker.tick(self.q,100))
  def test_staged_upload_inference_cleanup_and_idempotent_result(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
    self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
@@ -62,7 +62,7 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_crash_with_uncertain_generate_does_not_duplicate_inference(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    worker.tick(self.q,100)
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):worker.tick(self.q,111)
   self.q.db.execute("UPDATE gemini_work SET state='GENERATING'");self.q.db.commit()
@@ -79,7 +79,7 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_429_honors_retry_after_without_reupload_or_model_rotation(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
    self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
@@ -99,7 +99,7 @@ class GeminiWorkerTests(unittest.TestCase):
    (self.home/'context.stop').touch()
    return {'file':{'name':'files/finalized','uri':'https://generativelanguage.googleapis.com/files/finalized','state':'PROCESSING'}}
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]), \
-       patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=upload), \
+       patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=upload), \
        patch.object(api,'delete_file') as delete:
    self.assertEqual(worker.tick(self.q,100),'GEMINI_PAUSADO')
   delete.assert_called_once_with('files/finalized',self.home)
@@ -110,7 +110,7 @@ class GeminiWorkerTests(unittest.TestCase):
   def fail_upload(*args,**kwargs):
    calls.append(args[0]);raise api.GeminiError('NETWORK_ERROR')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),\
-       patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=fail_upload):
+       patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=fail_upload):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_FALLBACK_LOCAL')
   self.assertEqual(self.q.db.execute('SELECT state FROM clips').fetchone()[0],'REVIEW')
   self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'FAILED')
@@ -138,7 +138,7 @@ class GeminiWorkerTests(unittest.TestCase):
  def test_generate_content_model_404_cleans_handle_once_without_retry_loop(self):
   self.enable();worker.init(self.q)
   upload={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value=upload):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value=upload):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':upload['file']['uri'],'state':'ACTIVE'}):
    self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
@@ -155,7 +155,7 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_incompatible_model_fails_closed_before_video_upload(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':False}),patch.object(api,'upload_video') as upload:
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':False}),patch.object(api,'upload_video') as upload:
    self.assertEqual(worker.tick(self.q,100),'GEMINI_MODELO_INDISPONIVEL')
    upload.assert_not_called()
  def test_rpm_tpm_and_rpd_reservations_block_before_inference(self):
