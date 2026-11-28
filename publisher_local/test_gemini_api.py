@@ -131,6 +131,21 @@ class GeminiApiTests(unittest.TestCase):
             with self.assertRaises(g.GeminiError) as caught:g.delete_file('files/gone',self.home)
         self.assertEqual(caught.exception.code,'REMOTE_FILE_NOT_FOUND')
 
+    def test_31_flash_lite_has_own_quota_and_video_endpoint(self):
+        self.config(model='gemini-3.5-flash-lite',rpm=5,tpm=200000,rpd=20,quota_confirmed=True)
+        status=self.config(model='gemini-3.1-flash-lite',enabled=True,free_project_confirmed=True,
+          google_media_consent=True,rpm=15,tpm=250000,rpd=500,quota_confirmed=True)
+        self.assertTrue(status['generation_eligible'])
+        self.assertEqual(status['quota']['rpd'],500)
+        self.assertEqual(status['quota_by_model']['gemini-3.5-flash-lite']['rpd'],20)
+        body=json.dumps({'candidates':[{'content':{'parts':[{'text':'{}'}]}}]}).encode()
+        conn=FakeConnection(FakeResponse(body=body))
+        with patch.object(g,'_connection',return_value=conn):
+            g.generate_content('gemini-3.1-flash-lite','https://generativelanguage.googleapis.com/files/synthetic','Describe the test video.',self.home)
+        args,kw=conn.calls[0]
+        self.assertEqual(args[:2],('POST','/v1beta/models/gemini-3.1-flash-lite:generateContent'))
+        self.assertEqual(json.loads(kw['body'])['generationConfig']['responseMimeType'],'application/json')
+
     def test_generate_content_uses_selected_modern_model_and_file_api_schema(self):
         self.config(model='gemini-3.5-flash-lite')
         body=json.dumps({'candidates':[{'content':{'parts':[{'text':'{}'}]}}],
