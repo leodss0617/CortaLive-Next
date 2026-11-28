@@ -92,6 +92,21 @@ def _enqueue(priority,key,task):
         _condition.notify_all()
         return True
 
+def _requeue_interrupted_auto(task):
+    """Keep an automatic candidate after manual work preempts its encoder."""
+    kind,jid,ident=task[:3]
+    if kind!='auto':return False
+    key=f'auto:{jid}:{ident}'
+    with _condition:
+        if any(item[2][0]=='auto' and item[2][1:3]==(jid,ident) for item in _heap):
+            _keys.add(key)
+            return True
+        _keys.add(key)
+        heapq.heappush(_heap,(10,next(_serial),task))
+        _condition.notify_all()
+    return True
+
+
 def _release_idle_cache(engine, state, allow_current=False):
     if not state.get('enabled') or not (state.get('safe_optimization') or state.get('pressure') == 'high'):
         return False
@@ -213,6 +228,9 @@ def _worker():
             result=e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,
                                  cancel_event=cancel_event if kind=='manual' else None)
+            if kind=='auto' and result is None:
+                # A queued manual mark may preempt the encoder. Keep the task and its files.
+                requeued=_requeue_interrupted_auto(task)
             if kind=='manual':
                 if cancel_event.is_set():
                     _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('rendering',))

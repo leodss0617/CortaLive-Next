@@ -36,6 +36,53 @@ class GeminiApiTests(unittest.TestCase):
         self.assertNotIn('api_key',status)
         self.assertNotIn('TEST_KEY',json.dumps(status))
         self.assertFalse(status['enabled'])
+    def test_new_config_defaults_to_documented_current_model(self):
+        status=self.config()
+        self.assertEqual(status['model'],'gemini-3.5-flash-lite')
+        self.assertEqual(status['models'][0]['id'],'gemini-3.5-flash-lite')
+        self.assertEqual(status['models'][1]['id'],'gemini-3.8-flash')
+
+    def test_legacy_quota_stays_with_legacy_model_when_switching(self):
+        self.config(model='gemini-2.5-flash-lite',rpm=5,tpm=250000,rpd=20)
+        status=g.save_settings({'api_key':'','model':'gemini-3.5-flash-lite','enabled':False,
+          'free_project_confirmed':True,'google_media_consent':True,'rpm':None,'tpm':None,'rpd':None},self.home)
+        self.assertEqual(status['quota'],{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
+        stored=g._read_secret(self.home)['quota_by_model']
+        self.assertEqual(stored['gemini-2.5-flash-lite'],{'rpm':5,'tpm':250000,'rpd':20,'source':'user_entered'})
+        self.assertEqual(stored['gemini-3.5-flash-lite'],{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
+
+    def test_legacy_flat_quota_migrates_only_to_legacy_model_profile(self):
+        p=g.secret_path(self.home);p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        p.write_text(json.dumps({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,
+          'free_project_confirmed':True,'google_media_consent':True,'model':'gemini-2.5-flash-lite',
+          'rpm':5,'tpm':250000,'rpd':20}),encoding='utf-8');p.chmod(0o600)
+        status=g.save_settings({'api_key':'','model':'gemini-3.5-flash-lite','enabled':False,
+          'free_project_confirmed':True,'google_media_consent':True,'rpm':None,'tpm':None,'rpd':None},self.home)
+        self.assertEqual(status['model'],'gemini-3.5-flash-lite')
+        self.assertEqual(status['quota']['source'],'unknown')
+        profiles=g._read_secret(self.home)['quota_by_model']
+        self.assertEqual(profiles['gemini-2.5-flash-lite'],{'rpm':5,'tpm':250000,'rpd':20,'source':'user_entered'})
+        self.assertEqual(profiles['gemini-3.5-flash-lite'],{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
+
+    def test_project_key_change_does_not_copy_model_quotas(self):
+        self.config(model='gemini-3.5-flash-lite',rpm=5,tpm=250000,rpd=20,quota_confirmed=True)
+        status=g.save_settings({'api_key':'OTHER_TEST_KEY_NOT_REAL_012345678901234567890','model':'gemini-3.5-flash-lite',
+          'enabled':False,'free_project_confirmed':True,'google_media_consent':True,
+          'rpm':5,'tpm':250000,'rpd':20,'quota_confirmed':True},self.home)
+        self.assertNotEqual(status['project_ref'],None)
+        self.assertEqual(status['quota'],{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
+        saved=g._read_secret(self.home)
+        self.assertEqual(saved['quota_by_model']['gemini-3.5-flash-lite']['source'],'unknown')
+        self.assertEqual(len(saved['quota_by_project_model']),2)
+
+    def test_generation_404_exposes_only_sanitized_reason(self):
+        body=json.dumps({'error':{'code':404,'status':'NOT_FOUND',
+          'message':'models/gemini-3.5-flash-lite not found; key=SECRET uri=https://private/video.mp4'}}).encode()
+        with self.assertRaises(g.GeminiError) as caught:g._response(FakeConnection(FakeResponse(404,body)))
+        self.assertEqual(caught.exception.code,'NOT_FOUND')
+        self.assertEqual(caught.exception.reason,'MODEL_NOT_FOUND')
+        self.assertNotIn('SECRET',str(caught.exception))
+        self.assertNotIn('private/video.mp4',str(caught.exception))
     def test_modern_auth_key_round_trip_and_header(self):
         key='AQ.'+'a'*50
         status=self.config(api_key=' '+key+' ')
@@ -52,12 +99,12 @@ class GeminiApiTests(unittest.TestCase):
 
     def test_blank_password_field_reuses_stored_key_without_returning_it(self):
         self.config()
-        status=g.save_settings({'api_key':'','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':10000,'rpd':50},self.home)
+        status=g.save_settings({'api_key':'','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':10000,'rpd':50,'quota_confirmed':True},self.home)
         self.assertTrue(status['enabled']); self.assertNotIn('api_key',status)
         self.assertEqual(g._read_secret(self.home)['api_key'],'TEST_KEY_NOT_REAL_012345678901234567890')
     def test_enable_requires_both_free_project_and_media_consent(self):
         with self.assertRaises(ValueError): self.config(enabled=True,free_project_confirmed=True)
-        status=self.config(enabled=True,free_project_confirmed=True,google_media_consent=True,rpm=5,tpm=10000,rpd=50)
+        status=self.config(enabled=True,free_project_confirmed=True,google_media_consent=True,rpm=5,tpm=10000,rpd=50,quota_confirmed=True)
         self.assertTrue(status['enabled'])
     def test_unverified_model_rejected_and_remove_deletes_secret(self):
         with self.assertRaises(ValueError): self.config(model='some-paid-model')
@@ -67,11 +114,13 @@ class GeminiApiTests(unittest.TestCase):
         self.config()
         body=json.dumps({'models':[
           {'name':'models/gemini-2.5-flash-lite','supportedGenerationMethods':['generateContent']},
+          {'name':'models/gemini-3.5-flash-lite','supportedGenerationMethods':['generateContent']},
+          {'name':'models/gemini-3.8-flash','supportedGenerationMethods':['generateContent']},
           {'name':'models/not-allowed','supportedGenerationMethods':['generateContent']},
           {'name':'models/gemini-2.5-pro','supportedGenerationMethods':['embedContent']}]}).encode()
         conn=FakeConnection(FakeResponse(body=body))
         with patch.object(g,'_connection',return_value=conn): result=g.list_models(self.home)
-        self.assertEqual(result,{'models':['gemini-2.5-flash-lite'],'compatible':True})
+        self.assertEqual(result,{'models':['gemini-3.5-flash-lite','gemini-3.8-flash'],'compatible':True,'selected_model':'gemini-3.5-flash-lite','selected_model_available':True})
         args,kw=conn.calls[0]; self.assertEqual(args[1],'/v1beta/models?pageSize=100')
         self.assertEqual(kw['headers']['x-goog-api-key'],'TEST_KEY_NOT_REAL_012345678901234567890')
         self.assertNotIn('TEST_KEY',args[1])
@@ -80,7 +129,35 @@ class GeminiApiTests(unittest.TestCase):
         conn=FakeConnection(FakeResponse(404,b'{}'))
         with patch.object(g,'_connection',return_value=conn):
             with self.assertRaises(g.GeminiError) as caught:g.delete_file('files/gone',self.home)
-        self.assertEqual(caught.exception.code,'NOT_FOUND')
+        self.assertEqual(caught.exception.code,'REMOTE_FILE_NOT_FOUND')
+
+    def test_generate_content_uses_selected_modern_model_and_file_api_schema(self):
+        self.config(model='gemini-3.5-flash-lite')
+        body=json.dumps({'candidates':[{'content':{'parts':[{'text':'{}'}]}}],
+          'usageMetadata':{'promptTokenCount':17,'candidatesTokenCount':8}}).encode()
+        conn=FakeConnection(FakeResponse(body=body))
+        with patch.object(g,'_connection',return_value=conn):
+            result=g.generate_content('gemini-3.5-flash-lite','https://generativelanguage.googleapis.com/files/synthetic',
+              'Describe the synthetic test video.',self.home)
+        args,kw=conn.calls[0]
+        self.assertEqual(args[:2],('POST','/v1beta/models/gemini-3.5-flash-lite:generateContent'))
+        sent=json.loads(kw['body'])
+        self.assertEqual(sent['contents'][0]['parts'][1]['file_data']['mime_type'],'video/mp4')
+        self.assertEqual(sent['generationConfig']['responseMimeType'],'application/json')
+        self.assertEqual(result['usageMetadata']['promptTokenCount'],17)
+
+    def test_generation_404_is_classified_without_echoing_provider_body(self):
+        self.config(model='gemini-3.5-flash-lite')
+        body=json.dumps({'error':{'code':404,'status':'NOT_FOUND','message':
+          'models/gemini-3.5-flash-lite not found key=DO_NOT_ECHO file=https://private/video.mp4'}}).encode()
+        conn=FakeConnection(FakeResponse(404,body))
+        with patch.object(g,'_connection',return_value=conn):
+            with self.assertRaises(g.GeminiError) as caught:g.generate_content('gemini-3.5-flash-lite',
+              'https://generativelanguage.googleapis.com/files/synthetic','tiny request',self.home)
+        self.assertEqual(caught.exception.code,'GENERATION_RESOURCE_NOT_FOUND')
+        self.assertEqual(caught.exception.reason,'MODEL_NOT_FOUND')
+        self.assertNotIn('DO_NOT_ECHO',str(caught.exception))
+        self.assertNotIn('private/video.mp4',str(caught.exception))
 
     def test_upload_session_url_rejects_other_host_and_credentials(self):
         for url in ('https://evil.example/upload/a','https://key@generativelanguage.googleapis.com/upload/a','http://generativelanguage.googleapis.com/upload/a','https://generativelanguage.googleapis.com.evil/upload/a'):

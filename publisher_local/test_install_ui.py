@@ -21,7 +21,9 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('publisher_local/gemini_api.py', FILES)
         self.assertIn('publisher_local/gemini_worker.py', FILES)
         self.assertIn('publisher_local/requirements-timezone.txt', FILES)
-        self.assertEqual(PUBLISHER_LOCAL_FREE_RELEASE, '98d6933234036a9badd9ef2df0cf8906e6f5a6a5')
+        self.assertEqual(PUBLISHER_LOCAL_FREE_RELEASE, 'b631468b3950b58fe03cb143228729f4e803e072')
+        self.assertEqual(install_ui.PUBLISHER_LOCAL_FREE_RELEASE, PUBLISHER_LOCAL_FREE_RELEASE)
+        self.assertEqual(install_ui.new_manifest()['_base_commit'], 'b631468b3950b58fe03cb143228729f4e803e072')
 
     def test_context_worker_reload_is_only_requested_when_it_was_already_active(self):
         with tempfile.TemporaryDirectory() as tmp, \

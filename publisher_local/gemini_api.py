@@ -1,11 +1,15 @@
 """Free-tier-only Gemini REST client for the local CortaLive publisher."""
-import http.client, json, math, os, re, secrets, ssl, tempfile, time
+import hashlib, http.client, json, math, os, re, secrets, ssl, tempfile, time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 HOST='generativelanguage.googleapis.com'; API_ROOT='/v1beta'; UPLOAD_ROOT='/upload/v1beta/files'
-MODEL_ALLOWLIST=('gemini-2.5-flash-lite',); MAX_RESPONSE=8*1024*1024; CHUNK=256*1024; UPLOAD_BYTES_PER_SECOND=512*1024; TIMEOUT=30
+MODEL_ALLOWLIST=('gemini-3.5-flash-lite','gemini-3.8-flash'); LEGACY_MODEL='gemini-2.5-flash-lite'; DEFAULT_MODEL=MODEL_ALLOWLIST[0]; MAX_RESPONSE=8*1024*1024; CHUNK=256*1024; UPLOAD_BYTES_PER_SECOND=512*1024; TIMEOUT=30
 AI_STUDIO_LIMITS='https://aistudio.google.com/rate-limit'; PRIVACY_URL='https://ai.google.dev/gemini-api/terms'
+MODEL_CATALOG=({'id':'gemini-3.5-flash-lite','label':'Gemini 3.5 Flash-Lite','tier':'Standard gratuito','default':True},{'id':'gemini-3.8-flash','label':'Gemini 3.8 Flash','tier':'Standard gratuito','default':False})
+QUOTA_FIELDS=('rpm','tpm','rpd')
+QUOTA_LIMITS={'rpm':10000,'tpm':100000000,'rpd':1000000}
+SAFE_404_REASONS=frozenset({'MODEL_NOT_FOUND','NOT_FOUND','METHOD_NOT_FOUND','API_NOT_ENABLED'})
 RESPONSE_SCHEMA={'type':'OBJECT','properties':{
  'titles':{'type':'ARRAY','items':{'type':'STRING'},'minItems':3,'maxItems':3},'best_title_index':{'type':'INTEGER','minimum':0,'maximum':2},
  'caption':{'type':'STRING'},'hashtags':{'type':'ARRAY','items':{'type':'STRING'},'minItems':5,'maxItems':5},'description':{'type':'STRING'},
@@ -16,7 +20,7 @@ RESPONSE_SCHEMA={'type':'OBJECT','properties':{
  'required':['titles','best_title_index','caption','hashtags','description','quality_score','engagement_score','category','main_subject','summary','start_seconds','end_seconds','cut_incomplete','speaker_distinction','evidence','continuity_candidate_ids','continuity_confidence','continuity_reason']}
 
 class GeminiError(RuntimeError):
- def __init__(self,code='INTEGRATION_UNAVAILABLE',retry_after=None): super().__init__(code); self.code=code; self.retry_after=retry_after
+ def __init__(self,code='INTEGRATION_UNAVAILABLE',retry_after=None,reason=None): super().__init__(code); self.code=code; self.retry_after=retry_after; self.reason=reason if reason in SAFE_404_REASONS else None
 
 def secret_path(home=None): return Path(home or (Path.home()/'.cortalive-publisher-local'))/'gemini-private.json'
 def instance_id(home=None):
@@ -35,19 +39,81 @@ def instance_id(home=None):
   try:os.unlink(tmp)
   except FileNotFoundError:pass
  return value
+def project_ref(api_key):
+ return hashlib.sha256(api_key.encode('utf-8')).hexdigest()[:16]
+
+def _empty_quota_profiles():
+ return {m:{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'} for m in (*MODEL_ALLOWLIST,LEGACY_MODEL)}
+
+def _normalize_quota_set(raw):
+ profiles=_empty_quota_profiles()
+ if not isinstance(raw,dict):return profiles
+ for model in profiles:
+  value=raw.get(model)
+  if not isinstance(value,dict):continue
+  vals={}
+  for name,high in QUOTA_LIMITS.items():
+   n=value.get(name)
+   vals[name]=n if type(n) is int and 1<=n<=high else None
+  source=value.get('source') if value.get('source') in ('ai_studio_confirmed','user_entered','unknown') else ('user_entered' if all(vals.values()) else 'unknown')
+  if not all(vals.values()) and source=='ai_studio_confirmed':source='user_entered'
+  profiles[model]={**vals,'source':source}
+ return profiles
+
+def _all_project_profiles(config):
+ key=config.get('api_key')
+ ref=project_ref(key) if isinstance(key,str) else ''
+ raw=config.get('quota_by_project_model')
+ if isinstance(raw,dict):
+  profiles={}
+  for project,items in raw.items():
+   if not re.fullmatch(r'[0-9a-f]{16}',str(project)):continue
+   profiles[project]=_normalize_quota_set(items)
+  if ref in profiles:return profiles
+  return profiles
+ # Migrate existing single-project quota settings without changing their model or counts.
+ legacy_map=config.get('quota_by_model')
+ if isinstance(legacy_map,dict):active=_normalize_quota_set(legacy_map)
+ else:
+  active=_empty_quota_profiles()
+  old=config.get('model',LEGACY_MODEL)
+  if old not in active:old=LEGACY_MODEL
+  vals={}
+  for name,high in QUOTA_LIMITS.items():
+   n=config.get(name)
+   vals[name]=n if type(n) is int and 1<=n<=high else None
+  active[old]={**vals,'source':'user_entered' if all(vals.values()) else 'unknown'}
+ profiles={ref:active} if ref else {}
+ return profiles
+
+def _quota_profiles(config):
+ ref=project_ref(config['api_key']) if isinstance(config.get('api_key'),str) else ''
+ return _all_project_profiles(config).get(ref,_empty_quota_profiles())
+
+def _active_quota(config):
+ model=config.get('model')
+ profile=_quota_profiles(config).get(model,{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
+ return {**profile,'source':profile['source']}
+
 def _read_secret(home=None):
  p=secret_path(home)
  try:
   if p.parent.is_symlink() or p.is_symlink() or p.stat().st_mode&0o077: raise GeminiError('PRIVATE_CONFIG_PERMISSIONS')
   x=json.loads(p.read_text(encoding='utf-8')); k=x.get('api_key')
   if not isinstance(k,str) or not re.fullmatch(r'(?:AQ\.)?[A-Za-z0-9_-]{20,256}',k): raise GeminiError('KEY_NOT_CONFIGURED')
+  x['quota_by_model']=_quota_profiles(x)
+  x.update(_active_quota(x))
   return x
  except FileNotFoundError: raise GeminiError('KEY_NOT_CONFIGURED')
  except (OSError,ValueError,TypeError): raise GeminiError('PRIVATE_CONFIG_UNAVAILABLE')
 def public_status(home=None):
  try:
-  x=_read_secret(home); return {'configured':True,'enabled':x.get('enabled') is True,'free_project_confirmed':x.get('free_project_confirmed') is True,'google_media_consent':x.get('google_media_consent') is True,'model':x.get('model') if x.get('model') in MODEL_ALLOWLIST else None,'key_masked':'••••'+x['api_key'][-4:],'quota':{'rpm':x.get('rpm'),'tpm':x.get('tpm'),'rpd':x.get('rpd'),'source':'user_entered'},'daily_goal':x.get('daily_goal',25),'upload_kib_per_second':x.get('upload_kib_per_second',512),'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
- except GeminiError: return {'configured':False,'enabled':False,'free_project_confirmed':False,'google_media_consent':False,'model':None,'key_masked':None,'quota':{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'},'daily_goal':25,'upload_kib_per_second':512,'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
+  x=_read_secret(home); stored_model=x.get('model'); model=stored_model if stored_model in MODEL_ALLOWLIST else DEFAULT_MODEL
+  profiles=x['quota_by_model']; quota=profiles[model]
+  configured_model=stored_model if stored_model in (*MODEL_ALLOWLIST,LEGACY_MODEL) else None
+  generation_eligible=(stored_model in MODEL_ALLOWLIST and x.get('enabled') is True and x.get('free_project_confirmed') is True and x.get('google_media_consent') is True and quota['source']=='ai_studio_confirmed' and all(quota.get(n) for n in QUOTA_FIELDS))
+  return {'configured':True,'enabled':x.get('enabled') is True and stored_model in MODEL_ALLOWLIST,'free_project_confirmed':x.get('free_project_confirmed') is True,'google_media_consent':x.get('google_media_consent') is True,'model':model,'stored_model':configured_model,'project_ref':project_ref(x['api_key']),'legacy_model':LEGACY_MODEL if stored_model==LEGACY_MODEL else None,'models':[dict(m) for m in MODEL_CATALOG],'key_masked':'••••'+x['api_key'][-4:],'quota':{**{n:quota.get(n) for n in QUOTA_FIELDS},'source':quota['source']},'quota_by_model':{k:{**{n:v.get(n) for n in QUOTA_FIELDS},'source':v['source']} for k,v in profiles.items()},'generation_eligible':generation_eligible,'daily_goal':x.get('daily_goal',25),'upload_kib_per_second':x.get('upload_kib_per_second',512),'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
+ except GeminiError: return {'configured':False,'enabled':False,'free_project_confirmed':False,'google_media_consent':False,'model':DEFAULT_MODEL,'stored_model':None,'project_ref':None,'legacy_model':None,'models':[dict(m) for m in MODEL_CATALOG],'key_masked':None,'quota':{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'},'quota_by_model':{m:{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'} for m in (*MODEL_ALLOWLIST,LEGACY_MODEL)},'generation_eligible':False,'daily_goal':25,'upload_kib_per_second':512,'limits_url':AI_STUDIO_LIMITS,'privacy_url':PRIVACY_URL}
 def save_settings(payload,home=None):
  if not isinstance(payload,dict): raise ValueError('Configuração inválida')
  current={}
@@ -61,20 +127,28 @@ def save_settings(payload,home=None):
  if not isinstance(key,str) or not re.fullmatch(r'(?:AQ\.)?[A-Za-z0-9_-]{20,256}',key): raise ValueError('Informe uma chave válida no campo protegido')
  enabled=payload.get('enabled') is True; free=payload.get('free_project_confirmed') is True; consent=payload.get('google_media_consent') is True
  if enabled and not (free and consent): raise ValueError('Confirme projeto sem Cloud Billing e envio de mídia ao Google')
- model=payload.get('model',current.get('model',MODEL_ALLOWLIST[0]))
- if model not in MODEL_ALLOWLIST: raise ValueError('Modelo não está na allowlist multimodal gratuita')
- goal=payload.get('daily_goal',current.get('daily_goal',25))
- if type(goal) is not int or goal not in (25,50,100): raise ValueError('Meta diária inválida')
+ model=payload.get('model',current.get('model',DEFAULT_MODEL))
+ if model not in MODEL_ALLOWLIST and not (model==LEGACY_MODEL and not enabled): raise ValueError('Selecione um modelo atual compatível; o perfil 2.5 legado está preservado e desativado')
+ profile_sets=_all_project_profiles(current) if current else {}
+ ref=project_ref(key);same_project=not current or key==current.get('api_key')
+ profiles=profile_sets.get(ref,_empty_quota_profiles())
+ old_profile=profiles.get(model,{'rpm':None,'tpm':None,'rpd':None,'source':'unknown'})
  quota={}
- for name,high in (('rpm',10000),('tpm',100000000),('rpd',1000000)):
-  v=payload.get(name,current.get(name))
+ for name,high in QUOTA_LIMITS.items():
+  v=payload.get(name,old_profile.get(name)) if same_project else None
   if v in ('',None): v=None
   elif type(v) is not int or not 1<=v<=high: raise ValueError('Limite informado inválido')
   quota[name]=v
- if enabled and any(quota[n] is None for n in ('rpm','tpm','rpd')): raise ValueError('Informe RPM, TPM e RPD verificados no AI Studio para ativar')
+ confirmed=same_project and payload.get('quota_confirmed') is True
+ source='ai_studio_confirmed' if confirmed and all(quota[n] is not None for n in QUOTA_FIELDS) else ('user_entered' if all(quota[n] is not None for n in QUOTA_FIELDS) else 'unknown')
+ profiles[model]={**quota,'source':source}
+ profile_sets[ref]=profiles
+ if enabled and source!='ai_studio_confirmed': raise ValueError('Para ativar, informe e confirme RPM, TPM e RPD do modelo selecionado no AI Studio para este projeto')
+ goal=payload.get('daily_goal',current.get('daily_goal',25))
+ if type(goal) is not int or goal not in (25,50,100): raise ValueError('Meta diária inválida')
  speed=payload.get('upload_kib_per_second',current.get('upload_kib_per_second',512))
  if type(speed) is not int or speed not in (512,768,1024,1536,2048): raise ValueError('Banda de upload inválida')
- obj={'api_key':key,'enabled':enabled,'free_project_confirmed':free,'google_media_consent':consent,'model':model,'daily_goal':goal,'upload_kib_per_second':speed,**quota}
+ obj={'api_key':key,'enabled':enabled,'free_project_confirmed':free,'google_media_consent':consent,'model':model,'quota_by_project_model':profile_sets,'rpm':quota['rpm'],'tpm':quota['tpm'],'rpd':quota['rpd'],'quota_source':source,'daily_goal':goal,'upload_kib_per_second':speed}
  p=secret_path(home)
  if p.parent.is_symlink() or p.is_symlink():raise ValueError('Caminho de configuração simbólico não permitido')
  p.parent.mkdir(mode=0o700,parents=True,exist_ok=True); os.chmod(p.parent,0o700); fd,tmp=tempfile.mkstemp(prefix='.gemini-',dir=p.parent)
@@ -90,7 +164,22 @@ def _response(conn,limit=MAX_RESPONSE):
  r=conn.getresponse()
  if r.status==204: return {}
  if r.status>=400:
-  retry=r.getheader('Retry-After'); code='RATE_LIMITED' if r.status==429 else 'AUTH_OR_PERMISSION' if r.status in (401,403) else 'NOT_FOUND' if r.status==404 else 'REMOTE_ERROR'; raise GeminiError(code,retry[:40] if retry else None)
+  retry=r.getheader('Retry-After'); code='RATE_LIMITED' if r.status==429 else 'AUTH_OR_PERMISSION' if r.status in (401,403) else 'NOT_FOUND' if r.status==404 else 'REMOTE_ERROR'
+  reason=None
+  if r.status==404:
+   try:
+    error=json.loads(r.read(8192).decode('utf-8')).get('error',{})
+    raw=error.get('status') if isinstance(error,dict) else None
+    message=error.get('message','').casefold() if isinstance(error,dict) and isinstance(error.get('message'),str) else ''
+    if raw in SAFE_404_REASONS and raw!='NOT_FOUND':reason=raw
+    elif 'model' in message and ('not found' in message or 'not supported' in message):reason='MODEL_NOT_FOUND'
+    elif raw=='NOT_FOUND':reason='NOT_FOUND'
+    elif 'method' in message and 'not found' in message:reason='METHOD_NOT_FOUND'
+    elif 'api' in message and 'not enabled' in message:reason='API_NOT_ENABLED'
+    else:reason='NOT_FOUND'
+   except (UnicodeError,ValueError,AttributeError,TypeError):reason='NOT_FOUND'
+  else:r.read(8192)
+  raise GeminiError(code,retry[:40] if retry else None,reason=reason)
  size=r.getheader('Content-Length')
  if size and int(size)>limit: raise GeminiError('RESPONSE_TOO_LARGE')
  data=r.read(limit+1)
@@ -101,13 +190,21 @@ def _json_request(method,path,key,payload=None):
  if not path.startswith('/') or path.startswith('//') or '\r' in path or '\n' in path: raise GeminiError('INVALID_ENDPOINT')
  c=_connection(); h={'x-goog-api-key':key,'Accept':'application/json'}; body=None
  if payload is not None: body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode(); h['Content-Type']='application/json'
- try: c.request(method,path,body=body,headers=h); return _response(c)
+ try:
+  c.request(method,path,body=body,headers=h)
+  try:return _response(c)
+  except GeminiError as e:
+   if e.code=='NOT_FOUND' and path.startswith(API_ROOT+'/files/'):
+    raise GeminiError('REMOTE_FILE_NOT_FOUND',reason=e.reason)
+   if e.code=='NOT_FOUND' and method=='POST' and ':generateContent' in path:
+    raise GeminiError('GENERATION_RESOURCE_NOT_FOUND',reason=e.reason)
+   raise
  except (OSError,http.client.HTTPException,ssl.SSLError): raise GeminiError('NETWORK_ERROR')
  finally: c.close()
 def list_models(home=None):
  x=_read_secret(home); result=_json_request('GET',API_ROOT+'/models?pageSize=100',x['api_key']); models=[m for m in result.get('models',[]) if isinstance(m,dict)]
  returned={m.get('name','').removeprefix('models/'):set(m.get('supportedGenerationMethods',[])) for m in models}; compatible=[n for n in MODEL_ALLOWLIST if 'generateContent' in returned.get(n,set())]
- return {'models':compatible,'compatible':bool(compatible)}
+ return {'models':compatible,'compatible':bool(compatible),'selected_model':x.get('model'),'selected_model_available':x.get('model') in compatible}
 def _session_path(url):
  try:
   p=urlsplit(url)

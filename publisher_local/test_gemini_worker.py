@@ -15,7 +15,7 @@ class GeminiWorkerTests(unittest.TestCase):
   with sqlite3.connect(self.source/'next.sqlite3') as db: db.execute('CREATE TABLE clips(id TEXT)');db.execute("INSERT INTO clips VALUES('clip-a')")
  def tearDown(self): self.q.db.close();self.tmp.cleanup()
  def enable(self):
-  return api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'rpm':5,'tpm':200000,'rpd':50},self.home)
+  return api.save_settings({'api_key':'TEST_KEY_NOT_REAL_012345678901234567890','enabled':True,'free_project_confirmed':True,'google_media_consent':True,'model':'gemini-3.5-flash-lite','rpm':5,'tpm':200000,'rpd':50,'quota_confirmed':True},self.home)
  def response(self):
   value={'titles':['Título recomendado número um','Outro título recomendado','Terceira opção contextual'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo factual','quality_score':88,'engagement_score':72,'category':'games','main_subject':'corrida','summary':'Uma corrida aparece.','start_seconds':2,'end_seconds':80,'cut_incomplete':False,'speaker_distinction':'uncertain','evidence':[{'start_seconds':3,'end_seconds':5,'text':'Início da corrida','confidence':0.9},{'start_seconds':77,'end_seconds':79,'text':'Fim da corrida','confidence':0.9}],'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':'Sem candidatos enviados'}
   return {'candidates':[{'content':{'parts':[{'text':json.dumps(value,ensure_ascii=False)}]}}],'usageMetadata':{'promptTokenCount':12000,'candidatesTokenCount':400}}
@@ -32,7 +32,7 @@ class GeminiWorkerTests(unittest.TestCase):
   with patch.object(api,'_connection',side_effect=AssertionError('network')): self.assertIsNone(worker.tick(self.q,100))
  def test_staged_upload_inference_cleanup_and_idempotent_result(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
    self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
@@ -62,7 +62,7 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_crash_with_uncertain_generate_does_not_duplicate_inference(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    worker.tick(self.q,100)
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):worker.tick(self.q,111)
   self.q.db.execute("UPDATE gemini_work SET state='GENERATING'");self.q.db.commit()
@@ -79,7 +79,7 @@ class GeminiWorkerTests(unittest.TestCase):
 
  def test_429_honors_retry_after_without_reupload_or_model_rotation(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'ACTIVE'}):
    self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
@@ -99,7 +99,7 @@ class GeminiWorkerTests(unittest.TestCase):
    (self.home/'context.stop').touch()
    return {'file':{'name':'files/finalized','uri':'https://generativelanguage.googleapis.com/files/finalized','state':'PROCESSING'}}
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]), \
-       patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=upload), \
+       patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=upload), \
        patch.object(api,'delete_file') as delete:
    self.assertEqual(worker.tick(self.q,100),'GEMINI_PAUSADO')
   delete.assert_called_once_with('files/finalized',self.home)
@@ -110,7 +110,7 @@ class GeminiWorkerTests(unittest.TestCase):
   def fail_upload(*args,**kwargs):
    calls.append(args[0]);raise api.GeminiError('NETWORK_ERROR')
   with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),\
-       patch.object(api,'list_models',return_value={'compatible':True}),patch.object(api,'upload_video',side_effect=fail_upload):
+       patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',side_effect=fail_upload):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_FALLBACK_LOCAL')
   self.assertEqual(self.q.db.execute('SELECT state FROM clips').fetchone()[0],'REVIEW')
   self.assertEqual(self.q.db.execute('SELECT state FROM gemini_work').fetchone()[0],'FAILED')
@@ -119,15 +119,49 @@ class GeminiWorkerTests(unittest.TestCase):
    self.assertEqual(worker.tick(self.q,101),'GEMINI_SEM_PENDENCIAS')
   self.assertEqual(len(calls),1)
 
+ def test_legacy_model_never_reaches_generation_or_upload(self):
+  self.enable();cfg=api._read_secret(self.home);cfg.update(model='gemini-2.5-flash-lite',enabled=True)
+  api.secret_path(self.home).write_text(json.dumps(cfg));api.secret_path(self.home).chmod(0o600)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files') as files,patch.object(api,'list_models') as models,patch.object(api,'upload_video') as upload:
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_MODELO_LEGADO_DESATIVADO')
+   files.assert_not_called();models.assert_not_called();upload.assert_not_called()
+
+ def test_unknown_model_quota_blocks_before_upload(self):
+  self.enable();cfg=api._read_secret(self.home)
+  ref=api.project_ref(cfg['api_key']);cfg.update(model='gemini-3.5-flash-lite',enabled=True,rpm=None,tpm=None,rpd=None,source='user_entered')
+  cfg['quota_by_project_model'][ref]['gemini-3.5-flash-lite']={'rpm':None,'tpm':None,'rpd':None,'source':'user_entered'}
+  api.secret_path(self.home).write_text(json.dumps(cfg));api.secret_path(self.home).chmod(0o600)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files') as files,patch.object(api,'list_models') as models,patch.object(api,'upload_video') as upload:
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_COTA_NAO_CONFIRMADA')
+   files.assert_not_called();models.assert_not_called();upload.assert_not_called()
+
+ def test_generate_content_model_404_cleans_handle_once_without_retry_loop(self):
+  self.enable();worker.init(self.q)
+  upload={'file':{'name':'files/file-a','uri':'https://generativelanguage.googleapis.com/files/file-a','state':'PROCESSING'}}
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':True}),patch.object(api,'upload_video',return_value=upload):
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':upload['file']['uri'],'state':'ACTIVE'}):
+   self.assertEqual(worker.tick(self.q,111),'GEMINI_VIDEO_PRONTO')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'get_file',return_value={'name':'files/file-a','uri':upload['file']['uri'],'state':'ACTIVE'}),patch.object(api,'generate_content',side_effect=api.GeminiError('GENERATION_RESOURCE_NOT_FOUND',reason='MODEL_NOT_FOUND')):
+   self.assertEqual(worker.tick(self.q,112),'GEMINI_FALLBACK_LOCAL')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file',return_value=None):
+   self.assertEqual(worker.tick(self.q,113),'GEMINI_LIMPEZA')
+  row=self.q.db.execute('SELECT state,error_code,attempts,remote_name FROM gemini_work').fetchone()
+  self.assertEqual(tuple(row),('FAILED','MODEL_NOT_FOUND',1,''))
+  self.assertEqual(self.q.db.execute('SELECT COUNT(*) FROM gemini_requests').fetchone()[0],1)
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'upload_video') as upload_retry:
+   self.assertEqual(worker.tick(self.q,1000),'GEMINI_SEM_PENDENCIAS')
+   upload_retry.assert_not_called()
+
  def test_incompatible_model_fails_closed_before_video_upload(self):
   self.enable()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':False}),patch.object(api,'upload_video') as upload:
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'compatible':True,'selected_model_available':False}),patch.object(api,'upload_video') as upload:
    self.assertEqual(worker.tick(self.q,100),'GEMINI_MODELO_INDISPONIVEL')
    upload.assert_not_called()
  def test_rpm_tpm_and_rpd_reservations_block_before_inference(self):
   worker.init(self.q)
   row=self.q.db.execute("SELECT * FROM clips WHERE id='clip-a'").fetchone()
-  cfg={'model':'gemini-2.5-flash-lite','rpm':1,'tpm':100000,'rpd':50}
+  cfg={'model':'gemini-3.5-flash-lite','rpm':1,'tpm':100000,'rpd':50,'source':'ai_studio_confirmed'}
   with patch.object(worker,'PACIFIC',timezone.utc):
    self.assertTrue(worker._reserve(self.q,row,cfg,1000))
    self.assertFalse(worker._reserve(self.q,row,cfg,1001))
