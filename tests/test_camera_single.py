@@ -1,8 +1,9 @@
 import unittest
 from unittest.mock import patch
 
-from core.camera_single import (_motion_center, crop_geometry, is_single_camera,
-                               matte_bounds, resolve_haar_cascade, smooth_centers)
+from core.camera_single import (_motion_center, crop_geometry, crop_x_expression,
+                               is_single_camera, matte_bounds,
+                               resolve_haar_cascade, smooth_centers)
 from core.layout_v3 import filter_graph
 from core import engine
 
@@ -56,6 +57,13 @@ class CameraSingleTests(unittest.TestCase):
 
     def test_crop_geometry_uses_exact_9_16_active_area(self):
         self.assertEqual(crop_geometry(1920, 972), (540, 960))
+
+    def test_long_crop_track_keeps_ffmpeg_expression_within_parser_depth(self):
+        track = [(index / 4, 0.25 + (index % 17) / 34) for index in range(200)]
+
+        expression = crop_x_expression(track)
+
+        self.assertLessEqual(expression.count(r"if(lt(t\,"), 64)
 
     def test_letterbox_detection_ignores_dark_scene_rows_inside_image(self):
         import numpy as np

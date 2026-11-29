@@ -11,14 +11,20 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+OPTIONAL_RUNTIME_FILES = frozenset({"core/heavy_work.py", "core/resource_mode.py"})
+
 RUNTIME_FILES = (
     "core/__init__.py",
     "core/engine.py",
+    "core/heavy_work.py",
+    "core/resource_mode.py",
     "core/layout_v3.py",
     "core/camera_single.py",
     "core/capture_v26.py",
     "core/channel_monitor.py",
     "web/app.js",
+    "web/index.html",
+    "web/style.css",
     "core/codespaces_control.py",
     "core/codespaces_proxy.py",
     "core/context_v27.py",
@@ -98,15 +104,22 @@ def backup(live: Path, backup_root: Path) -> Path:
     backup_dir = backup_root / f"termux-runtime-{stamp}-{os.getpid()}"
     backup_dir.mkdir(parents=True, exist_ok=False)
     sums = []
+    absent = []
     for relative in RUNTIME_FILES:
         source = live / relative
-        if not source.is_file() or source.is_symlink():
+        if source.is_symlink():
+            raise ValueError(f"arquivo instalado ausente ou irregular: {relative}")
+        if not source.is_file():
+            if relative in OPTIONAL_RUNTIME_FILES:
+                absent.append(relative)
+                continue
             raise ValueError(f"arquivo instalado ausente ou irregular: {relative}")
         target = backup_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
         sums.append(f"{sha256(target)}  {relative}")
     (backup_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    (backup_dir / ".absent-runtime-files").write_text("\n".join(absent) + "\n", encoding="utf-8")
     return backup_dir
 
 
@@ -122,10 +135,18 @@ def _replace(source: Path, target: Path) -> None:
 
 
 def rollback(live: Path, backup_dir: Path) -> None:
+    marker = backup_dir / ".absent-runtime-files"
+    absent = {line for line in marker.read_text(encoding="utf-8").splitlines() if line} if marker.is_file() else set()
+    if absent - OPTIONAL_RUNTIME_FILES:
+        raise ValueError("manifesto de ausência inválido")
     for relative in RUNTIME_FILES:
+        target = live / relative
+        if relative in absent:
+            target.unlink(missing_ok=True)
+            continue
         source = backup_dir / relative
         if source.is_file():
-            _replace(source, live / relative)
+            _replace(source, target)
 
 
 def install(stage: Path, live: Path, backup_dir: Path) -> None:

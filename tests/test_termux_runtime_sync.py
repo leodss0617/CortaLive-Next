@@ -14,8 +14,10 @@ class RuntimeSyncTests(unittest.TestCase):
         source = script.split(marker, 1)[1].split('\nPY\n', 1)[0]
         ast.parse(source)
 
-    def test_web_monitor_presentation_is_in_the_installed_runtime_manifest(self):
-        self.assertIn('web/app.js', sync.RUNTIME_FILES)
+    def test_resource_mode_and_complete_settings_ui_are_in_runtime_manifest(self):
+        for relative in ('core/heavy_work.py', 'core/resource_mode.py', 'web/app.js', 'web/index.html', 'web/style.css'):
+            with self.subTest(relative=relative):
+                self.assertIn(relative, sync.RUNTIME_FILES)
 
     def tree(self, root, label):
         for relative in sync.RUNTIME_FILES:
@@ -45,6 +47,36 @@ class RuntimeSyncTests(unittest.TestCase):
                     sync.install(stage, live, backup)
             for relative in sync.RUNTIME_FILES:
                 self.assertEqual((live / relative).read_text(), "old:" + relative)
+
+    def test_missing_resource_mode_rolls_back_as_absent_after_interrupted_install(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            live, stage, backups = root / "live", root / "stage", root / "backups"
+            live.mkdir(); stage.mkdir(); backups.mkdir()
+            self.tree(live, "old")
+            self.tree(stage, "new")
+            (live / "core/heavy_work.py").unlink(missing_ok=True)
+            (live / "core/resource_mode.py").unlink()
+            backup = sync.backup(live, backups)
+            sync.install(stage, live, backup)
+            self.assertTrue((live / "core/heavy_work.py").is_file())
+            self.assertTrue((live / "core/resource_mode.py").is_file())
+            sync.rollback(live, backup)
+            self.assertFalse((live / "core/heavy_work.py").exists())
+            self.assertFalse((live / "core/resource_mode.py").exists())
+            self.assertEqual((live / "core/engine.py").read_text(), "old:core/engine.py")
+
+    def test_rollback_rejects_unknown_absent_path_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            live, backup = root / "live", root / "backup"
+            live.mkdir(); backup.mkdir()
+            sentinel = root / "keep-me"
+            sentinel.write_text("preserve")
+            (backup / ".absent-runtime-files").write_text("../keep-me\n")
+            with self.assertRaisesRegex(ValueError, "manifesto de ausência inválido"):
+                sync.rollback(live, backup)
+            self.assertEqual(sentinel.read_text(), "preserve")
 
     def test_release_contract_rejects_competing_parameter(self):
         engine = """def ffmpeg_filter(src, layout_mode='auto', focus_tracks=None, duration=1, start=0, face_track=None):\n    return 1\ndef render_clip():\n    return ffmpeg_filter('x', layout_mode='single', focus_tracks=[], duration=1, start=0, face_track=None)\n"""

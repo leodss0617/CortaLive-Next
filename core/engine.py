@@ -6,12 +6,15 @@ from __future__ import annotations
 import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+from .heavy_work import heavy_work_slot
+from .resource_mode import ResourceMode
 
 ROOT=Path(__file__).resolve().parent.parent
 ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
 DB=DATA/'next.sqlite3'
+RESOURCE_MODE=ResourceMode(DATA/'resource-mode.json')
 KEYFILE=DATA/'token.txt'
 if not KEYFILE.exists():
     KEYFILE.write_text(secrets.token_urlsafe(32),encoding='utf-8')
@@ -22,8 +25,9 @@ HOSTS={'youtube.com':'youtube','youtu.be':'youtube','twitch.tv':'twitch','kick.c
 STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
 STATES=STATE_ACTIVE+('STOPPED','FAILED','DONE')
 LOCK=threading.RLock()
-RENDER_LOCK=threading.Lock()  # low-memory PC: one video render at a time
-TRANSCRIBE_LOCK=threading.Lock()
+HEAVY_WORK_LOCK=threading.RLock()
+RENDER_LOCK=HEAVY_WORK_LOCK
+TRANSCRIBE_LOCK=HEAVY_WORK_LOCK
 MODEL_CACHE={}
 MAX_STREAMS=3
 MIN_AUTO_SCORE=86 # User requested strictly above 85
@@ -52,6 +56,11 @@ def db():
      CREATE TABLE IF NOT EXISTS layouts (job_id TEXT PRIMARY KEY,camera TEXT NOT NULL DEFAULT 'auto');''')
     from .channel_monitor import ensure_schema
     ensure_schema(conn)
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(clips)')}
+    if 'sequence_start' not in columns:
+        conn.execute('ALTER TABLE clips ADD COLUMN sequence_start REAL')
+    if 'sequence_connection' not in columns:
+        conn.execute('ALTER TABLE clips ADD COLUMN sequence_connection TEXT')
     return conn
 
 
@@ -341,7 +350,7 @@ def make_ass(lines,path):
 def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
-    with RENDER_LOCK:
+    with RENDER_LOCK, heavy_work_slot(DATA/'heavy-work.lock', blocking=True):
         if cancel_event is not None and cancel_event.is_set():return None
         cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
@@ -472,11 +481,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
             if source and not lines and (not title or title=='Destaque de áudio da transmissão'):
                 title=(source['channel_name']+' · Trecho da transmissão')[:90]
-            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            from .clip_series import source_position
+            position, connection = source_position(DATA/'sessions'/jid, files, start)
+            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
                  source['channel_id'] if source else '',source['channel_name'] if source else '',
                  source['platform'] if source else '',source['stream_id'] if source else '',
-                 (source['started_at'] or source['detected_at']) if source else 0))
+                 (source['started_at'] or source['detected_at']) if source else 0, position, connection))
             return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
@@ -574,6 +585,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path in ('/api/publisher/status','/api/publisher/options','/api/publisher/gemini'):
+            return self.publisher_request(path)
+        if path=='/api/clip-series':
+            from .clip_series import history
+            rows = qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')
+            try:
+                from publisher_local.ui_api import accepted_sequence_links
+                links=accepted_sequence_links()
+            except Exception:links=[]
+            return self.out(200, {'series': history(rows,links)})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -585,9 +606,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             active_count=len(qry('SELECT id FROM jobs WHERE state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))
             try: channels=channel_monitor().list()
             except Exception: channels=[]
+            from .clip_series import history,title_map
+            titles=title_map(history(qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')))
             for clip in clips:
+                if clip['id'] in titles:clip['series_title']=titles[clip['id']]
                 if not clip.get('source_name'): clip['source_name']='Origem não identificada'
-            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot()})
+            try:
+                from publisher_local.ui_api import gallery_titles
+                if self.client_address[0] in ('127.0.0.1','::1'):
+                    suggestions=gallery_titles(DATA,clips)
+                    for clip in clips:
+                        if clip['id'] in suggestions:clip['suggested_title']=suggestions[clip['id']]
+            except (ImportError, OSError, sqlite3.Error, ValueError):pass
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot(),'resource_mode':RESOURCE_MODE.snapshot()})
         if path=='/api/channels':
             return self.out(200,{'channels':channel_monitor().list(),'engine_online':True,'max_streams':MAX_STREAMS})
         if path=='/api/codespaces/status':
@@ -599,6 +630,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if not c:return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
+        return self.out(404,{'error':'Rota não encontrada'})
+    def publisher_request(self,path,b=None):
+        # Publisher remains optional and exclusively available to the local authenticated Termux engine.
+        if self.client_address[0] not in ('127.0.0.1','::1') or not self.auth():
+            return self.out(403,{'error':'Publisher disponível somente no motor local'})
+        if b is not None:
+            origin=self.headers.get('Origin','')
+            host=self.headers.get('Host','')
+            if self.headers.get('X-CortaLive-Publisher')!='1' or origin not in ('http://'+host,'https://'+host):
+                return self.out(403,{'error':'Origem de solicitação inválida'})
+        try:
+            from publisher_local import ui_api
+            if not ui_api.available(DATA):
+                return self.out(503,{'error':'Configure o Publisher local primeiro'})
+            if path=='/api/publisher/status' and b is None:return self.out(200,ui_api.listing())
+            if path=='/api/publisher/options' and b is None:return self.out(200,ui_api.options())
+            if path=='/api/publisher/gemini' and b is None:return self.out(200,ui_api.gemini_status())
+            if path=='/api/publisher/gemini/settings' and b is not None:return self.out(200,ui_api.gemini_settings(b))
+            if path=='/api/publisher/gemini/test' and b is not None:return self.out(200,ui_api.gemini_test())
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/gemini/retry',path)
+            if match and b is not None:return self.out(202,ui_api.retry_gemini(match.group(1)))
+            if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
+            if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/sequence',path)
+            if match and b is not None:return self.out(200,ui_api.accept_sequence(match.group(1),b))
+        except ValueError as e:return self.out(400,{'error':str(e)[:160]})
+        except Exception:return self.out(503,{'error':'Publisher indisponível ou ocupado; tente novamente'})
         return self.out(404,{'error':'Rota não encontrada'})
     def local_controller_request(self,cs):
         return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
@@ -613,6 +672,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if path=='/api/resource-mode':
+            try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
+            except ValueError as e:return self.out(400,{'error':str(e)})
+        if path.startswith('/api/publisher/'):return self.publisher_request(path,b)
         if path=='/api/channels':
             try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
             except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
@@ -674,7 +737,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             exe('UPDATE clips SET title=? WHERE id=?',(title.strip(),cid))
             return self.out(200,{'ok':True,'title':title.strip()})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/delete',path):
-            cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
+            cid=path.split('/')[3]
+            try:
+                from publisher_local import ui_api
+            except ImportError:ui_api=None
+            if ui_api is not None and DATA.resolve()==ui_api.SOURCE.resolve() and (ui_api.HOME/'queue.sqlite3').is_file():
+                if self.client_address[0] not in ('127.0.0.1','::1'):
+                    return self.out(403,{'error':'Exclusão sincronizada somente no motor local'})
+                try:return self.out(200,ui_api.delete_local(cid))
+                except ValueError as e:return self.out(409,{'error':str(e)})
+                except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
+            c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             if c:
                 (DATA/'clips'/c['filename']).unlink(missing_ok=True)
                 exe('DELETE FROM clips WHERE id=?',(cid,))

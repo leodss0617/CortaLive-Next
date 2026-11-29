@@ -5,12 +5,47 @@ def api_status_is_idle(payload):
     if not isinstance(payload, dict):
         return False
 
-    if set(payload) != {
+    base_keys = {
         "jobs", "clips", "marks", "channels", "engine_online",
         "channel_detection", "total_clips", "max_streams",
         "active_captures", "render",
-    }:
+    }
+    if set(payload) not in (base_keys, base_keys | {"resource_mode"}):
         return False
+    if "resource_mode" in payload:
+        mode = payload["resource_mode"]
+        previous = {
+            "enabled", "safe_optimization", "deferred_reason",
+            "ram_total_kb", "ram_available_kb", "swap_total_kb", "swap_free_kb",
+            "own_processes",
+        }
+        current = previous | {
+            "pressure", "pswpin_pages", "pswpout_pages", "psi_some_avg10", "psi_full_avg10",
+            "swap_in_pages_per_sec", "swap_out_pages_per_sec",
+        }
+        if not isinstance(mode, dict) or set(mode) not in (previous, current):
+            return False
+        if type(mode["enabled"]) is not bool or type(mode["safe_optimization"]) is not bool:
+            return False
+        if mode["deferred_reason"] is not None and type(mode["deferred_reason"]) is not str:
+            return False
+        if "pressure" in mode and mode["pressure"] not in ("normal", "high", "unavailable"):
+            return False
+        numeric = set(mode) - {"enabled", "safe_optimization", "pressure", "deferred_reason", "own_processes"}
+        for key in numeric:
+            value = mode[key]
+            if value is not None and type(value) not in (int, float):
+                return False
+        own = mode["own_processes"]
+        own_keys = {"process_count", "rss_kb", "pss_kb"}
+        if set(mode) == current:
+            own_keys.add("swap_kb")
+        if not isinstance(own, dict) or set(own) != own_keys:
+            return False
+        if type(own["process_count"]) is not int or own["process_count"] < 0:
+            return False
+        if any(value is not None and type(value) is not int for key, value in own.items() if key != "process_count"):
+            return False
 
     captures = payload.get("active_captures")
     if type(captures) is not int or captures < 0 or captures != 0:

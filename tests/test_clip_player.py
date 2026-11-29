@@ -32,8 +32,9 @@ class ClipPlayerTests(unittest.TestCase):
     def test_clip_card_uses_modal_and_keeps_clip_actions(self):
         script = (ROOT / 'web/app.js').read_text()
         self.assertIn("btn('▶','clip-preview'", script)
-        self.assertIn('openClipPlayer(c,e.currentTarget)', script)
-        self.assertNotIn("el('video')", script)
+        self.assertIn('openClipPlayer(c,e.currentTarget,storyClips)', script)
+        card = script.split('function appendClipCard', 1)[1].split('function renderSeries', 1)[0]
+        self.assertNotIn("el('video')", card)
         for action in ('↓ Baixar', 'Compartilhar', 'Renomear', 'Excluir'):
             self.assertIn(action, script)
 
