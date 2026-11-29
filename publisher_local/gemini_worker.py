@@ -236,7 +236,7 @@ def _clear_authorization_block(q):
     q.db.execute("DELETE FROM gemini_meta WHERE key IN ('auth_blocked_project','auth_blocked_until','auth_blocked_code')")
     q.db.commit()
 
-def _process_cleanup(q,cleanup,project,now):
+def _process_cleanup(q,cleanup,now):
     clip_row={'id':cleanup['clip_id'],'digest':cleanup['digest']}
     try:
         if cleanup['remote_name']:
@@ -247,9 +247,6 @@ def _process_cleanup(q,cleanup,project,now):
         q.db.execute("UPDATE gemini_work SET attempts=?,retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=?",
             (attempts,now+delay,now,cleanup['clip_id'],cleanup['digest'],VERSION))
         q.db.commit()
-        if e.code=='AUTH_OR_PERMISSION':
-            _block_authorization(q,project,now)
-            return 'GEMINI_AUTH_BLOQUEADA'
         return None
     current=q.db.execute("SELECT 1 FROM clips WHERE id=? AND digest=? AND state IN ('REVIEW','READY')",(cleanup['clip_id'],cleanup['digest'])).fetchone()
     submitted=q.db.execute("SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?",(cleanup['clip_id'],cleanup['digest'])).fetchone()
@@ -323,7 +320,7 @@ def tick(q,now=None):
         _clear_authorization_block(q)
     cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' AND retry_at<=? ORDER BY retry_at,updated LIMIT 1",(now,)).fetchone()
     if cleanup:
-        cleanup_result=_process_cleanup(q,cleanup,project,now)
+        cleanup_result=_process_cleanup(q,cleanup,now)
         if cleanup_result:return cleanup_result
     if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True):return None
     if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'

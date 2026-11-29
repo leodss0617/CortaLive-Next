@@ -98,7 +98,8 @@ class GeminiWorkerTests(unittest.TestCase):
    self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_FALHOU')
    row=self.q.db.execute("SELECT state,remote_name,error_code,attempts FROM gemini_work WHERE clip_id='clip-a'").fetchone()
    self.assertEqual(tuple(row),('CLEANUP','files/failed','FILE_PROCESSING_FAILED',0))
-   self.assertEqual(worker.tick(self.q,101),'GEMINI_AUTH_BLOQUEADA')
+   self.assertEqual(worker.tick(self.q,101),'GEMINI_LIMPEZA_PENDENTE')
+  self.assertIsNone(self.q.db.execute("SELECT value FROM gemini_meta WHERE key='auth_blocked_until'").fetchone())
   row=self.q.db.execute("SELECT state,remote_name,error_code,attempts FROM gemini_work WHERE clip_id='clip-a'").fetchone()
   self.assertEqual(tuple(row),('CLEANUP','files/failed','FILE_PROCESSING_FAILED',1))
   upload.assert_not_called()
@@ -115,21 +116,21 @@ class GeminiWorkerTests(unittest.TestCase):
   self.assertGreater(cleanup['retry_at'],100)
   upload.assert_called_once()
 
- def test_cleanup_auth_failure_persists_global_block_and_does_not_retry(self):
-  self.enable();worker.init(self.q)
+ def test_cleanup_auth_failure_isolated_and_next_clip_can_upload(self):
+  self.enable();worker.init(self.q);self.add_pending_clip('clip-b')
   sha=self.q.db.execute("SELECT digest FROM clips WHERE id='clip-a'").fetchone()[0]
   self.q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,remote_name,updated,error_code) VALUES('clip-a',?,?,'CLEANUP','files/stuck',1,'REMOTE_ERROR')",(sha,worker.VERSION));self.q.db.commit()
   def reject(*args,**kwargs):raise api.GeminiError('AUTH_OR_PERMISSION')
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(worker,'_reconcile'),patch.object(api,'delete_file',side_effect=reject),patch.object(api,'upload_video') as upload:
-   self.assertEqual(worker.tick(self.q,100),'GEMINI_AUTH_BLOQUEADA')
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(worker,'_reconcile'),patch.object(api,'delete_file',side_effect=reject),patch.object(api,'list_files',return_value=[]),patch.object(api,'list_models',return_value={'selected_model_available':True}),patch.object(api,'upload_video',return_value={'file':{'name':'files/next','uri':'https://example.invalid/next','state':'PROCESSING'}}) as upload:
+   self.assertEqual(worker.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
   cleanup=self.q.db.execute("SELECT state,remote_name,attempts,retry_at FROM gemini_work WHERE clip_id='clip-a'").fetchone()
   self.assertEqual((cleanup['state'],cleanup['remote_name'],cleanup['attempts']),('CLEANUP','files/stuck',1))
   self.assertGreater(cleanup['retry_at'],100)
-  blocked=float(self.q.db.execute("SELECT value FROM gemini_meta WHERE key='auth_blocked_until'").fetchone()[0])
-  self.assertGreater(blocked,100);upload.assert_not_called()
-  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(api,'delete_file') as delete,patch.object(api,'upload_video') as upload:
-   self.assertEqual(worker.tick(self.q,101),'GEMINI_AUTH_BLOQUEADA')
-  delete.assert_not_called();upload.assert_not_called()
+  self.assertIsNone(self.q.db.execute("SELECT value FROM gemini_meta WHERE key='auth_blocked_until'").fetchone())
+  upload.assert_called_once()
+  with patch.object(worker,'PACIFIC',timezone.utc),patch.object(worker,'_reconcile'),patch.object(api,'delete_file') as delete,patch.object(api,'get_file',return_value={'name':'files/next','uri':'https://example.invalid/next','state':'PROCESSING'}):
+   self.assertEqual(worker.tick(self.q,111),'GEMINI_AGUARDANDO_VIDEO')
+  delete.assert_not_called()
 
  def test_pending_remote_file_cap_blocks_additional_uploads(self):
   self.enable();worker.init(self.q)
