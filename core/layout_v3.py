@@ -484,7 +484,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
     if with_logo and BRAND_STRIP.is_file() and (layout_mode == 'single' or bool(face_track)) and not reaction:
         icons_width=max(2,2*round(width*.34/2))
         margin=round(width*.04)
-        graph+=(f';movie=brand_strip.png,crop=296:260:0:6,'
+        graph+=(f';movie=platform_icons.png,'
                 f'scale={icons_width}:-2:flags=lanczos,format=rgba[socialicons];'
                 f'[{label}][socialicons]overlay={margin}:H-h-{margin}:'
                 f'format=auto[socialized]')

@@ -39,6 +39,7 @@ RUNTIME_FILES = (
     "scripts/termux-boot-entry.sh",
     "assets/clipesdss_logo.png",
     "assets/brand_strip.png",
+    "assets/platform_icons.png",
 )
 
 

@@ -54,14 +54,57 @@ class LayoutV3Tests(unittest.TestCase):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):
             graph=filter_graph('camera.mp4',None,720,True,False,
                                layout_mode='single', focus_tracks=[])
-        self.assertIn('crop=296:260:0:6',graph)
+        self.assertIn('movie=platform_icons.png',graph)
         self.assertIn('scale=244:-2:flags=lanczos',graph)
+        self.assertNotIn('crop=296:260:0:6',graph)
         self.assertIn('overlay=29:H-h-29:format=auto[socialized]',graph)
         self.assertIn('[branded][socialicons]overlay=29:H-h-29',graph)
         self.assertIn('[pre][logo]overlay=W-w-22:22',graph)
         self.assertNotIn('vstack=inputs=3',graph)
         self.assertIn('crop=608:1080',graph)
         self.assertIn('scale=720:1280',graph)
+
+    def test_platform_icons_are_kick_twitch_tiktok_without_word_labels(self):
+        import cv2
+        image=cv2.imread('assets/brand_strip.png',cv2.IMREAD_COLOR)
+        self.assertIsNotNone(image)
+        blue,green,red=cv2.split(image)
+        kick=(green>170)&(green>red*1.5)&(green>blue*1.5)
+        twitch=(red>70)&(blue>100)&(blue>green*1.25)
+        white=(red>210)&(green>210)&(blue>210)
+        self.assertGreater(int(kick[10:80,:296].sum()),100)
+        self.assertGreater(int(twitch[85:170,:296].sum()),50)
+        self.assertGreater(int(white[170:260,:296].sum()),50)
+        self.assertEqual(int(white[24:245,245:296].sum()),0)
+
+    def test_reaction_brand_strip_keeps_logo_and_empty_title_band(self):
+        import cv2
+        image=cv2.imread('assets/brand_strip.png',cv2.IMREAD_COLOR)
+        blue,green,red=cv2.split(image)
+        logo=(red>190)&(green>65)&(green<190)&(blue<70)
+        self.assertGreater(int(logo[10:260,730:1070].sum()),1000)
+        title_space=(red[:,300:730]>100)|(green[:,300:730]>100)|(blue[:,300:730]>100)
+        self.assertLess(int(title_space.sum()),100)
+
+    def test_transparent_icon_asset_contains_only_ordered_symbols(self):
+        import cv2
+        image=cv2.imread('assets/platform_icons.png',cv2.IMREAD_UNCHANGED)
+        self.assertEqual(image.shape,(260,296,4))
+        blue,green,red,alpha=cv2.split(image)
+        kick=(green>170)&(green>red*1.5)&(green>blue*1.5)&(alpha>0)
+        twitch=(red>70)&(blue>100)&(blue>green*1.25)&(alpha>0)
+        white=(red>210)&(green>210)&(blue>210)&(alpha>0)
+        self.assertEqual(int(alpha[0,0]),0)
+        self.assertGreater(int(kick[0:80].sum()),40)
+        self.assertGreater(int(twitch[80:175].sum()),40)
+        self.assertGreater(int(white[175:260].sum()),40)
+
+    def test_camera_only_uses_transparent_icon_only_asset(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('camera.mp4',None,720,True,False,
+                               layout_mode='single', focus_tracks=[])
+        self.assertIn('movie=platform_icons.png',graph)
+        self.assertNotIn('movie=brand_strip.png,crop=',graph)
 
     def test_camera_only_without_branding_does_not_add_socials(self):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):

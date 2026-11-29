@@ -411,6 +411,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
+            platform_icons=ASSETS/'platform_icons.png'
+            if platform_icons.is_file():shutil.copy2(platform_icons,scratch/'platform_icons.png')
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
                 with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
                 focus_tracks=focus_tracks,duration=duration,start=start,

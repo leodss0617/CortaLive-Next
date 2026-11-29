@@ -8,6 +8,13 @@ from scripts import termux_runtime_sync as sync
 
 
 class RuntimeSyncTests(unittest.TestCase):
+    def test_brand_generator_creates_icon_only_assets_without_platform_labels(self):
+        script=(Path(__file__).parents[1] / 'scripts/build-brand-strip.py').read_text()
+        self.assertIn('platform_icons.png',script)
+        self.assertNotIn("text='KICK'",script)
+        self.assertNotIn("text='TIKTOK'",script)
+        self.assertNotIn("text='TWITCH'",script)
+
     def test_official_runtime_updater_preflight_python_is_valid(self):
         script = (Path(__file__).parents[1] / 'scripts/update-termux-runtime.sh').read_text()
         marker = """python - "$DATA" "$SYNC" <<'PY'\n"""
@@ -15,7 +22,7 @@ class RuntimeSyncTests(unittest.TestCase):
         ast.parse(source)
 
     def test_resource_mode_and_complete_settings_ui_are_in_runtime_manifest(self):
-        for relative in ('core/heavy_work.py', 'core/resource_mode.py', 'web/app.js', 'web/index.html', 'web/style.css'):
+        for relative in ('core/heavy_work.py', 'core/resource_mode.py', 'web/app.js', 'web/index.html', 'web/style.css', 'assets/platform_icons.png'):
             with self.subTest(relative=relative):
                 self.assertIn(relative, sync.RUNTIME_FILES)
 
