@@ -148,7 +148,7 @@ def delete_local(ident):
                 q.db.execute("UPDATE clips SET state='DELETED',caption='',note='' WHERE id=?",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET state='CANCELLED',payload=NULL,note='Excluído localmente' WHERE clip_id=? AND state='QUEUED'",(ident,))
                 q.db.execute("UPDATE zernio_submissions SET payload=NULL WHERE clip_id=?",(ident,))
-                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
+                for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2','local_title_derivations'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
             return {'ok':True,'local_only':True}
@@ -241,7 +241,7 @@ def listing():
     q=Queue()
     try:
         init_submissions(q.db)
-        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
+        rows=q.db.execute("""SELECT c.id,c.digest,c.score,c.duration,c.caption,c.source_name,
           coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
@@ -363,6 +363,34 @@ def options():
         'interactions':{k:limits.get('interactionSettings',{}).get(k,{}).get('enabled') is True
                         for k in ('allow_comment','allow_duet','allow_stitch')},
         'noncommercial':any(x.get('value')=='none' for x in info.get('commercialContentTypes',[]) if isinstance(x,dict))}
+
+def derive_local_title(ident,b):
+    # This local draft does not consult analysis state, consent, or publication APIs.
+    if not isinstance(b,dict) or b.get('approved') is not True:
+        raise ValueError('Confirme explicitamente o título antes de derivar.')
+    q=Queue()
+    try:
+        row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
+        if not row:raise ValueError('Clipe não está em revisão.')
+        if b.get('original_digest')!=row['digest']:
+            raise ValueError('O digest original mudou. Reabra a revisão.')
+        media=clip_path(q.source,row['filename'])
+        if digest(media)!=row['digest']:
+            raise ValueError('O arquivo original foi alterado.')
+        from publisher_local.local_title_derivation import derive_local_title as derive
+        draft=derive(row['digest'],b.get('approved_title'),approved=True)
+        q.db.execute('''CREATE TABLE IF NOT EXISTS local_title_derivations(
+            clip_id TEXT NOT NULL,original_digest TEXT NOT NULL,approved_title TEXT NOT NULL,
+            derived_title TEXT NOT NULL,state TEXT NOT NULL,created REAL NOT NULL,
+            derivation_id TEXT NOT NULL,PRIMARY KEY(clip_id,original_digest,approved_title))''')
+        q.db.execute('''INSERT OR REPLACE INTO local_title_derivations
+            (clip_id,original_digest,approved_title,derived_title,state,created,derivation_id)
+            VALUES(?,?,?,?,?,?,?)''',(ident,draft['original_digest'],draft['approved_title'],
+                draft['derived_title'],draft['state'],time.time(),draft['id']))
+        q.db.commit()
+        return draft
+    finally:q.db.close()
+
 
 def enqueue(ident,b):
     if any(b.get(k) is not True for k in ('reviewed','rights','consent','noncommercial','music_confirmed')):

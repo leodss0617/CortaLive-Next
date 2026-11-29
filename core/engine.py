@@ -271,14 +271,43 @@ def manually_selected_camera(side,files,intermediate,start=0,duration=10):
             0. if side=='left' else 1.-width,.10,width,.30)
 
 
+def temporal_camera_layouts(source,duration,start=0):
+    # Classify short windows so confirmed layout changes can be rendered in place.
+    from .layout_v3 import classify_layout,video_size
+    from .camera_single import track_video
+    duration=max(0.0,float(duration))
+    if duration<=0:return []
+    count=min(6,max(1,int(math.ceil(duration/8.0))))
+    span=duration/count
+    width,height=video_size(source)
+    observations=[]
+    for index in range(count):
+        begin=index*span
+        finish=duration if index==count-1 else (index+1)*span
+        window=max(.1,finish-begin)
+        mode,camera,confidence,tracks=classify_layout(
+            source,requested='auto',start=float(start)+begin,duration=window)
+        tracks=[(float(item[0])+begin,*item[1:]) for item in tracks]
+        face_track=[]
+        if mode=='single' and width>height:
+            face_track=track_video(source,float(start)+begin,window)
+            face_track=[(float(t)+begin,x) for t,x in face_track]
+        observations.append({'start':begin,'end':finish,'mode':mode,
+            'confidence':confidence,'camera':camera,'focus_tracks':tracks,
+            'face_track':face_track})
+    return observations
+
+
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,
-                  layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None):
+                  layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None,
+                  layout_segments=None):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
                         width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
                         with_logo=with_logo,with_subtitles=with_subtitles,
                         layout_mode=layout_mode,focus_tracks=focus_tracks,
-                        duration=duration,start=start,face_track=face_track)
+                        duration=duration,start=start,face_track=face_track,
+                        layout_segments=layout_segments)
 
 
 def transcribe(src):
@@ -329,22 +358,35 @@ def smart_title(lines,manual=False):
     return 'Momento marcado por você' if manual else 'Destaque de áudio da transmissão'
 
 
-def make_ass(lines,path):
+def make_ass(lines,path,title=None,title_intervals=None):
     from .speaker import make_ass as render_speaker_captions
-    return render_speaker_captions(lines,path)
-    def esc(s):return s.replace('\\','').replace('{','(').replace('}',')').replace('\n',' ')
-    s='''[Script Info]\nScriptType: v4.00+\nPlayResX: 540\nPlayResY: 960\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Words,Arial,38,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,35,35,85,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
-    def t(v):
-        h=int(v//3600);m=int((v%3600)//60);sec=v%60
-        return f'{h}:{m:02d}:{sec:05.2f}'
-    for a,b,txt in lines:
-        # Short sentence chunks yield dynamic captions, not a static black bar.
-        words=txt.split(); n=max(1,math.ceil(len(words)/6))
-        for i in range(n):
-            x=a+(b-a)*i/n;y=a+(b-a)*(i+1)/n
-            caption=' '.join(words[i*6:(i+1)*6]);
-            s+=f'Dialogue: 0,{t(x)},{t(y)},Words,,0,0,0,,{esc(caption)}\n'
-    path.write_text(s,encoding='utf-8-sig')
+    render_speaker_captions(lines,path)
+    if not title or not title_intervals:
+        return
+    from .layout_v3 import fit_center_title
+    fitted,size=fit_center_title(title)
+    if not fitted:
+        return
+    text='\\N'.join(part.replace('\\','').replace('{','(').replace('}',')')
+                       for part in fitted.split('\\N'))
+    content=path.read_text(encoding='utf-8-sig')
+    if '[Events]\n' not in content:
+        return
+    style=('Style: Title,Arial,36,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,'
+           '-1,0,0,0,100,100,0,0,1,2,1,5,18,18,0,1\n')
+    position=content.index('[Events]')
+    content=content[:position]+style+content[position:]
+    def stamp(value):
+        hour=int(value//3600);minute=int(value%3600//60);second=value%60
+        return f'{hour}:{minute:02d}:{second:05.2f}'
+    events=[]
+    for begin,end in title_intervals:
+        if end<=begin:continue
+        events.append(f'Dialogue: 2,{stamp(begin)},{stamp(end)},Title,,0,0,0,,{{\\an5\\pos(360,563)\\fs{size}\\q2}}{text}\n')
+    event_marker='Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+    if event_marker in content:
+        content=content.replace(event_marker,event_marker+''.join(events),1)
+    path.write_text(content,encoding='utf-8-sig')
 
 
 def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
@@ -371,7 +413,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             lines=transcribe(wav) if has_audio and wav.exists() else []
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box=None;focus_tracks=[];face_track=None
+            box=None;focus_tracks=[];face_track=None;layout_segments=None
             if mode=='single':
                 render_mode='single'
                 from .layout_v3 import video_size
@@ -387,36 +429,39 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 from .layout_v3 import detect_primary_faces
                 focus_tracks=detect_primary_faces(intermediate,start,duration)
             else:
-                from .layout_v3 import classify_layout,video_size
-                box,face_track=automatic_camera_for_render(
-                    files,intermediate,start,duration)
-                if box is not None:
-                    render_mode='reaction'
-                elif face_track:
-                    render_mode='single'
-                    focus_tracks=[]
-                else:
-                    render_mode,box,_,focus_tracks=classify_layout(
-                        intermediate,requested='auto',start=start,duration=duration)
-                    source_width,source_height=video_size(intermediate)
-                    if render_mode=='single' and source_width>source_height:
-                        from .camera_single import track_video
-                        face_track=track_video(intermediate,start,duration)
-                        focus_tracks=[]
+                from .layout_v3 import hysteresis_layout_schedule
+                observations=temporal_camera_layouts(intermediate,duration,start=start)
+                layout_segments=hysteresis_layout_schedule(observations,duration)
+                render_mode='single'
+                reaction_segment=next((item for item in layout_segments
+                                       if item['mode']=='reaction'),None)
+                box=reaction_segment.get('camera') if reaction_segment else None
+            title=smart_title(lines,manual)
+            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
+            if source and not lines and title=='Destaque de áudio da transmissão':
+                title=(source['channel_name']+' · Trecho da transmissão')[:90]
+            title_intervals=[]
+            if layout_segments is not None:
+                title_intervals=[(item['start'],item['end']) for item in layout_segments
+                                 if item['mode']=='reaction']
+            elif render_mode=='reaction':
+                title_intervals=[(0,duration)]
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
-                make_ass(lines,scratch/'subtitles.ass')
+            if lines or title_intervals:
+                make_ass(lines,scratch/'subtitles.ass',title=title,
+                         title_intervals=title_intervals)
             logo=ASSETS/'clipesdss_logo.png'
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             platform_icons=ASSETS/'platform_icons.png'
             if platform_icons.is_file():shutil.copy2(platform_icons,scratch/'platform_icons.png')
-            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
+            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines or title_intervals),
                 with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
                 focus_tracks=focus_tracks,duration=duration,start=start,
-                face_track=face_track)
+                face_track=face_track,layout_segments=layout_segments)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
@@ -477,12 +522,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if cancel_event is not None and cancel_event.is_set():return None
             staged.replace(output)
             text=' '.join(x[2] for x in lines).strip()
-            title=smart_title(lines,manual)
             true_duration=check_media(output)
             if true_duration<2:raise RuntimeError('Arquivo inválido')
-            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
-            if source and not lines and (not title or title=='Destaque de áudio da transmissão'):
-                title=(source['channel_name']+' · Trecho da transmissão')[:90]
             from .clip_series import source_position
             position, connection = source_position(DATA/'sessions'/jid, files, start)
             exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -645,6 +686,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path=='/api/publisher/status' and b is None:return self.out(200,ui_api.listing())
             if path=='/api/publisher/options' and b is None:return self.out(200,ui_api.options())
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
+            match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/derive-title',path)
+            if match and b is not None:return self.out(201,ui_api.derive_local_title(match.group(1),b))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
         except ValueError as e:return self.out(400,{'error':str(e)[:160]})

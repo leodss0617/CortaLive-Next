@@ -12,6 +12,7 @@ class PublisherInstallerTests(unittest.TestCase):
         self.assertIn('publisher_local/context_worker.py', FILES)
         self.assertIn('publisher_local/context_audio.py', FILES)
         self.assertIn('publisher_local/local_writer.py', FILES)
+        self.assertIn('publisher_local/local_title_derivation.py', FILES)
 
 
 if __name__ == '__main__':

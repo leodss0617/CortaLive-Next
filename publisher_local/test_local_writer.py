@@ -101,3 +101,18 @@ class WriterResourceTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):check_writer_resources(q)
 
 if __name__=='__main__':unittest.main()
+
+
+class LocalTitleDerivationTests(unittest.TestCase):
+    def test_derivation_is_bound_to_approved_title_and_digest_and_stays_draft(self):
+        from publisher_local.local_title_derivation import derive_local_title
+
+        draft = derive_local_title(
+            original_digest='a'*64,
+            approved_title='  O melhor momento da partida!  ', approved=True,
+        )
+        self.assertEqual(draft['original_digest'], 'a'*64)
+        self.assertEqual(draft['approved_title'], 'O melhor momento da partida!')
+        self.assertEqual(draft['derived_title'], 'O melhor momento da partida')
+        self.assertEqual(draft['state'], 'DRAFT')
+        self.assertFalse(draft['publishable'])

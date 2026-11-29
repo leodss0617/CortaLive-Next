@@ -149,3 +149,20 @@ class CameraSingleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LayoutHysteresisTests(unittest.TestCase):
+    def test_single_camera_spike_does_not_switch_then_sustained_reaction_does(self):
+        from core.layout_v3 import hysteresis_layout_schedule
+
+        observations = [
+            {'start': 0, 'end': 4, 'mode': 'single', 'confidence': .9, 'camera': None},
+            {'start': 4, 'end': 8, 'mode': 'reaction', 'confidence': .9, 'camera': 'cam-a'},
+            {'start': 8, 'end': 12, 'mode': 'single', 'confidence': .9, 'camera': None},
+            {'start': 12, 'end': 16, 'mode': 'reaction', 'confidence': .9, 'camera': 'cam-b'},
+            {'start': 16, 'end': 20, 'mode': 'reaction', 'confidence': .9, 'camera': 'cam-b'},
+        ]
+        schedule = hysteresis_layout_schedule(observations, duration=20, confirmations=2)
+        self.assertEqual([(item['start'], item['end'], item['mode']) for item in schedule],
+                         [(0, 16, 'single'), (16, 20, 'reaction')])
+        self.assertEqual(schedule[-1]['camera'], 'cam-b')

@@ -1,12 +1,110 @@
 """Compose a vertical clip with the complete webcam and original content."""
 from __future__ import annotations
-import json, math, subprocess, statistics
+import json, math, re, subprocess, statistics
 from pathlib import Path
 from .camera_single import (crop_geometry, crop_x_expression, detect_content_bounds)
 
 BRAND_STRIP = Path(__file__).resolve().parent.parent / "assets" / "brand_strip.png"
 # Native aspect ratio of brand_strip.png.
 BRAND_WIDTH, BRAND_HEIGHT = 1080, 272
+
+
+def hysteresis_layout_schedule(observations, duration, confirmations=2,
+                               min_confidence=.55):
+    """Turn sampled single/reaction detections into stable contiguous intervals."""
+    duration=max(0.0,float(duration))
+    if duration<=0:
+        return []
+    rows=[]
+    for item in observations:
+        start=max(0.0,min(duration,float(item.get('start',0))))
+        end=max(start,min(duration,float(item.get('end',start))))
+        mode=item.get('mode')
+        confidence=float(item.get('confidence',0))
+        if end>start and mode in ('single','reaction'):
+            rows.append(dict(start=start,end=end,mode=mode,confidence=confidence,
+                             camera=item.get('camera'),focus_tracks=item.get('focus_tracks') or [],
+                             face_track=item.get('face_track') or []))
+    rows.sort(key=lambda item:item['start'])
+    initial=(rows[0] if rows and rows[0]['start']==0 and
+             rows[0]['confidence']>=min_confidence else
+             {'start':0,'mode':'single','camera':None,'focus_tracks':[],'face_track':[]})
+    active=initial['mode']
+    camera=initial.get('camera') if active=='reaction' else None
+    tracks=[]
+    face_track=[]
+    transitions=[(0.0,active,camera,tracks,face_track)]
+    pending=None
+    streak=0
+    for item in rows:
+        if item['confidence']<min_confidence or item['mode']==active:
+            pending=None
+            streak=0
+            if item['mode']==active:
+                if active=='reaction' and item.get('camera'):
+                    camera=item['camera']
+                    transitions[-1]=(transitions[-1][0],active,camera,tracks,face_track)
+                if active=='single':
+                    tracks.extend(item.get('focus_tracks') or [])
+                    face_track.extend(item.get('face_track') or [])
+            continue
+        if pending==item['mode']:
+            streak+=1
+        else:
+            pending=item['mode']
+            streak=1
+        if streak>=max(1,int(confirmations)):
+            active=item['mode']
+            camera=item.get('camera') if active=='reaction' else None
+            tracks=list(item.get('focus_tracks') or [])
+            face_track=list(item.get('face_track') or [])
+            at=item['start']
+            if at>transitions[-1][0]:
+                transitions.append((at,active,camera,tracks,face_track))
+            pending=None
+            streak=0
+    schedule=[]
+    for index,(start,mode,camera,focus_tracks,face_track) in enumerate(transitions):
+        end=transitions[index+1][0] if index+1<len(transitions) else duration
+        if end<=start:
+            continue
+        segment={'start':start,'end':end,'mode':mode,'camera':camera,
+                 'focus_tracks':focus_tracks,'face_track':face_track}
+        if schedule and schedule[-1]['mode']==mode and schedule[-1]['camera']==camera:
+            schedule[-1]['end']=end
+            schedule[-1]['focus_tracks']=focus_tracks or schedule[-1]['focus_tracks']
+        else:
+            schedule.append(segment)
+    if not schedule:
+        return [{'start':0.0,'end':duration,'mode':'single','camera':None,'focus_tracks':[],'face_track':[]}]
+    schedule[0]['start']=0.0
+    schedule[-1]['end']=duration
+    return schedule
+
+
+def fit_center_title(title, max_width=474, max_font=36, min_font=18):
+    """Wrap and size a two-line ASS title for the 540px-wide center band."""
+    words=' '.join(str(title or '').split()).split()
+    if not words:
+        return '',max_font
+    if len(' '.join(words))<=int(max_width/(max_font*.56)):
+        lines=[' '.join(words)]
+    else:
+        best=None
+        for split in range(1,len(words)):
+            left=' '.join(words[:split]);right=' '.join(words[split:])
+            longest=max(len(left),len(right))
+            if longest*min_font*.56<=max_width:
+                balance=abs(len(left)-len(right))
+                if best is None or balance<best[0]:
+                    best=(balance,left,right)
+        if best:
+            lines=[best[1],best[2]]
+        else:
+            lines=[' '.join(words)]
+    longest=max(map(len,lines))
+    size=max(min_font,min(max_font,int(max_width/(max(1,longest)*.56))))
+    return r'\N'.join(lines),size
 
 def video_size(source):
     p=subprocess.run(['ffprobe','-v','error','-select_streams','v:0',
@@ -371,7 +469,7 @@ def _single_camera_panel(src,name,source,source_w,source_h,w,h,face_tracks,start
         points=[(points[i][0],positions[i]) for i in range(len(points))]
         x_expr=crop_position_expression(points)
         crop=f"crop={crop_width}:{source_h}:'{x_expr}':0"
-    return (f'[0:v]fps=24,{crop},scale={w}:{h}:flags=lanczos,setsar=1,'
+    return (f'[{src}]fps=24,{crop},scale={w}:{h}:flags=lanczos,setsar=1,'
             f'format=yuv420p[{name}]')
 
 
@@ -401,7 +499,41 @@ def _reaction_content_panel(src,name,w,h):
 
 
 def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False,
-                 layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None):
+                 layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None,
+                 layout_segments=None,input_label='0:v',output_label='pre'):
+    if layout_segments:
+        segments=list(layout_segments)
+        if any(item.get('mode')=='reaction' for item in segments):
+            width=720
+        branches=[]
+        for index,segment in enumerate(segments):
+            source_label=f'temporal_source_{index}'
+            branch_label=f'temporal_layout_{index}'
+            branches.append((source_label,branch_label,segment))
+        parts=[f'[{input_label}]split={len(branches)}'+''.join(f'[{source_label}]' for source_label,_,_ in branches)]
+        for source_label,branch_label,segment in branches:
+            begin=max(0.0,float(segment['start']))
+            finish=max(begin,float(segment['end']))
+            parts.append(f'[{source_label}]trim=start={begin:.3f}:end={finish:.3f},setpts=PTS-STARTPTS[{source_label}_trim]')
+            branch=filter_graph(source,camera=segment.get('camera'),width=width,
+                with_logo=with_logo,with_subtitles=False,layout_mode=segment['mode'],
+                focus_tracks=[(max(0,float(item[0])-begin),*item[1:])
+                    for item in (segment.get('focus_tracks') or [])],duration=finish-begin,start=0,
+                face_track=([(max(0,float(t)-begin),x)
+                    for t,x in segment.get('face_track',[])] or None),
+                input_label=f'{source_label}_trim',output_label=branch_label)
+            labels={'pre','base','camraw','game','cam','top','bottom','brandstrip',
+                    'logo','branded','socialized','socialicons'}
+            branch=re.sub(r'\[([a-z]+)\]',lambda match:
+                f'[{branch_label}_{match.group(1)}]' if match.group(1) in labels
+                else match.group(0),branch)
+            parts.append(branch)
+        concat_inputs=''.join(f'[{branch_label}]' for _,branch_label,_ in branches)
+        parts.append(f'{concat_inputs}concat=n={len(branches)}:v=1:a=0[{output_label}]')
+        graph=';'.join(parts)
+        if with_subtitles:
+            return graph+f';[{output_label}]ass=subtitles.ass[out]'
+        return graph+f';[{output_label}]null[out]'
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
@@ -426,7 +558,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         crop_w,crop_h=crop_geometry(w,content_h)
         crop_y=content_top+(content_h-crop_h)//2
         x=crop_x_expression(face_track)
-        graph=(f'[0:v]fps=24,crop={crop_w}:{crop_h}:{x}:{crop_y},'
+        graph=(f'[{input_label}]fps=24,crop={crop_w}:{crop_h}:{x}:{crop_y},'
                f'scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[pre]')
     elif h>w*1.32 and layout_mode!='single':
         # Keep the established repair path for already-composed portrait input.
@@ -435,18 +567,18 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
         if legacy:
             x,y,cw,ch,cut=legacy
             top_h=max(2,round((cut/h*height)/2)*2)
-            graph=(f'[0:v]fps=24,split=2[keep][camraw];'
+            graph=(f'[{input_label}]fps=24,split=2[keep][camraw];'
                    f'[keep]scale={width}:{height}:flags=lanczos,setsar=1[base];'
                    f'[camraw]crop={cw}:{ch}:{x}:{y}[cam];'
                    f'{_panel("cam","top",width,top_h)};'
                    f'[base][top]overlay=0:0:format=auto,format=yuv420p[pre]')
         else:
-            graph=(f'[0:v]fps=24,scale={width}:{height}:flags=lanczos,'
+            graph=(f'[{input_label}]fps=24,scale={width}:{height}:flags=lanczos,'
                    f'setsar=1,format=yuv420p[pre]')
     elif reaction:
         width,height=720,1280
         upper,band,lower=486,154,640
-        graph=(f'[0:v]fps=24,split=2[camraw][game];'
+        graph=(f'[{input_label}]fps=24,split=2[camraw][game];'
                f'[camraw]{_camera_crop(camera,w,h)}[cam];'
                f'[cam]scale={width}:{upper}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{upper}:(iw-ow)/2:(ih-oh)/2,setsar=1,format=yuv420p[top];'
@@ -462,10 +594,10 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
             graph+=(f'color=c=0x101010:s={width}x{band}:r=24,format=yuv420p[brandstrip];')
         graph+='[top][brandstrip][bottom]vstack=inputs=3[pre]'
     elif h>w*1.32 and layout_mode=='single':
-        graph=(f'[0:v]fps=24,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
+        graph=(f'[{input_label}]fps=24,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,'
                f'crop={width}:{height},setsar=1,format=yuv420p[pre]')
     else:
-        graph=_single_camera_panel('0:v','pre',source,w,h,width,height,focus_tracks,start=start)
+        graph=_single_camera_panel(input_label,'pre',source,w,h,width,height,focus_tracks,start=start)
 
     label='pre'
     if with_logo and not reaction:
@@ -490,5 +622,7 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
                 f'format=auto[socialized]')
         label="socialized"
 
+    if input_label!='0:v':
+        return graph+f';[{label}]null[{output_label}]'
     return graph+(f';[{label}]ass=subtitles.ass[out]' if with_subtitles
                   else f';[{label}]null[out]')

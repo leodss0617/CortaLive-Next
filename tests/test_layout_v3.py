@@ -129,5 +129,91 @@ class LayoutV3Tests(unittest.TestCase):
         self.assertIn('scale=1080:1920',graph)
         self.assertNotIn('[cam]',graph)
 
+class TemporalLayoutRenderFixtureTests(unittest.TestCase):
+    def test_real_video_fixture_switches_layout_keeps_base_and_renders_long_title(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from core.engine import make_ass
+        from core.layout_v3 import filter_graph
+
+        if not shutil.which('ffmpeg'):
+            self.skipTest('ffmpeg unavailable')
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'transition.mp4'
+            output = Path(temporary) / 'rendered.mp4'
+            subtitles = Path(temporary) / 'subtitles.ass'
+            long_title = 'Uma sequência extraordinária transforma completamente a partida em poucos segundos'
+            make_ass([], subtitles, title=long_title, title_intervals=[(.5, 1.0)])
+            subprocess.run([
+                'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=24:d=0.5',
+                '-f', 'lavfi', '-i', 'color=c=green:s=640x360:r=24:d=0.5',
+                '-filter_complex',
+                '[1:v]drawbox=x=0:y=0:w=160:h=90:color=red:t=fill[cam];'
+                '[0:v][cam]concat=n=2:v=1:a=0[outv]',
+                '-map', '[outv]', '-c:v', 'mpeg4', str(source),
+            ], check=True, capture_output=True)
+            schedule = [
+                {'start': 0.0, 'end': .5, 'mode': 'single', 'camera': None},
+                {'start': .5, 'end': 1.0, 'mode': 'reaction',
+                 'camera': ('left', .125, .125, 0., 0., .25, .25)},
+            ]
+            graph = filter_graph(source, width=720, with_subtitles=True,
+                                 layout_segments=schedule)
+            subprocess.run([
+                'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(source),
+                '-filter_complex', graph, '-map', '[out]', '-an', '-t', '1.0',
+                '-c:v', 'mpeg4', '-threads', '1', str(output),
+            ], cwd=temporary, check=True, capture_output=True)
+
+            def pixels_at(second, crop, scale):
+                return subprocess.run([
+                    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-ss', str(second),
+                    '-i', str(output), '-vf', f'crop={crop},scale={scale}',
+                    '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+                ], check=True, capture_output=True).stdout
+
+            single_top=pixels_at(.2, '2:2:360:240', '1:1')[:3]
+            reaction_camera=pixels_at(.75, '2:2:360:240', '1:1')[:3]
+            reaction_base=pixels_at(.75, '2:2:360:900', '1:1')[:3]
+            title_region=pixels_at(.75, '300:100:210:510', '60:20')
+            self.assertGreater(single_top[2], single_top[0]*1.7)
+            self.assertGreater(reaction_camera[0], reaction_camera[1]*1.7)
+            self.assertGreater(reaction_base[1], reaction_base[0]*1.7)
+            bright=sum(1 for i in range(0,len(title_region),3)
+                       if min(title_region[i:i+3])>60)
+            self.assertGreater(bright, 20)
+
+    def test_long_title_is_centered_and_shrunk_to_fit_brand_band(self):
+        from core.layout_v3 import fit_center_title
+
+        short_text, short_size = fit_center_title('Título aprovado')
+        long_text, long_size = fit_center_title(
+            'Uma sequência extraordinária transforma completamente a partida em poucos segundos'
+        )
+        self.assertEqual(short_text, 'Título aprovado')
+        self.assertLess(long_size, short_size)
+        self.assertGreaterEqual(long_size, 18)
+        self.assertLessEqual(max(map(len, long_text.split('\\N')))*long_size*.56, 474)
+
+    def test_ass_title_is_only_visible_during_reaction_segments(self):
+        import tempfile
+        from pathlib import Path
+        from core.engine import make_ass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'subtitles.ass'
+            make_ass([], path, title='A fala que aparece no centro',
+                     title_intervals=[(1.5, 3.0)])
+            output = path.read_text(encoding='utf-8-sig')
+        self.assertIn('Style: Title,Arial', output)
+        self.assertIn('\\an5\\pos(360,563)', output)
+        self.assertIn('Dialogue: 2,0:00:01.50,0:00:03.00,Title', output)
+        self.assertIn('A fala que', output)
+        self.assertIn('aparece no centro', output)
+
+
 if __name__=='__main__':
     unittest.main()

@@ -377,4 +377,41 @@ class PublicationUITests(unittest.TestCase):
         ui_api.set_pause(False)
         self.assertFalse(ui_api.listing()['paused'])
 
+class LocalTitleDraftEndpointTests(unittest.TestCase):
+    setUp=PublicationUITests.setUp
+    tearDown=PublicationUITests.tearDown
+    def test_explicit_approved_title_creates_digest_bound_draft_without_queueing(self):
+        q=Queue(self.home,self.source)
+        try:
+            original=q.db.execute('SELECT digest FROM clips WHERE id=?',(self.ident,)).fetchone()[0]
+        finally:q.db.close()
+        result=ui_api.derive_local_title(self.ident,{
+            'original_digest':original,
+            'approved_title':'Título revisado manualmente',
+            'approved':True,
+        })
+        self.assertEqual(result['original_digest'],original)
+        self.assertEqual(result['state'],'DRAFT')
+        self.assertFalse(result['publishable'])
+        q=Queue(self.home,self.source)
+        try:
+            row=q.db.execute('SELECT state FROM clips WHERE id=?',(self.ident,)).fetchone()
+            self.assertEqual(row['state'],'REVIEW')
+            count=q.db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='zernio_submissions'").fetchone()[0]
+            self.assertEqual(count,0)
+            saved=q.db.execute('SELECT approved_title,original_digest,state FROM local_title_derivations WHERE clip_id=?',(self.ident,)).fetchone()
+            self.assertEqual(tuple(saved),("Título revisado manualmente",original,'DRAFT'))
+        finally:q.db.close()
+
+    def test_title_draft_rejects_unapproved_or_changed_digest(self):
+        with self.assertRaises(ValueError):
+            ui_api.derive_local_title(self.ident,{
+                'original_digest':'0'*64,'approved_title':'Não aprovado','approved':False,
+            })
+        with self.assertRaises(ValueError):
+            ui_api.derive_local_title(self.ident,{
+                'original_digest':'0'*64,'approved_title':'Título aprovado','approved':True,
+            })
+
+
 if __name__=='__main__':unittest.main()

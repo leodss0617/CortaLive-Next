@@ -71,6 +71,7 @@ async function pubCopyCaption(value){
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true}
+async function deriveApprovedLocalTitle(row,button){const suggested=(row.caption||row.fallback_caption||'').split('\n')[0].split(' #',1)[0].trim();const approved=prompt('Confira e aprove o título pós-Gemini para salvar um rascunho local. Nada será reanalisado ou publicado.',suggested);if(approved===null)return;if(!approved.trim()){notify('Informe o título aprovado.',true);return}button.disabled=true;try{const draft=await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/derive-title','POST',{original_digest:row.digest,approved_title:approved,approved:true});notify('Rascunho local salvo para o digest original: '+draft.derived_title+' · sem publicação.')}catch(e){notify(e.message,true)}finally{button.disabled=false}}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
   (filter==='all'||(filter==='review'&&pubCanSchedule(r))||
@@ -160,6 +161,7 @@ function pubRenderRows(){
    info.append(heading,description);if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
+   if(pubPending(row)&&row.context==='visual'&&row.digest)card.append(btn('Aprovar título pós-Gemini · rascunho local','btn',event=>deriveApprovedLocalTitle(row,event.currentTarget)));
    else if(pubPending(row)){/* Progress and phase replace the redundant disabled button. */}
    if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. ','help'));}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
