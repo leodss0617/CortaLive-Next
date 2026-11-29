@@ -185,7 +185,7 @@ def tick(q,now=None):
     from publisher_local.gemini_worker import tick as gemini_tick
     gemini=gemini_tick(q,now)
     if gemini in ('GEMINI_VIDEO_ENVIADO','GEMINI_VIDEO_RECUPERADO','GEMINI_VIDEO_PRONTO',
-                  'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA'):
+                  'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA','GEMINI_AUTH_BLOQUEADA'):
         return gemini
     if not audio_slot_available(q):return gemini or 'AGUARDANDO_RENDERIZACAO'
     visible_ids=source_ids(q)

@@ -35,6 +35,16 @@ class TermuxBootTests(unittest.TestCase):
         self.assertIn('consumo de bateria', doc)
         self.assertIn('/health', doc)
 
+    def test_long_running_services_detach_and_recover_stale_pid_files(self):
+        server = (ROOT / 'scripts/termux-server.sh').read_text()
+        watchdog = (ROOT / 'scripts/termux-watchdog.sh').read_text()
+        for source in (server, watchdog):
+            self.assertIn('setsid', source)
+            self.assertIn('flock', source)
+            self.assertIn('obsoleto', source.lower())
+        self.assertIn('server.lock', server)
+        self.assertIn('watchdog.lock', watchdog)
+
 
 if __name__ == '__main__':
     unittest.main()

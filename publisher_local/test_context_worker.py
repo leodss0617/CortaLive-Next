@@ -48,6 +48,13 @@ class ContextWorkerTests(unittest.TestCase):
             self.assertEqual(w.tick(self.q,100),'GEMINI_VIDEO_ENVIADO')
         gemini.assert_called_once_with(self.q,100)
 
+    def test_global_gemini_auth_block_does_not_start_local_analysis(self):
+        row={'id':'a','digest':'hash-a','text':None,'state':None,'attempts':None,'retry_at':None}
+        with patch.object(self.q,'scan'),patch.object(gemini_worker,'tick',return_value='GEMINI_AUTH_BLOQUEADA'), \
+             patch.object(w,'audio_slot_available',return_value=True),patch.object(w,'source_ids',return_value={'a'}), \
+             patch.object(w,'select',return_value=row),patch.object(w,'analyze_with_visual',side_effect=AssertionError('local analysis must stay idle while Gemini authorization is globally blocked')):
+            self.assertEqual(w.tick(self.q,100),'GEMINI_AUTH_BLOQUEADA')
+
     def test_gemini_queue_skips_clips_with_existing_zernio_attempt(self):
         from datetime import timezone
         from publisher_local import gemini_worker

@@ -229,7 +229,7 @@ def _worker():
                                  manual=(kind=='manual'),priority=kind,
                                  cancel_event=cancel_event if kind=='manual' else None)
             if kind=='auto' and result is None:
-                # A queued manual mark may preempt the encoder. Keep the task and its files.
+                # Keep the task and protected files when a manual mark preempts the encoder.
                 requeued=_requeue_interrupted_auto(task)
             if kind=='manual':
                 if cancel_event.is_set():

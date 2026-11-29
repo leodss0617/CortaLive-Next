@@ -1,5 +1,5 @@
 """Crash-tolerant, opt-in one-video-at-a-time Gemini analysis queue."""
-import contextlib, email.utils, json, math, os, random, re, sqlite3, time
+import contextlib, email.utils, hashlib, json, math, os, random, re, sqlite3, time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +21,8 @@ TIMEZONE_INSTALL='python -m pip install tzdata'
 
 POLL_SECONDS=10
 MAX_ATTEMPTS=3
+MAX_PENDING_REMOTE_FILES=10
+AUTH_BLOCK_SECONDS=86400
 AUTO_RETRYABLE_FAILURES=frozenset({'REMOTE_FILE_NOT_FOUND','RATE_LIMITED','REMOTE_ERROR','NETWORK_ERROR','LOCAL_OR_NETWORK_FAILURE','UPLOAD_FAILED','UPLOAD_START_FAILED','INVALID_REMOTE_RESPONSE','FILE_PROCESSING_FAILED','INVALID_STRUCTURED_RESULT'})
 RETRYABLE_FAILURES=AUTO_RETRYABLE_FAILURES|{'AUTH_OR_PERMISSION'}
 ERROR_MESSAGES={'MODEL_NOT_FOUND':'O modelo não foi encontrado ou não está liberado para este projeto.','METHOD_NOT_FOUND':'O endpoint ou método de geração não está disponível.','API_NOT_ENABLED':'A API não está habilitada para este projeto.','GENERATION_RESOURCE_NOT_FOUND':'A chamada generateContent retornou 404; o modelo ou o recurso não está disponível para este projeto.','NOT_FOUND':'A API retornou 404; o motivo detalhado não foi registrado.','MODEL_NOT_ALLOWED':'O modelo selecionado não está habilitado para geração.','NO_FREE_COMPATIBLE_MODEL':'Nenhum modelo escolhido compatível foi listado pela API.','MODEL_LEGACY_DISABLED':'O modelo 2.5 legado foi desativado para evitar uma nova chamada 404.','AUTH_OR_PERMISSION':'A API recusou acesso; confira a chave e as permissões do projeto antes de tentar novamente.','REMOTE_FILE_NOT_FOUND':'O arquivo remoto do Gemini não existe mais; um novo upload pode recuperá-lo.','QUOTA_NOT_CONFIRMED':'Informe e confirme as cotas deste modelo no AI Studio antes de enviar mídia.','RATE_LIMITED':'A API limitou a solicitação; a fila respeitará o intervalo informado.','INVALID_STRUCTURED_RESULT':'A resposta não passou na validação de schema.','LOCAL_OR_NETWORK_FAILURE':'Falha local ou de rede antes da conclusão da análise.','UPLOAD_FAILED':'O envio do vídeo local autorizado falhou.','UPLOAD_START_FAILED':'A API recusou iniciar o envio do arquivo.','INVALID_REMOTE_RESPONSE':'A resposta da API não pôde ser interpretada.','FILE_PROCESSING_FAILED':'O Gemini não conseguiu processar o arquivo enviado.','CLIP_DELETED':'O clipe de origem foi excluído.'}
@@ -209,32 +211,89 @@ def _recover_upload(home,display_name):
         if not isinstance(name,str) or not re.fullmatch(r'files/[A-Za-z0-9_-]{1,128}',name):continue
         try:remote=api.get_file(name,home)
         except api.GeminiError as e:
-            if e.code=='REMOTE_FILE_NOT_FOUND':
-                try:api.delete_file(name,home)
-                except api.GeminiError as cleanup_error:
-                    if cleanup_error.code!='REMOTE_FILE_NOT_FOUND':raise
-                continue
+            if e.code=='REMOTE_FILE_NOT_FOUND':continue
             raise
         if remote.get('name')!=name:continue
-        if remote.get('state')=='FAILED':
-            api.delete_file(name,home)
-            continue
+        if remote.get('state')=='FAILED':return remote
         if not isinstance(remote.get('uri'),str):continue
         return remote
     return None
 
+def _meta(q,key,default=None):
+    row=q.db.execute('SELECT value FROM gemini_meta WHERE key=?',(key,)).fetchone()
+    return row['value'] if row else default
+
+def _block_authorization(q,project,now):
+    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('auth_blocked_project',?)",(project,))
+    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('auth_blocked_until',?)",(str(now+AUTH_BLOCK_SECONDS),))
+    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('auth_blocked_code','AUTH_OR_PERMISSION')")
+    q.db.commit()
+
+def _pending_remote_files(q):
+    return q.db.execute("SELECT COUNT(*) FROM gemini_work WHERE remote_name<>'' AND state IN ('PROCESSING','INFER','GENERATING','CLEANUP')").fetchone()[0]
+
+def _clear_authorization_block(q):
+    q.db.execute("DELETE FROM gemini_meta WHERE key IN ('auth_blocked_project','auth_blocked_until','auth_blocked_code')")
+    q.db.commit()
+
+def _process_cleanup(q,cleanup,project,now):
+    clip_row={'id':cleanup['clip_id'],'digest':cleanup['digest']}
+    try:
+        if cleanup['remote_name']:
+            _delete_remote_event(q,clip_row,cleanup['remote_name'],_last_event_model(q,clip_row),cleanup['attempts'],now)
+    except api.GeminiError as e:
+        attempts=int(cleanup['attempts'] or 0)+1
+        delay=AUTH_BLOCK_SECONDS if e.code=='AUTH_OR_PERMISSION' else _retry_delay(None,attempts)
+        q.db.execute("UPDATE gemini_work SET attempts=?,retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=?",
+            (attempts,now+delay,now,cleanup['clip_id'],cleanup['digest'],VERSION))
+        q.db.commit()
+        if e.code=='AUTH_OR_PERMISSION':
+            _block_authorization(q,project,now)
+            return 'GEMINI_AUTH_BLOQUEADA'
+        return None
+    current=q.db.execute("SELECT 1 FROM clips WHERE id=? AND digest=? AND state IN ('REVIEW','READY')",(cleanup['clip_id'],cleanup['digest'])).fetchone()
+    submitted=q.db.execute("SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?",(cleanup['clip_id'],cleanup['digest'])).fetchone()
+    retryable=(current and not submitted and not cleanup['result_json']
+               and cleanup['error_code'] in AUTO_RETRYABLE_FAILURES
+               and cleanup['attempts']<MAX_ATTEMPTS)
+    state=('CANCELLED' if cleanup['error_code']=='CLIP_DELETED' else
+           'DONE' if cleanup['result_json'] else
+           'RETRY_WAIT' if retryable else 'FAILED')
+    delay=_retry_delay(None,max(1,cleanup['attempts'])) if state=='RETRY_WAIT' else 0
+    q.db.execute("UPDATE gemini_work SET state=?,remote_name='',retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=?",
+        (state,now+delay,now,cleanup['clip_id'],cleanup['digest'],VERSION)); q.db.commit()
+    return 'GEMINI_LIMPEZA'
+
 def _reconcile(q,home,now):
-    prev=q.db.execute("SELECT value FROM gemini_meta WHERE key='reconciled_at'").fetchone()
-    if prev and now-float(prev['value'])<3600:return
+    prev=_meta(q,'reconciled_at')
+    if prev and now-float(prev)<3600:return
+    if float(_meta(q,'reconcile_retry_at','0') or 0)>now:return
     own='cortalive-'+api.instance_id(home)+'-'
     files=api.list_files(home)
-    live={r[0] for r in q.db.execute("SELECT remote_name FROM gemini_work WHERE remote_name<>'' AND state IN ('PROCESSING','INFER','CLEANUP')")}
+    live={r[0] for r in q.db.execute("SELECT remote_name FROM gemini_work WHERE remote_name<>'' AND state IN ('PROCESSING','INFER','GENERATING','CLEANUP')")}
+    pending=_pending_remote_files(q)
+    capped=False
     for item in files:
         name=item.get('name'); display=item.get('displayName','')
-        if isinstance(name,str) and display.startswith(own) and name not in live:
-            try:api.delete_file(name,home)
-            except api.GeminiError:continue
-    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconciled_at',?)",(str(now),));q.db.commit()
+        if not (isinstance(name,str) and display.startswith(own) and name not in live):continue
+        if pending>=MAX_PENDING_REMOTE_FILES:
+            capped=True
+            break
+        ident='orphan-'+hashlib.sha256(name.encode('utf-8')).hexdigest()[:32]
+        digest_key=hashlib.sha256(('digest:'+name).encode('utf-8')).hexdigest()
+        q.db.execute("INSERT OR IGNORE INTO gemini_work(clip_id,digest,version,state,remote_name,retry_at,attempts,updated,error_code) VALUES(?,?,?,'CLEANUP',?,0,0,?,'ORPHAN_REMOTE_FILE')",
+            (ident,digest_key,VERSION,name,now))
+        live.add(name)
+        pending+=1
+    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_attempts','0')")
+    q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_retry_at','0')")
+    if not capped:
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconciled_at',?)",(str(now),))
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_retry_at','0')")
+    else:
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconciled_at',?)",(str(now-3600),))
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_retry_at',?)",(str(now+_retry_delay(None,1)),))
+    q.db.commit()
 
 def _prompt(row,candidates=()):
     # Candidate context comes only from core.clip_series' same-stream, same-session groups.
@@ -251,27 +310,21 @@ def _result_text(response):
 
 def tick(q,now=None):
     now=time.time() if now is None else now; init(q)
-    # Cleanup handles persisted before a crash, even when analysis is disabled.
-    cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' ORDER BY updated LIMIT 1").fetchone()
-    if cleanup:
-        try:
-            clip_row={'id':cleanup['clip_id'],'digest':cleanup['digest']}
-            _delete_remote_event(q,clip_row,cleanup['remote_name'],_last_event_model(q,clip_row),cleanup['attempts'],now)
-            current=q.db.execute("SELECT 1 FROM clips WHERE id=? AND digest=? AND state IN ('REVIEW','READY')",(cleanup['clip_id'],cleanup['digest'])).fetchone()
-            submitted=q.db.execute("SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?",(cleanup['clip_id'],cleanup['digest'])).fetchone()
-            retryable=(current and not submitted and not cleanup['result_json']
-                       and cleanup['error_code'] in AUTO_RETRYABLE_FAILURES
-                       and cleanup['attempts']<MAX_ATTEMPTS)
-            state=('CANCELLED' if cleanup['error_code']=='CLIP_DELETED' else
-                   'DONE' if cleanup['result_json'] else
-                   'RETRY_WAIT' if retryable else 'FAILED')
-            delay=_retry_delay(None,max(1,cleanup['attempts'])) if state=='RETRY_WAIT' else 0
-            q.db.execute("UPDATE gemini_work SET state=?,remote_name='',retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=?",
-                (state,now+delay,now,cleanup['clip_id'],cleanup['digest'],VERSION)); q.db.commit()
-        except api.GeminiError: return 'GEMINI_LIMPEZA_PENDENTE'
-        return 'GEMINI_LIMPEZA'
     try: cfg=api._read_secret(q.home)
     except api.GeminiError:return None
+    project=api.project_ref(cfg.get('api_key',''))
+    blocked_project=_meta(q,'auth_blocked_project')
+    blocked_until=float(_meta(q,'auth_blocked_until','0') or 0)
+    if blocked_project and blocked_project!=project:
+        _clear_authorization_block(q)
+    elif blocked_until>now:
+        return 'GEMINI_AUTH_BLOQUEADA'
+    elif blocked_until:
+        _clear_authorization_block(q)
+    cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' AND retry_at<=? ORDER BY retry_at,updated LIMIT 1",(now,)).fetchone()
+    if cleanup:
+        cleanup_result=_process_cleanup(q,cleanup,project,now)
+        if cleanup_result:return cleanup_result
     if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True):return None
     if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
     if PACIFIC is None:return 'GEMINI_FUSO_PACIFICO_INDISPONIVEL'
@@ -284,19 +337,32 @@ def tick(q,now=None):
     if cfg.get('model')=='gemini-2.5-flash-lite':return 'GEMINI_MODELO_LEGADO_DESATIVADO'
     if cfg.get('model') not in api.MODEL_ALLOWLIST:return 'GEMINI_MODELO_INDISPONIVEL'
     if cfg.get('source')!='ai_studio_confirmed' or any(type(cfg.get(k)) is not int or cfg[k]<1 for k in ('rpm','tpm','rpd')):return 'GEMINI_COTA_NAO_CONFIRMADA'
-    try:_reconcile(q,q.home,now)
-    except api.GeminiError:return 'GEMINI_RECONCILIACAO_PENDENTE'
     if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
     row=None; work=None
     for candidate in rows:
         old=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(candidate['id'],candidate['digest'],VERSION)).fetchone()
-        if old and old['state'] in ('DONE','FAILED'):continue
+        if old and old['state'] in ('DONE','FAILED','CLEANUP'):continue
         if old and old['retry_at']>now:continue
         if old and old['state']=='RETRY_WAIT':
             _save(q,candidate,'PENDING',now,attempts=old['attempts'],error=old['error_code'])
             old=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(candidate['id'],candidate['digest'],VERSION)).fetchone()
         row=candidate;work=old;break
-    if row is None:return 'GEMINI_SEM_PENDENCIAS'
+    if row is None:
+        pending=q.db.execute("SELECT 1 FROM gemini_work WHERE state='CLEANUP' AND remote_name<>'' LIMIT 1").fetchone()
+        return 'GEMINI_LIMPEZA_PENDENTE' if pending else 'GEMINI_SEM_PENDENCIAS'
+    try:_reconcile(q,q.home,now)
+    except api.GeminiError as e:
+        if e.code=='AUTH_OR_PERMISSION':
+            attempts=int(_meta(q,'reconcile_attempts','0') or 0)+1
+            q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_attempts',?)",(str(attempts),))
+            q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_retry_at',?)",(str(now+AUTH_BLOCK_SECONDS),))
+            q.db.commit();_block_authorization(q,project,now)
+            return 'GEMINI_AUTH_BLOQUEADA'
+        attempts=int(_meta(q,'reconcile_attempts','0') or 0)+1
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_attempts',?)",(str(attempts),))
+        q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('reconcile_retry_at',?)",(str(now+_retry_delay(None,attempts)),))
+        q.db.commit()
+    if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
     if work and work['state']=='GENERATING':
         _save(q,row,'CLEANUP',now,remote=work['remote_name'],error='GENERATION_OUTCOME_UNKNOWN',attempts=work['attempts'])
         return 'GEMINI_RESULTADO_INCERTO'
@@ -308,6 +374,8 @@ def tick(q,now=None):
     except (OSError,ValueError): _save(q,row,'FAILED',now,error='VIDEO_UNAVAILABLE');return 'GEMINI_VIDEO_INDISPONIVEL'
     try:
         if not work or work['state']=='PENDING':
+            pending_remote=_pending_remote_files(q)
+            if pending_remote>=MAX_PENDING_REMOTE_FILES:return 'GEMINI_LIMPEZA_LIMITE'
             if digest(video)!=row['digest']:_save(q,row,'FAILED',now,error='DIGEST_CHANGED');return 'GEMINI_VIDEO_ALTERADO'
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',row['id']):_save(q,row,'FAILED',now,error='INVALID_CLIP_ID');return 'GEMINI_CLIPE_INVALIDO'
             display='cortalive-'+api.instance_id(q.home)+'-'+row['id']+'-'+row['digest'][:12]
@@ -335,7 +403,11 @@ def tick(q,now=None):
                     if e.code=='PAUSED':_save(q,row,'PENDING',now,error='PAUSED');return 'GEMINI_PAUSADO'
                     _save(q,row,'CANCELLED',now,error=e.code)
                     return 'GEMINI_CLIPE_INDISPONIVEL' if e.code=='CLIP_DELETED' else 'GEMINI_JA_ENVIADO'
-            if not remote.get('name') or not remote.get('uri'):_save(q,row,'FAILED',now,error='UPLOAD_RESPONSE_INVALID');return 'GEMINI_UPLOAD_INVALIDO'
+            if not remote.get('name'):_save(q,row,'FAILED',now,error='UPLOAD_RESPONSE_INVALID');return 'GEMINI_UPLOAD_INVALIDO'
+            if remote.get('state')=='FAILED':
+                _save(q,row,'CLEANUP',now,remote=remote['name'],error='FILE_PROCESSING_FAILED',attempts=(work['attempts'] if work else 0))
+                return 'GEMINI_VIDEO_FALHOU'
+            if not remote.get('uri'):_save(q,row,'FAILED',now,error='UPLOAD_RESPONSE_INVALID');return 'GEMINI_UPLOAD_INVALIDO'
             if not _current(q,row):
                 try: _delete_remote_event(q,row,remote['name'],cfg.get('model'),(work['attempts']+1 if work else 1),now)
                 except api.GeminiError: _save(q,row,'CLEANUP',now,remote=remote['name'],error='CLIP_DELETED');return 'GEMINI_CLIPE_INDISPONIVEL'
@@ -384,6 +456,11 @@ def tick(q,now=None):
             else:_save(q,row,'CANCELLED',now,error=e.code)
             return 'GEMINI_CLIPE_INDISPONIVEL' if e.code=='CLIP_DELETED' else 'GEMINI_JA_ENVIADO'
         attempts=(work['attempts']+1 if work else 1)
+        if e.code=='AUTH_OR_PERMISSION':
+            if remote:_save(q,row,'CLEANUP',now,remote=remote,error=error_code,attempts=attempts)
+            else:_save(q,row,'FAILED',now,error=error_code,attempts=attempts)
+            _block_authorization(q,project,now)
+            return 'GEMINI_AUTH_BLOQUEADA'
         if e.code=='RATE_LIMITED':
             delay=_retry_delay(e.retry_after,attempts);q.db.execute("INSERT OR REPLACE INTO gemini_meta VALUES('cooldown_until',?)",(str(now+delay),));q.db.commit()
             if remote and attempts<MAX_ATTEMPTS:_save(q,row,'INFER',now,remote=remote,retry=now+delay,attempts=attempts,error=e.code)
