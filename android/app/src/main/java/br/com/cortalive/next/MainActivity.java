@@ -89,11 +89,13 @@ public class MainActivity extends Activity {
  private String modeName(String choice){
    if("codespaces".equals(choice))return "Codespaces";
    if("pc".equals(choice))return "PC auxiliar";
+   if("vps".equals(choice))return "VPS Ubuntu";
    return "Termux";
  }
  private String endpoint(String choice){
    if("codespaces".equals(choice))return prefs().getString("codespaces","");
    if("pc".equals(choice))return prefs().getString("pc_address","");
+   if("vps".equals(choice))return prefs().getString("vps_address","");
    return TERMUX;
  }
  private void routeBackend(){
@@ -144,21 +146,24 @@ public class MainActivity extends Activity {
    startActivity(new Intent(this,CodespacesActivity.class));
  }
  private void editMotorAddress(String which){
-   final boolean cloud="codespaces".equals(which);
-   final String key=cloud?"codespaces":"pc_address";
+   final boolean cloud="codespaces".equals(which),vps="vps".equals(which);
+   final String key=cloud?"codespaces":(vps?"vps_address":"pc_address");
    final EditText field=addressInput(prefs().getString(key,""),
-        cloud?"https://meu-motor-8766.app.github.dev":"http://192.168.1.5:8766");
+        cloud?"https://meu-motor-8766.app.github.dev":(vps?"https://cortalive.example.com":"http://192.168.1.5:8766"));
    LinearLayout holder=new LinearLayout(this);
    holder.setOrientation(1);holder.setPadding(dp(16),dp(8),dp(16),dp(8));
    holder.addView(field,new LinearLayout.LayoutParams(-1,dp(56)));
-   new AlertDialog.Builder(this).setTitle(cloud?"Endereço do Codespaces":"Endereço do PC")
+   new AlertDialog.Builder(this).setTitle(cloud?"Endereço do Codespaces":(vps?"Endereço do VPS":"Endereço do PC"))
       .setView(holder).setNegativeButton("Cancelar",null)
       .setPositiveButton("Salvar",(d,w)->{
           String value=field.getText().toString().trim().replaceAll("/+$","");
           if(cloud&&!value.isEmpty()&&!(value.startsWith("https://")&&value.endsWith(".app.github.dev"))){
              Toast.makeText(this,"Use endereço HTTPS do Codespaces",Toast.LENGTH_LONG).show();return;
           }
-          if(!cloud&&!value.isEmpty()&&!value.matches("https?://[^/]+(:[0-9]+)?")){
+          if(vps&&!value.isEmpty()&&!value.matches("https://[^/@]+(:[0-9]+)?")){
+             Toast.makeText(this,"O VPS exige um endereço HTTPS sem caminho",Toast.LENGTH_LONG).show();return;
+          }
+          if(!cloud&&!vps&&!value.isEmpty()&&!value.matches("https?://[^/]+(:[0-9]+)?")){
              Toast.makeText(this,"Digite um endereço de PC válido",Toast.LENGTH_LONG).show();return;
           }
           prefs().edit().putString(key,value).apply();
@@ -203,6 +208,7 @@ public class MainActivity extends Activity {
    motorCard(panel,"Termux local","Principal · funciona neste celular","termux");
    motorCard(panel,"GitHub Codespaces","Nuvem · uso sob demanda","codespaces");
    motorCard(panel,"PC auxiliar","Computador autorizado · rede privada","pc");
+   motorCard(panel,"VPS Ubuntu","Servidor independente · HTTPS e chave próprios","vps");
    TextView quick=line("ACESSO RÁPIDO",12,accent);
    quick.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(quick);
    Button open=styledButton("☁ Codespaces dentro do CortaLive",true);
@@ -217,6 +223,10 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams small2=new LinearLayout.LayoutParams(-1,dp(48));
    small2.bottomMargin=dp(8);panel.addView(editPc,small2);
    editPc.setOnClickListener(v->editMotorAddress("pc"));
+   Button editVps=styledButton("Editar endereço do VPS",false);
+   LinearLayout.LayoutParams vpsBox=new LinearLayout.LayoutParams(-1,dp(48));
+   vpsBox.bottomMargin=dp(8);panel.addView(editVps,vpsBox);
+   editVps.setOnClickListener(v->editMotorAddress("vps"));
    Button test=styledButton("Testar conexão selecionada",false);
    LinearLayout.LayoutParams small3=new LinearLayout.LayoutParams(-1,dp(48));
    small3.bottomMargin=dp(8);panel.addView(test,small3);
@@ -256,7 +266,7 @@ public class MainActivity extends Activity {
  class Bridge {
   @JavascriptInterface public String backendName(){return backendName;}
   @JavascriptInterface public boolean isFallback(){return "Termux".equals(backendName);}
-  @JavascriptInterface public String rememberedStreams(){return prefs().getString("active_urls","[]");}
+  @JavascriptInterface public String rememberedStreams(){return prefs().getString("active_urls_"+preferred(),"[]");}
   @JavascriptInterface public void rememberActive(String json){
     if("Termux".equals(backendName) || json==null||json.length()>4000)return;
     try{
@@ -269,7 +279,7 @@ public class MainActivity extends Activity {
         String host=link.getHost().toLowerCase();
         if(!(host.endsWith(".youtube.com")||host.equals("youtube.com")||host.equals("youtu.be")||host.endsWith(".twitch.tv")||host.equals("twitch.tv")||host.equals("kick.com")||host.endsWith(".kick.com")||host.equals("tiktok.com")||host.endsWith(".tiktok.com")))return;
       }
-      prefs().edit().putString("active_urls",json).apply();
+      prefs().edit().putString("active_urls_"+preferred(),json).apply();
     }catch(Exception ignored){}
   }
   @JavascriptInterface public void backendUnavailable(){runOnUiThread(()->routeBackend());}
@@ -322,6 +332,8 @@ public class MainActivity extends Activity {
       "Nuvem • exige conexão e chave próprias",()->switchPreference("codespaces"),popup);
    addEngineOption(choices,"🖥️ Computador auxiliar",
       "Processamento no PC configurado",()->switchPreference("pc"),popup);
+   addEngineOption(choices,"☁️ VPS Ubuntu",
+      "Servidor independente · HTTPS e chave próprios",()->switchPreference("vps"),popup);
    choices.addView(line("CONTROLE DA NUVEM",12,accent));
    addEngineOption(choices,"☁ Abrir Codespaces dentro do app","Editor e instâncias dentro do CortaLive",()->openWebCodespaces(),popup);
    addEngineOption(choices,"Ligar Codespaces",

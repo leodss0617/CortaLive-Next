@@ -22,7 +22,7 @@ RESPONSE_SCHEMA={'type':'OBJECT','properties':{
 class GeminiError(RuntimeError):
  def __init__(self,code='INTEGRATION_UNAVAILABLE',retry_after=None,reason=None): super().__init__(code); self.code=code; self.retry_after=retry_after; self.reason=reason if reason in SAFE_404_REASONS else None
 
-def secret_path(home=None): return Path(home or (Path.home()/'.cortalive-publisher-local'))/'gemini-private.json'
+def secret_path(home=None): return Path(home or os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local'))) / 'gemini-private.json'
 def instance_id(home=None):
  p=Path(home or (Path.home()/'.cortalive-publisher-local'))/'gemini-instance-id';
  if p.parent.is_symlink():raise GeminiError('PRIVATE_CONFIG_PERMISSIONS')

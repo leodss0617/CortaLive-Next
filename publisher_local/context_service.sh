@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 BASE="$PWD"
-DIR="$HOME/.cortalive-publisher-local"
+DIR="${CORTALIVE_PUBLISHER_HOME:-$HOME/.cortalive-publisher-local}"
 mkdir -p "$DIR"
 case "$1" in
  start)
@@ -46,7 +46,7 @@ from pathlib import Path
 p=Path.home()/'.termux/boot/97-cortalive-context.sh'
 body=b"""#!/data/data/com.termux/files/usr/bin/bash
 set -eu
-DIR="$HOME/.cortalive-publisher-local"
+DIR="${CORTALIVE_PUBLISHER_HOME:-$HOME/.cortalive-publisher-local}"
 SCRIPT="$HOME/CortaLive-Publisher-Local/publisher_local/context_service.sh"
 [[ -f "$SCRIPT" && ! -e "$DIR/context.stop" ]] || exit 0
 bash "$SCRIPT" start

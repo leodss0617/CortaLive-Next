@@ -158,7 +158,11 @@ def run_capture(jid,engine):
     centers=set(range(len(completed)))
     all_seconds=sum(float(x['dur']) for x in completed)
     lastclip=all_seconds if completed else -999
-    failures=0;attempt=0;stopped=False;ended=False
+    failures=0;attempt=0;stopped=False;ended=False;storage_limited=False
+    from .disk_guard import minimum_free_space_available
+    try:min_free_gb=float(os.environ.get("CORTALIVE_MIN_FREE_GB","0"))
+    except ValueError:min_free_gb=0
+    def storage_available():return minimum_free_space_available(e.DATA,min_free_gb)
     if completed:
         save_timeline(folder,completed)
         e.logjob(jid,'RECONNECTING','Recuperando captura anterior',segment_count(completed),round(all_seconds,1))
@@ -200,6 +204,8 @@ def run_capture(jid,engine):
         return True
 
     while True:
+        if not storage_available():
+            storage_limited=True;break
         if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
             stopped=True;break
         attempt+=1
@@ -278,6 +284,8 @@ def run_capture(jid,engine):
                     # FFmpeg may need a few seconds to flush and close the last segment.
                     why='fonte de vídeo desconectada'
                     if time.monotonic()-last_bytes>15:break
+                if not storage_available():
+                    storage_limited=True;why='reserva mínima de espaço em disco atingida';break
                 if time.monotonic()-last_bytes>STALL_SECONDS:
                     why='nenhum dado novo na transmissão'
                     break
@@ -298,7 +306,7 @@ def run_capture(jid,engine):
                 # Failed attempts must not fill the disk with empty folders/logs.
                 try:shutil.rmtree(part)
                 except OSError:pass
-        if stopped:break
+        if stopped or storage_limited:break
         try:
             (folder/'last-reconnect.log').write_text('Interrupção de captura; nova tentativa automática\n',encoding='utf-8')
         except OSError:pass
@@ -321,13 +329,16 @@ def run_capture(jid,engine):
         if stopped:break
 
     # Finalize pending marks and high-confidence candidates from any recovered segment.
-    if completed:
+    if completed and not storage_limited:
         try:e.render_pending_marks(jid,completed,final=True)
         except Exception as exc:(folder/'render.log').open('a').write(str(exc)+'\n')
         if all_seconds>=90 and not e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip,final=True)
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
-    if stopped:
+    if storage_limited:
+        state='FAILED';message=f'Captura pausada: reserva de espaço em disco atingida • {count} cortes salvos'
+        e.exe('UPDATE channel_streams SET state="ERROR",updated=? WHERE job_id=?',(time.time(),jid))
+    elif stopped:
         state='STOPPED';message=f'Parado por você • {count} cortes salvos'
     elif ended:
         state='DONE';message=f'Transmissão encerrada • {count} cortes salvos'

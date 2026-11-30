@@ -351,6 +351,11 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with RENDER_LOCK, heavy_work_slot(DATA/'heavy-work.lock', blocking=True):
+        from .disk_guard import minimum_free_space_available
+        try:min_free_gb=float(os.environ.get("CORTALIVE_MIN_FREE_GB","0"))
+        except ValueError:min_free_gb=0
+        if not minimum_free_space_available(DATA,min_free_gb):
+            raise RuntimeError('Reserva mínima de espaço em disco atingida')
         if cancel_event is not None and cancel_event.is_set():return None
         cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
@@ -669,7 +674,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not hmac.compare_digest(str(b.get('key','')),KEY):return self.out(401,{'error':'Chave incorreta'})
             payload=b'{"ok":true}'
             self.send_response(200);self.send_header('Content-Type','application/json')
-            self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/')
+            secure='; Secure' if self.headers.get('X-Forwarded-Proto','').lower()=='https' else ''
+            self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/'+secure)
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
         if path=='/api/resource-mode':

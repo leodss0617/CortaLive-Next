@@ -13,8 +13,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-SOURCE=Path.home()/'.cortalive-termux'
-HOME=Path.home()/'.cortalive-publisher-local'
+SOURCE=Path(os.environ.get('CORTALIVE_DATA',str(Path.home()/'.cortalive-termux')))
+HOME=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
 
 def connect_source(source):
     db=sqlite3.connect((source/'next.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
