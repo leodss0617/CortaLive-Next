@@ -529,6 +529,15 @@ class PublicationUITests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
             db.execute('DELETE FROM clips WHERE id=?',(self.ident,))
         self.assertEqual(ui_api.listing()['clips'],[])
+    def test_delete_review_persists_hybrid_tombstone_before_sync(self):
+        ui_api.delete_local(self.ident)
+        from publisher_local.hybrid_sync import HybridOutbox
+        outbox=HybridOutbox(self.home/'queue.sqlite3')
+        try:
+            pending=outbox.pending(now=time.time()+1)
+            self.assertEqual([row['action'] for row in pending],['DELETE'])
+            self.assertEqual(pending[0]['clip_id'],self.ident)
+        finally:outbox.close()
     def test_delete_review_clears_cached_transcript(self):
         q=Queue(self.home,self.source)
         q.db.execute('CREATE TABLE publication_transcripts(clip_id TEXT PRIMARY KEY,digest TEXT,text TEXT)')

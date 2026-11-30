@@ -15,8 +15,10 @@ class FailoverTests(unittest.TestCase):
   self.assertIn('modeName(preferred())',java)
   self.assertIn('return TERMUX',java)
   self.assertIn('rememberPairing(String key)',java)
-  self.assertIn('key_"+preferred()',java)
+  self.assertIn('key_"+pairingProfile()',java)
   self.assertNotIn('new String[]{"pc","termux","codespaces"}',java)
+  self.assertIn('addEngineOption(choices,"🔀 Híbrido Termux + VPS"',java)
+  self.assertIn('return TERMUX',java)
  def test_local_server_keeps_key(self):
   bash=(ROOT/'scripts/termux-server.sh').read_text()
   self.assertIn('127.0.0.1',bash)

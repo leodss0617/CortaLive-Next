@@ -681,8 +681,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.7.5','renderer':'stable-corner-crop-v275'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.0','renderer':'stable-corner-crop-v275'})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        hybrid_match=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
+        if hybrid_match:
+            try:
+                from publisher_local.hybrid_remote import HybridRemoteStore
+                store=HybridRemoteStore(DATA)
+                try:item=store.get(hybrid_match.group(1))
+                finally:store.close()
+                if not item:return self.out(404,{'error':'Candidato híbrido não encontrado'})
+                if item['state']=='DELETED':return self.out(410,{'clip_id':item['clip_id'],'state':'DELETED'})
+                result={'clip_id':item['clip_id'],'digest':item['source_digest'],'revision':item['revision'],'state':'QUEUED','analysis':None}
+                try:
+                    from publisher_local.queue_local import Queue
+                    q=Queue()
+                    try:
+                        q.scan()
+                        if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
+                            row=q.db.execute("SELECT state,result_json,error_code FROM gemini_work WHERE clip_id=? AND digest=? ORDER BY updated DESC LIMIT 1",(item['clip_id'],item['digest'])).fetchone()
+                            if row:
+                                result['state']=row['state']
+                                if row['state']=='DONE' and row['result_json']:
+                                    try:result['analysis']=json.loads(row['result_json'])
+                                    except (ValueError,TypeError):result['analysis']=None
+                                elif row['state']=='FAILED':result['error_code']=row['error_code']
+                    finally:q.db.close()
+                except (OSError,sqlite3.Error,ValueError):pass
+                return self.out(200,result)
+            except (OSError,sqlite3.Error):return self.out(503,{'error':'Estado híbrido indisponível'})
+        if path=='/api/hybrid/status':
+            if self.client_address[0] not in ('127.0.0.1','::1'):
+                return self.out(403,{'error':'Estado híbrido disponível somente no Termux local'})
+            from publisher_local.hybrid_client import load_config
+            from publisher_local.hybrid_sync import HybridOutbox
+            from publisher_local.ui_api import HOME
+            config=load_config(HOME)
+            outbox=HybridOutbox(HOME/'queue.sqlite3')
+            try:sync=outbox.summary()
+            finally:outbox.close()
+            return self.out(200,{'enabled':config.get('enabled') is True,'media_consent':config.get('media_consent') is True,'sync':sync})
         if path in ('/api/publisher/status','/api/publisher/options','/api/publisher/gemini'):
             return self.publisher_request(path)
         if path=='/api/clip-series':
@@ -694,7 +732,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception:links=[]
             return self.out(200, {'series': history(rows,links)})
         if path=='/api/status':
-            jobs=qry('SELECT * FROM jobs ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry('SELECT * FROM clips ORDER BY created DESC LIMIT 50')
+            jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:
                 job['camera']=layout.get(job['id'],'auto')
@@ -716,7 +754,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for clip in clips:
                         if clip['id'] in suggestions:clip['suggested_title']=suggestions[clip['id']]
             except (ImportError, OSError, sqlite3.Error, ValueError):pass
-            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot(),'resource_mode':RESOURCE_MODE.snapshot()})
+            hybrid_status={'enabled':False,'media_consent':False,'sync':{'pending_analysis':0,'pending_deletions':0,'failed':0}}
+            if self.client_address[0] in ('127.0.0.1','::1'):
+                try:
+                    from publisher_local.hybrid_client import load_config
+                    from publisher_local.hybrid_sync import HybridOutbox
+                    from publisher_local.ui_api import HOME
+                    cfg=load_config(HOME);outbox=HybridOutbox(HOME/'queue.sqlite3')
+                    try:summary=outbox.summary()
+                    finally:outbox.close()
+                    hybrid_status={'enabled':cfg.get('enabled') is True,'media_consent':cfg.get('media_consent') is True,'sync':summary}
+                except (OSError,sqlite3.Error,ValueError):pass
+            return self.out(200,{'jobs':jobs,'clips':clips,'marks':marks,'channels':channels,'engine_online':True,'channel_detection':{'provider':'yt-dlp','verified_platforms':[],'status':'experimental','message':'Detecção depende do extrator e não foi validada com credenciais/API real.'},'total_clips':len(clips),'max_streams':MAX_STREAMS,'active_captures':min(MAX_STREAMS,active_count),'render':__import__('core.render_queue_v28',fromlist=['snapshot']).snapshot(),'resource_mode':RESOURCE_MODE.snapshot(),'hybrid':hybrid_status})
         if path=='/api/channels':
             return self.out(200,{'channels':channel_monitor().list(),'engine_online':True,'max_streams':MAX_STREAMS})
         if path=='/api/codespaces/status':
@@ -725,7 +774,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(403,{'error':'Controle do Codespaces permitido apenas no Termux local'})
             return self.out(200,cs.state())
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/video',path):
-            cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
+            cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=? AND coalesce(source_platform,\'\')<>\'hybrid\'',(cid,),True)
             if not c:return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})
@@ -761,6 +810,66 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
     def do_POST(self):
         path=urlsplit(self.path).path
+        hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
+        hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
+        if hybrid_upload or hybrid_delete:
+            if not self.auth():return self.out(401,{'error':'Não autenticado'})
+            if self.headers.get('X-CortaLive-Hybrid-Protocol')!='1':
+                return self.out(400,{'error':'Versão do protocolo híbrido incompatível'})
+            if hybrid_delete:
+                from publisher_local.hybrid_remote import HybridRemoteStore
+                ident=hybrid_delete.group(1);store=HybridRemoteStore(DATA)
+                try:
+                    item=store.get(ident)
+                    if not item:return self.out(404,{'error':'Candidato híbrido não encontrado'})
+                    if item.get('state')=='DELETED':return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
+                    source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
+                    if not source_clip or source_clip.get('source_platform')!='hybrid' or not source_clip.get('filename','').startswith('hybrid-'+ident+'-'):
+                        return self.out(404,{'error':'Candidato híbrido não encontrado'})
+                    store.tombstone(ident)
+                finally:store.close()
+                try:
+                    from publisher_local import ui_api
+                    result=ui_api.delete_local(ident)
+                    return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':result.get('ok') is True})
+                except ValueError as e:return self.out(409,{'error':str(e)[:160]})
+                except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+            if self.headers.get('X-CortaLive-Media-Consent')!='yes':
+                return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if size<1 or size>32*1024*1024:raise ValueError('Proxy fora do limite')
+                if self.headers.get('Content-Type','').split(';',1)[0].strip().lower()!='video/mp4':
+                    raise ValueError('Formato de proxy inválido')
+                from core.disk_guard import minimum_free_gb_from_environment,minimum_free_space_available
+                reserve=minimum_free_gb_from_environment(os.environ.get('CORTALIVE_MIN_FREE_GB','5'))
+                if not minimum_free_space_available(DATA,reserve):
+                    return self.out(507,{'error':'Espaço livre abaixo da reserva do VPS; proxy não recebido'})
+                digest_header=self.headers.get('X-CortaLive-Digest','')
+                source_digest=self.headers.get('X-CortaLive-Source-Digest','')
+                revision=int(self.headers.get('X-CortaLive-Revision','0'))
+                import base64
+                raw=self.headers.get('X-CortaLive-Metadata','')
+                if len(raw)>6000:raise ValueError('Metadados fora do limite')
+                metadata=json.loads(base64.urlsafe_b64decode(raw+'='*((-len(raw))%4)).decode('utf-8'))
+                if not re.fullmatch(r'[a-f0-9]{64}',source_digest) or metadata.get('source_digest')!=source_digest:
+                    raise ValueError('Hash da mídia de origem inválido')
+                media=bytearray()
+                remaining=size
+                while remaining:
+                    block=self.rfile.read(min(256*1024,remaining))
+                    if not block:raise ValueError('Upload interrompido')
+                    media.extend(block);remaining-=len(block)
+                from publisher_local.hybrid_remote import HybridRemoteStore,register_source_clip
+                store=HybridRemoteStore(DATA)
+                try:
+                    item=store.accept_candidate(hybrid_upload.group(1),media,digest_header,revision,metadata)
+                    if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
+                    source=register_source_clip(DATA,hybrid_upload.group(1),item)
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                finally:store.close()
+            except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:return self.out(400,{'error':str(e)[:180]})
+            except (OSError,sqlite3.Error):return self.out(503,{'error':'Não foi possível persistir o proxy'})
         try:b=self.body()
         except Exception:return self.out(400,{'error':'JSON inválido'})
         if path=='/api/login':
@@ -774,6 +883,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/api/resource-mode':
             try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
             except ValueError as e:return self.out(400,{'error':str(e)})
+        if path=='/api/hybrid/retry-deletions':
+            if self.client_address[0] not in ('127.0.0.1','::1'):
+                return self.out(403,{'error':'Sincronização híbrida disponível somente no Termux local'})
+            from publisher_local.hybrid_sync import HybridOutbox
+            from publisher_local.ui_api import HOME
+            outbox=HybridOutbox(HOME/'queue.sqlite3')
+            try:count=outbox.retry_failed_deletions()
+            finally:outbox.close()
+            return self.out(200,{'retried':count})
+        if path=='/api/hybrid/config':
+            if self.client_address[0] not in ('127.0.0.1','::1'):
+                return self.out(403,{'error':'Configuração híbrida disponível somente no Termux local'})
+            from publisher_local.hybrid_client import save_config
+            from publisher_local.ui_api import HOME
+            try:
+                result=save_config(HOME,b.get('endpoint'),b.get('token'),b.get('enabled'),b.get('media_consent'))
+                return self.out(200,result)
+            except ValueError as e:return self.out(400,{'error':str(e)[:180]})
         if path.startswith('/api/publisher/'):return self.publisher_request(path,b)
         if path=='/api/channels':
             try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))

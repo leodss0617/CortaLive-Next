@@ -20,6 +20,33 @@ class GeminiWorkerTests(unittest.TestCase):
  def response(self):
   value={'titles':['Título recomendado número um','Outro título recomendado','Terceira opção contextual'],'best_title_index':0,'caption':'Legenda factual','hashtags':['#Games','#Live','#Clipes','#Reacao','#Momento'],'description':'Resumo factual','quality_score':88,'engagement_score':72,'category':'games','main_subject':'corrida','summary':'Uma corrida aparece.','start_seconds':2,'end_seconds':80,'cut_incomplete':False,'speaker_distinction':'uncertain','evidence':[{'start_seconds':3,'end_seconds':5,'text':'Início da corrida','confidence':0.9},{'start_seconds':77,'end_seconds':79,'text':'Fim da corrida','confidence':0.9}],'continuity_candidate_ids':[],'continuity_confidence':0.0,'continuity_reason':'Sem candidatos enviados'}
   return {'candidates':[{'content':{'parts':[{'text':json.dumps(value,ensure_ascii=False)}]}}],'usageMetadata':{'promptTokenCount':12000,'candidatesTokenCount':400}}
+ def test_hybrid_pending_candidate_defers_local_gemini_until_remote_fallback(self):
+  from publisher_local.hybrid_client import save_config
+  from publisher_local.hybrid_sync import HybridOutbox
+  worker.init(self.q)
+  self.enable()
+  save_config(self.home,"https://hybrid.example.com","x"*20,True,True)
+  ident="a"*32
+  video=self.source/'clips'/'b.mp4';video.write_bytes(b"hybrid-video")
+  sha=digest(video)
+  self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created,state,source_name) VALUES(?,?,?,95,90,'caption',1,'REVIEW','Streamer')",(ident,'b.mp4',sha))
+  self.q.db.execute("DELETE FROM clips WHERE id='clip-a'")
+  self.q.db.commit()
+  with contextlib.closing(sqlite3.connect(self.source/'next.sqlite3')) as db, db:
+   db.execute("ALTER TABLE clips ADD COLUMN filename TEXT")
+   db.execute("ALTER TABLE clips ADD COLUMN title TEXT")
+   db.execute("ALTER TABLE clips ADD COLUMN score REAL")
+   db.execute("ALTER TABLE clips ADD COLUMN duration REAL")
+   db.execute("ALTER TABLE clips ADD COLUMN created REAL")
+   db.execute("ALTER TABLE clips ADD COLUMN source_name TEXT")
+   db.execute("UPDATE clips SET filename='a.mp4',title='a',score=95,duration=90,created=1,source_name='s' WHERE id='clip-a'")
+   db.execute("INSERT INTO clips VALUES(?,?,?,?,?,?,?)",(ident,'b.mp4','b',95,90,1,'Streamer'))
+  outbox=HybridOutbox(self.home/'queue.sqlite3')
+  outbox.enqueue_candidate(ident,sha,{"filename":"b.mp4","media_consent":True},now=1)
+  outbox.close()
+  with patch.object(api,'upload_video') as upload,patch.object(worker,'_reconcile'):
+   self.assertEqual(worker.tick(self.q,now=time.time()),'GEMINI_SEM_PENDENCIAS')
+   upload.assert_not_called()
  def test_reconcile_deletes_only_this_install_orphan_files(self):
   worker.init(self.q); ident='a'*32
   with patch.object(api,'instance_id',return_value=ident),patch.object(api,'list_files',return_value=[

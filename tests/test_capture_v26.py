@@ -27,6 +27,6 @@ class CaptureRecoveryTests(unittest.TestCase):
  def test_device_specific_pairing(self):
   root=Path(__file__).resolve().parents[1]
   src=(root/"android/app/src/main/java/br/com/cortalive/next/MainActivity.java").read_text()
-  self.assertIn('key_"+preferred()',src)
+  self.assertIn('key_"+pairingProfile()',src)
   self.assertIn('rememberPairing(String key)',src)
 if __name__=="__main__":unittest.main()

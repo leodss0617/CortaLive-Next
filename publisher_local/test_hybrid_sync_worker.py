@@ -1,0 +1,112 @@
+import hashlib
+import http.server
+import json
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from publisher_local.queue_local import Queue
+from publisher_local.hybrid_client import HybridClient, save_config
+from publisher_local.hybrid_sync import HybridOutbox
+from publisher_local.hybrid_sync_worker import sync_once
+
+
+class HybridSyncWorkerTests(unittest.TestCase):
+    def test_disabled_analysis_still_propagates_pending_deletion(self):
+        temp=tempfile.TemporaryDirectory()
+        root=Path(temp.name);home=root/"queue";source=root/"source"
+        source.mkdir();q=Queue(home,source)
+        from publisher_local.hybrid_sync import HybridOutbox
+        outbox=HybridOutbox(home/"queue.sqlite3");ident="c"*32
+        outbox.tombstone(ident,now=1)
+        save_config(home,"https://vps.example.com","private-pairing-token",False,False)
+        class DeleteClient:
+            deleted=[]
+            def delete_candidate(self,clip_id):
+                self.deleted.append(clip_id);return {"state":"DELETED"}
+        client=DeleteClient()
+        try:
+            result=sync_once(q,client,now=2)
+            self.assertEqual(result,"HYBRID_DELETE_SYNCED")
+            self.assertEqual(client.deleted,[ident])
+            self.assertEqual(outbox.pending(now=3),[])
+        finally:
+            outbox.close();q.db.close();temp.cleanup()
+
+    def test_missing_ffmpeg_never_uploads_original_source(self):
+        import unittest.mock
+        from publisher_local.hybrid_sync_worker import _proxy
+        from publisher_local.hybrid_sync import HybridOutbox
+        temp=tempfile.TemporaryDirectory()
+        root=Path(temp.name);home=root/"queue";source=root/"source"
+        source.mkdir();original=source/"original.mp4";original.write_bytes(b"small original media")
+        q=Queue(home,source)
+        outbox=HybridOutbox(home/"queue.sqlite3")
+        event={"event_id":"b"*32}
+        try:
+            with unittest.mock.patch("publisher_local.hybrid_sync_worker.shutil.which",return_value=None):
+                with self.assertRaisesRegex(ValueError,"FFmpeg indisponível"):
+                    _proxy(q,event,original)
+        finally:
+            outbox.close();q.db.close();temp.cleanup()
+
+    def test_upload_then_poll_applies_same_clip_analysis_without_duplicate(self):
+        state={"source_digest":"","revision":0,"uploads":0}
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body=self.rfile.read(int(self.headers["Content-Length"]))
+                state["uploads"]+=1
+                state["source_digest"]=self.headers["X-CortaLive-Source-Digest"]
+                state["revision"]=int(self.headers["X-CortaLive-Revision"])
+                payload=json.dumps({"clip_id":"a"*32,"digest":state["source_digest"],
+                    "revision":state["revision"],"state":"QUEUED"}).encode()
+                self.send_response(202);self.send_header("Content-Length",str(len(payload)))
+                self.end_headers();self.wfile.write(payload)
+            def do_GET(self):
+                payload=json.dumps({"clip_id":"a"*32,"digest":state["source_digest"],
+                  "revision":state["revision"],"state":"DONE",
+                  "analysis":{"summary":"evidência observável","titles":["Reação ao lance"]}}).encode()
+                self.send_response(200);self.send_header("Content-Length",str(len(payload)))
+                self.end_headers();self.wfile.write(payload)
+            def log_message(self,*args):pass
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Server)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        temp=tempfile.TemporaryDirectory()
+        root=Path(temp.name);home=root/"queue";source=root/"source";(source/"clips").mkdir(parents=True)
+        clip=b"synthetic source clip"
+        (source/"clips"/"a.mp4").write_bytes(clip)
+        db=sqlite3.connect(source/"next.sqlite3")
+        db.execute("CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,created REAL,source_name TEXT)")
+        digest=hashlib.sha256(clip).hexdigest()
+        ident="a"*32
+        db.execute("INSERT INTO clips VALUES(?,?,?,?,?,?,?)",(ident,"a.mp4","Título",92,90,time.time()+1,"Streamer"))
+        db.commit();db.close()
+        q=Queue(home,source);q.scan()
+        save_config(home,f"http://127.0.0.1:{server.server_port}","private-pairing-token",True,True)
+        outbox=HybridOutbox(home/"queue.sqlite3")
+        outbox.enqueue_candidate(ident,digest,{"filename":"a.mp4","title":"Título",
+          "score":92,"duration":90,"source_name":"Streamer","media_consent":True},now=1)
+        client=HybridClient(f"http://127.0.0.1:{server.server_port}","private-pairing-token")
+        try:
+            from types import SimpleNamespace
+            import unittest.mock
+            def fake_ffmpeg(command,**kwargs):
+                Path(command[-1]).write_bytes(b"synthetic low-resolution audiovisual proxy")
+                return SimpleNamespace(returncode=0)
+            with unittest.mock.patch("publisher_local.hybrid_sync_worker.subprocess.run",side_effect=fake_ffmpeg):
+                first=sync_once(q,client,now=2)
+            self.assertEqual(first,"HYBRID_UPLOAD_SENT")
+            second=sync_once(q,client,now=32)
+            self.assertEqual(second,"HYBRID_ANALYSIS_UPDATED")
+            self.assertEqual(state["uploads"],1)
+            row=q.db.execute("SELECT state,result_json FROM gemini_work WHERE clip_id=?",(ident,)).fetchone()
+            self.assertEqual(row["state"],"DONE")
+            self.assertIn("evidência observável",row["result_json"])
+        finally:
+            outbox.close();q.db.close();server.shutdown();server.server_close();thread.join(timeout=2);temp.cleanup()
+
+
+if __name__=="__main__":unittest.main()

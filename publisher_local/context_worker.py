@@ -182,6 +182,11 @@ def tick(q,now=None):
     q.scan()
     migrate_visual(q)
     retry_old_empty_results(q)
+    try:
+        from publisher_local.hybrid_sync_worker import sync_once as hybrid_tick
+        hybrid=hybrid_tick(q,now=now)
+    except (OSError,sqlite3.Error,ValueError):
+        hybrid='HYBRID_RETRY_QUEUED'
     from publisher_local.gemini_worker import tick as gemini_tick
     gemini=gemini_tick(q,now)
     if gemini in ('GEMINI_VIDEO_ENVIADO','GEMINI_VIDEO_RECUPERADO','GEMINI_VIDEO_PRONTO',

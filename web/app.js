@@ -202,9 +202,11 @@ async function deleteLocalClip(id,sent=false){
  if(!confirm(sent?'Excluir o arquivo do celular e remover este item do histórico? O vídeo no TikTok será mantido.':'Excluir definitivamente o clipe do celular e da fila de publicação? Vídeos já publicados no TikTok serão mantidos.'))return false;
  try{
   await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
+  let managedCopiesRemoved=true;
+  try{if(window.CortaLiveAndroid?.deleteManagedCopies)managedCopiesRemoved=window.CortaLiveAndroid.deleteManagedCopies(id)!==false}catch(e){managedCopiesRemoved=false}
   pubThumbs.delete(id);pubRows=pubRows.filter(r=>r.id!==id);pubSignature='';st.clipFingerprint='';
   if(['publisher','sent'].includes(st.tab)){closePublisherReview();pubRenderRows();await loadPublisher()}
-  await refresh();notify('Clipe excluído do celular.');return true;
+  await refresh();notify(managedCopiesRemoved?'Clipe e cópias gerenciadas excluídos.':'Clipe excluído; uma cópia registrada no Downloads não pôde ser removida.');return true;
  }catch(e){notify(e.message,true);return false}
 }
 async function loadPublisher(){
@@ -538,6 +540,20 @@ async function resumeIfFallback(data){
  if(urls.length){notify('Termux: retomando '+urls.length+' live(s) do computador.');st.jobFingerprint='';setTimeout(refresh,1200);}
 }
 function update(data){st.snapshot=data;
+ const hybrid=data.hybrid||{},sync=hybrid.sync||{},hybridNotice=by('hybridNotice');
+ if(hybridNotice){
+  const active=(window.CortaLiveAndroid?.backendName?.()||'')==='Híbrido Termux + VPS';
+  if(active){
+   hybridNotice.replaceChildren(el('span',hybrid.enabled
+    ?'Modo híbrido ativo · Termux captura e renderiza · VPS analisa em paralelo · '+Number(sync.pending_analysis||0)+' análise(s) e '+Number(sync.pending_deletions||0)+' exclusão(ões) aguardando sincronização'+(Number(sync.failed||0)?' · '+Number(sync.failed)+' falha(s) registrada(s)':'')
+    :'Modo híbrido selecionado · configure e autorize o envio nas opções de Motores.'+(Number(sync.pending_deletions||0)?' · '+Number(sync.pending_deletions)+' exclusão(ões) ainda aguardando VPS':' ')));
+   if(Number(sync.pending_deletions||0)>0&&Number(sync.failed||0)>0){
+    const retry=btn('Tentar exclusões pendentes','btn',async()=>{retry.disabled=true;try{await api('/api/hybrid/retry-deletions','POST',{});await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
+    hybridNotice.append(retry);
+   }
+   hybridNotice.classList.remove('hidden');
+  }else hybridNotice.classList.add('hidden');
+ }
  try{
   if(window.CortaLiveAndroid?.rememberActive&&!window.CortaLiveAndroid.isFallback()){
     window.CortaLiveAndroid.rememberActive(JSON.stringify((data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).map(j=>j.url).slice(0,3)));

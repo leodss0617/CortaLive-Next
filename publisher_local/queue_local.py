@@ -119,6 +119,29 @@ class Queue:
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (row['id'],row['filename'],sha,row['score'],row['duration'],caption,row['created'],name))
         self.db.commit()
+        try:
+            from publisher_local.hybrid_client import load_config
+            from publisher_local.hybrid_sync import HybridOutbox
+            if load_config(self.home).get('enabled') is True:
+                by_id={row['id']:row for row in rows}
+                outbox=HybridOutbox(self.home/'queue.sqlite3')
+                try:
+                    for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,created FROM clips WHERE state IN ('REVIEW','READY')"):
+                        source_row=by_id.get(clip['id'])
+                        if not source_row:continue
+                        payload={'filename':clip['filename'],'title':str(source_row.get('title') or clip['caption']).strip()[:180],
+                            'score':float(clip['score']),'duration':float(clip['duration']),
+                            'source_name':str(clip['source_name'] or source_row.get('source_name') or '')[:70],
+                            'transcript':str(source_row.get('transcript') or '')[:5000],
+                            'source_job_id':str(source_row.get('job_id') or '')[:160],
+                            'sequence_start':source_row.get('sequence_start'),
+                            'sequence_connection':str(source_row.get('sequence_connection') or '')[:100],
+                            'media_consent':True}
+                        outbox.enqueue_candidate(clip['id'],clip['digest'],payload,now=time.time())
+                finally:outbox.close()
+        except (OSError,sqlite3.Error,ValueError,TypeError):
+            # Capture and render remain independent of the optional VPS sync.
+            pass
     def rows(self):
         return self.db.execute('SELECT * FROM clips ORDER BY score DESC,created ASC').fetchall()
     def approve(self,ident):

@@ -120,6 +120,10 @@ def delete_local(ident):
             sub=q.db.execute('SELECT state FROM zernio_submissions WHERE clip_id=?',(ident,)).fetchone()
             if sub and sub['state'] in ('HOLD','SUBMITTED'):
                 raise ValueError('Envio ainda não confirmado. Aguarde ou confira o Zernio antes de excluir.')
+            from publisher_local.hybrid_sync import HybridOutbox
+            outbox=HybridOutbox(q.home/'queue.sqlite3')
+            try:outbox.tombstone(ident)
+            finally:outbox.close()
             local=q.db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
             with contextlib.closing(sqlite3.connect((q.source/'next.sqlite3').resolve().as_uri()+'?mode=rw',uri=True,timeout=8)) as src:
                 src.row_factory=sqlite3.Row
@@ -343,7 +347,13 @@ def listing():
             from core.clip_series import read_history,title_map,caption_for_series
             init_sequence_links(q.db)
             series_titles=title_map(read_history(source,accepted_sequence_links()))
-        visible=[dict(r) for r in rows if r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT')]
+        hybrid_ids=set()
+        if (q.source/'hybrid.sqlite3').is_file():
+            try:
+                with contextlib.closing(sqlite3.connect((q.source/'hybrid.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as hybrid:
+                    hybrid_ids={r[0] for r in hybrid.execute("SELECT clip_id FROM hybrid_candidates WHERE state<>'DELETED'")}
+            except sqlite3.Error:hybrid_ids=set()
+        visible=[dict(r) for r in rows if r['id'] not in hybrid_ids and (r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT'))]
         for row in visible:
             raw=row.pop('payload',None)
             try:payload=json.loads(raw or '{}')
@@ -532,6 +542,10 @@ def enqueue(ident,b):
         q=Queue()
         try:
             init_submissions(q.db)
+            with contextlib.closing(connect_source(q.source)) as source:
+                columns={x[1] for x in source.execute('PRAGMA table_info(clips)')}
+                if 'source_platform' in columns and source.execute("SELECT 1 FROM clips WHERE id=? AND source_platform='hybrid'",(ident,)).fetchone():
+                    raise ValueError('Candidato híbrido é analisado pela VPS e não pode ser publicado por este motor.')
             r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
             if not r:raise ValueError('Clipe não encontrado.')
             if not audio_ready(q,ident,r['digest']):

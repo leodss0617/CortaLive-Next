@@ -287,8 +287,17 @@ def tick(q,now=None):
     try:_reconcile(q,q.home,now)
     except api.GeminiError:return 'GEMINI_RECONCILIACAO_PENDENTE'
     if (q.home/'context.stop').exists():return 'GEMINI_PAUSADO'
+    hybrid_active={}
+    try:
+        from publisher_local.hybrid_client import load_config
+        if load_config(q.home).get('enabled') and q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hybrid_current'").fetchone():
+            hybrid_active={r['clip_id']:r['state'] for r in q.db.execute(
+                "SELECT c.clip_id,e.state FROM hybrid_current c JOIN hybrid_events e ON e.event_id=c.event_id")}
+    except (OSError,sqlite3.Error,ValueError):hybrid_active={}
     row=None; work=None
     for candidate in rows:
+        if hybrid_active.get(candidate['id']) in ('PENDING','RETRY','IN_FLIGHT','SENT'):
+            continue
         old=q.db.execute('SELECT * FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(candidate['id'],candidate['digest'],VERSION)).fetchone()
         if old and old['state'] in ('DONE','FAILED'):continue
         if old and old['retry_at']>now:continue

@@ -53,6 +53,19 @@ class TestLocalQueue(unittest.TestCase):
         self.q.scan()
         self.q.scan()
         self.assertEqual(len(self.q.rows()),1)
+    def test_hybrid_candidate_enters_outbox_only_after_explicit_media_consent(self):
+        from publisher_local.hybrid_client import save_config
+        from publisher_local.hybrid_sync import HybridOutbox
+        save_config(self.home,"http://127.0.0.1:8766","x"*20,True,True)
+        self.add("a"*32,data=b"candidate-video")
+        self.q.scan()
+        outbox=HybridOutbox(self.home/"queue.sqlite3")
+        try:
+            pending=outbox.pending(now=time.time()+1)
+            self.assertEqual(len(pending),1)
+            self.assertEqual(pending[0]["clip_id"],"a"*32)
+        finally:outbox.close()
+
     def test_requires_approval(self):
         self.add('one')
         self.q.scan()
