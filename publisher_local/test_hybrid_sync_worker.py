@@ -96,7 +96,8 @@ class HybridSyncWorkerTests(unittest.TestCase):
             def fake_ffmpeg(command,**kwargs):
                 Path(command[-1]).write_bytes(b"synthetic low-resolution audiovisual proxy")
                 return SimpleNamespace(returncode=0)
-            with unittest.mock.patch("publisher_local.hybrid_sync_worker.subprocess.run",side_effect=fake_ffmpeg):
+            with unittest.mock.patch("publisher_local.hybrid_sync_worker.shutil.which",return_value="/synthetic/ffmpeg"), \
+                 unittest.mock.patch("publisher_local.hybrid_sync_worker.subprocess.run",side_effect=fake_ffmpeg):
                 first=sync_once(q,client,now=2)
             self.assertEqual(first,"HYBRID_UPLOAD_SENT")
             second=sync_once(q,client,now=32)
