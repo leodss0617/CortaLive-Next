@@ -209,6 +209,18 @@ class HybridOutbox:
         ).fetchall()
         return [dict(row) for row in rows]
 
+
+    def defer_in_flight(self, event_id, now=None, poll_after=30):
+        """Release a lease without spending a retry while local output is still pending."""
+        now=time.time() if now is None else float(now)
+        delay=max(5,min(600,int(poll_after)))
+        with self.db:
+            return self.db.execute(
+                "UPDATE hybrid_events SET state='RETRY',attempts=MAX(0,attempts-1),next_attempt=?,updated=?,lease_until=0 "
+                "WHERE event_id=? AND state='IN_FLIGHT'",
+                (now+delay,now,event_id),
+            ).rowcount==1
+
     def mark_sent(self, event_id, now=None, poll_after=30):
         now = time.time() if now is None else float(now)
         delay = max(5, min(600, int(poll_after)))

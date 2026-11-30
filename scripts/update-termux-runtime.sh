@@ -29,6 +29,7 @@ STOP_ATTEMPTED=0
 INSTALLED=0
 PUBLISHER_INSTALLED=0
 PUBLISHER_ENABLED=0
+ENGINE_WAS_ACTIVE=0
 CONTEXT_WAS_ACTIVE=0
 CONTEXT_WAS_PAUSED=0
 
@@ -42,7 +43,7 @@ cleanup() {
     if (( INSTALLED )) && [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
       python "$RUNTIME_SYNC" rollback "$LIVE" "$BACKUP" || true
     fi
-    bash "$LIVE/scripts/termux-server.sh" start || true
+    if (( ENGINE_WAS_ACTIVE )); then bash "$LIVE/scripts/termux-server.sh" start || true; fi
     if (( CONTEXT_WAS_ACTIVE && PUBLISHER_ENABLED && ! CONTEXT_WAS_PAUSED )); then
       bash "$PUBLISHER/publisher_local/context_service.sh" start || true
     fi
@@ -75,6 +76,9 @@ print("\n".join(runpy.run_path(sys.argv[1])["RUNTIME_FILES"]))
 PY
 )
 [[ ${#RUNTIME_FILES[@]} -gt 0 ]] || die "manifesto do runtime vazio."
+while IFS= read -r line; do
+  [[ "$line" == *python* && "$line" == *core.engine* ]] && ENGINE_WAS_ACTIVE=1
+done < <(ps -A -o args= 2>/dev/null || true)
 if (( LOCAL_CLEAN )); then
   CANDIDATE_COMMIT="$(git -C "$SYNC" rev-parse --verify "$REVISION^{commit}" 2>/dev/null)" || die "revisão local desconhecida."
   [[ "$(git -C "$SYNC" rev-parse HEAD)" == "$CANDIDATE_COMMIT" ]] || die "--local-clean exige revisão igual ao HEAD atual."
@@ -173,7 +177,7 @@ fi
 echo "4/6 Solicitando parada segura do motor e do worker contextual."
 STOP_ATTEMPTED=1
 bash "$LIVE/scripts/termux-server.sh" stop
-if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE && ! CONTEXT_WAS_PAUSED )); then
+if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE )); then
   bash "$PUBLISHER/publisher_local/context_service.sh" stop
   python "$CANDIDATE/scripts/wait_context_worker.py" "$PUBLISHER_DATA" >/dev/null
 fi
@@ -185,9 +189,11 @@ if (( PUBLISHER_ENABLED )); then
 fi
 python -m py_compile "$LIVE/core/engine.py" "$LIVE/core/layout_v3.py" "$LIVE/publisher_local/context_worker.py" "$LIVE/publisher_local/hybrid_sync_worker.py"
 if (( PUBLISHER_ENABLED )); then python -m py_compile "$PUBLISHER/publisher_local/context_worker.py" "$PUBLISHER/publisher_local/hybrid_sync_worker.py"; fi
-echo "5/6 Iniciando o motor e verificando a API local."
-bash "$LIVE/scripts/termux-server.sh" start
-curl -fsS --max-time 8 http://127.0.0.1:8766/health >/dev/null
+echo "5/6 Restaurando somente os serviços que já estavam ativos."
+if (( ENGINE_WAS_ACTIVE )); then
+  bash "$LIVE/scripts/termux-server.sh" start
+  curl -fsS --max-time 8 http://127.0.0.1:8766/health >/dev/null
+fi
 if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE && ! CONTEXT_WAS_PAUSED )); then
   bash "$PUBLISHER/publisher_local/context_service.sh" start
 fi

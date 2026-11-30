@@ -111,6 +111,8 @@ class RuntimeSyncTests(unittest.TestCase):
         self.assertIn('--revision', script)
         self.assertIn('--local-clean', script)
         self.assertNotIn('git -C "$SYNC" merge --ff-only origin/main', script)
+        self.assertIn('if (( ENGINE_WAS_ACTIVE )); then', script)
+        self.assertIn('PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE )); then', script)
 
     def test_runtime_manifest_includes_transitive_engine_and_publisher_modules(self):
         for relative in (

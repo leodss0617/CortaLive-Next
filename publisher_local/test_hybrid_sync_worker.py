@@ -83,6 +83,44 @@ class HybridSyncWorkerTests(unittest.TestCase):
             outbox.close()
         finally:q.db.close();temp.cleanup()
 
+
+    def test_pruned_capture_source_falls_back_to_same_final_clip_id(self):
+        import unittest.mock
+        from publisher_local.hybrid_sync_worker import enqueue_source_candidate
+        from publisher_local.queue_local import digest as file_digest
+        temp=tempfile.TemporaryDirectory();root=Path(temp.name);home=root/'queue';source=root/'source'
+        segment=source/'sessions'/'job'/'connection_1'/'seg_000001.ts'
+        segment.parent.mkdir(parents=True);segment.write_bytes(b'old captured source')
+        # Use a valid clip id and a synthetic final MP4 distinct from the capture source.
+        ident='e'*32;final=source/'clips'/(ident+'.mp4');final.parent.mkdir(parents=True);final.write_bytes(b'synthetic final render')
+        q=Queue(home,source);save_config(home,'https://vps.example.com','private-pairing-token',True,True)
+        payload={'title':'Momento','score':90,'duration':90,'media_consent':True}
+        try:
+            enqueue_source_candidate(q,ident,[segment],0,90,payload,now=1)
+            q.db.execute('INSERT INTO clips(id,filename,digest,score,duration,caption,created,state,source_name) VALUES(?,?,?,?,?,?,?,?,?)',
+                         (ident,final.name,file_digest(final),90,90,'Momento',2,'REVIEW','Canal'));q.db.commit()
+            segment.unlink()
+            outbox=HybridOutbox(home/'queue.sqlite3')
+            class Client:
+                uploaded=[]
+                def upload_candidate(self,clip_id,media_digest,revision,media,metadata):
+                    self.uploaded.append((clip_id,media_digest,revision,media.read_bytes(),metadata.copy()))
+                    return {'clip_id':clip_id,'digest':media_digest,'revision':revision,'state':'QUEUED'}
+            client=Client()
+            self.assertEqual(sync_once(q,client,now=3),'HYBRID_SOURCE_FALLBACK_FINAL')
+            current=outbox.db.execute('SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON e.event_id=c.event_id WHERE c.clip_id=?',(ident,)).fetchone()
+            self.assertEqual(current['clip_id'],ident);self.assertEqual(current['source_manifest_json'],'')
+            self.assertEqual(current['digest'],file_digest(final))
+            def fake_ffmpeg(command,**kwargs):
+                Path(command[-1]).write_bytes(b'synthetic proxy');return type('R',(),{'returncode':0})()
+            with unittest.mock.patch('publisher_local.hybrid_sync_worker.shutil.which',return_value='/synthetic/ffmpeg'), \
+                 unittest.mock.patch('publisher_local.hybrid_sync_worker.subprocess.run',side_effect=fake_ffmpeg):
+                self.assertEqual(sync_once(q,client,now=4),'HYBRID_UPLOAD_SENT')
+            self.assertEqual(client.uploaded[0][0],ident)
+            self.assertEqual(client.uploaded[0][3],b'synthetic proxy')
+            outbox.close()
+        finally:q.db.close();temp.cleanup()
+
     def test_upload_then_poll_applies_same_clip_analysis_without_duplicate(self):
         state={"source_digest":"","revision":0,"uploads":0}
         class Server(http.server.BaseHTTPRequestHandler):

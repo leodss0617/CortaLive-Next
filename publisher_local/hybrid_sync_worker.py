@@ -124,6 +124,28 @@ def _apply_result(q, event, analysis, now):
     return True
 
 
+
+def _fallback_source_to_final(q,outbox,event,payload,now):
+    row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
+                     (event['clip_id'],)).fetchone()
+    if not row:
+        outbox.defer_in_flight(event['event_id'],now=now,poll_after=POLL_SECONDS)
+        return 'HYBRID_WAIT_FINAL_CLIP'
+    try:
+        final=clip_path(q.source,row['filename'])
+        actual=digest(final)
+    except (OSError,ValueError):
+        outbox.defer_in_flight(event['event_id'],now=now,poll_after=POLL_SECONDS)
+        return 'HYBRID_WAIT_FINAL_CLIP'
+    if actual!=row['digest']:
+        outbox.fail(event['event_id'],'FINAL_CLIP_DIGEST_CHANGED',now)
+        return 'HYBRID_FALLBACK_LOCAL'
+    final_payload=dict(payload)
+    final_payload.update({'filename':row['filename'],'score':float(row['score']),
+                          'duration':float(row['duration']),'source_name':str(row['source_name'] or '')[:70]})
+    outbox.enqueue_candidate(event['clip_id'],actual,final_payload,now=now)
+    return 'HYBRID_SOURCE_FALLBACK_FINAL'
+
 def sync_once(q, client=None, now=None):
     now = time.time() if now is None else float(now)
     config = load_config(q.home)
@@ -195,14 +217,13 @@ def sync_once(q, client=None, now=None):
                     for item in manifest["files"]:
                         path=Path(item.get("path", ""))
                         if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base):
-                            raise ValueError("Fonte de captura indisponível")
+                            return _fallback_source_to_final(q,outbox,event,payload,now)
                         stat=path.stat()
                         if (stat.st_size,stat.st_mtime_ns)!=(item.get("size"),item.get("mtime_ns")):
-                            raise ValueError("Fonte de captura alterada")
+                            return _fallback_source_to_final(q,outbox,event,payload,now)
                         files.append(path.resolve())
                     if _digest_sources(files)!=event["digest"]:
-                        outbox.fail(event["event_id"], "SOURCE_DIGEST_CHANGED", now)
-                        return "HYBRID_FALLBACK_LOCAL"
+                        return _fallback_source_to_final(q,outbox,event,payload,now)
                     source=None
                 else:
                     source = clip_path(q.source, payload.get("filename"))
