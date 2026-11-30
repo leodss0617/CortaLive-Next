@@ -30,6 +30,11 @@ class UbuntuInstallerTests(unittest.TestCase):
             self.assertIn(pin, requirements)
         self.assertIn("python3 -c", (ROOT / "scripts/install-ubuntu.sh").read_text())
 
+    def test_installer_reuses_existing_swap_instead_of_adding_another_4gb_file(self):
+        installer = (ROOT / "scripts/install-ubuntu.sh").read_text()
+        self.assertIn("SwapTotal:", installer)
+        self.assertNotIn("/swapfile-cortalive", installer)
+
     def test_https_proxy_sessions_use_secure_cookie_flag(self):
         engine = (ROOT / "core/engine.py").read_text()
         self.assertIn("X-Forwarded-Proto", engine)

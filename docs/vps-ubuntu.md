@@ -18,7 +18,7 @@ Faça checkout da branch/candidato autorizado em um diretório de trabalho na pr
 CORTALIVE_DOMAIN=clips.example.com sudo --preserve-env=CORTALIVE_DOMAIN bash scripts/install-ubuntu.sh
 ```
 
-O instalador é repetível para a mesma revisão. Ele configura o swap `/swapfile-cortalive` de 4 GB, dependências do Ubuntu, um ambiente Python virtual, FFmpeg, yt-dlp, Streamlink, um serviço systemd sem root e Caddy com TLS automático. Na primeira execução, `systemd` inicia ambos os serviços.
+O instalador é repetível para a mesma revisão. Ele verifica que a VPS já tem pelo menos 4 GB de swap (sem alocar outro arquivo), instala dependências do Ubuntu, um ambiente Python virtual, FFmpeg, yt-dlp, Streamlink, um serviço systemd sem root e Caddy com TLS automático. Na primeira execução, `systemd` inicia ambos os serviços.
 
 A instalação gera um token distinto em `/var/lib/cortalive/token.txt`. Ele não é impresso pelo instalador. Para parear, leia o token diretamente na VPS, sem enviá-lo em chat, issue, log compartilhado ou commit:
 

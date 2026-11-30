@@ -38,26 +38,11 @@ if git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1 &&
   exit 1
 fi
 
-# Keep the service's requested 4 GB swapfile independent from any provider swap.
-if ! swapon --show=NAME --noheadings | grep -Fxq /swapfile-cortalive; then
-  if [[ ! -e /swapfile-cortalive ]]; then
-    available_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
-    if (( available_kb < 4500000 )); then
-      echo 'Espaço livre insuficiente para criar o swapfile CortaLive de 4 GB.' >&2
-      exit 1
-    fi
-    fallocate -l 4G /swapfile-cortalive
-    chmod 600 /swapfile-cortalive
-    mkswap /swapfile-cortalive >/dev/null
-  elif [[ "$(stat -c %s /swapfile-cortalive)" -lt 4294967296 ]]; then
-    echo 'O arquivo /swapfile-cortalive existe, mas não tem 4 GB; nada foi alterado.' >&2
-    exit 1
-  fi
-  chmod 600 /swapfile-cortalive
-  swapon /swapfile-cortalive
-fi
-if ! grep -Fq '/swapfile-cortalive none swap sw 0 0' /etc/fstab; then
-  printf '%s\n' '/swapfile-cortalive none swap sw 0 0' >> /etc/fstab
+# Reuse the VPS swap configured by its operator; do not allocate duplicate disk space.
+swap_kb="$(awk '/SwapTotal:/ {print $2}' /proc/meminfo)"
+if (( swap_kb < 3900000 )); then
+  echo 'A VPS precisa ter pelo menos 4 GB de swap já configurados; nada foi alterado.' >&2
+  exit 1
 fi
 
 export DEBIAN_FRONTEND=noninteractive
