@@ -573,7 +573,7 @@ public class MainActivity extends Activity {
       complete=false;
       if(Build.VERSION.SDK_INT>=30)requestManagedMediaDelete(id,ownedUris);
       else if(Build.VERSION.SDK_INT==29&&ex instanceof RecoverableSecurityException)
-       requestManagedMediaDelete(id,((RecoverableSecurityException)ex).getUserAction().getActionIntent());
+       requestManagedMediaDelete(id,(RecoverableSecurityException)ex);
       break;
      }
     }
