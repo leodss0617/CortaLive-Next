@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -18,6 +19,7 @@ class WorkUnavailable(BlockingIOError):
 
 _RESOURCE_MODE = None
 _RESOURCE_MODE_LOCK = threading.Lock()
+DEFAULT_LOCK_TIMEOUT = 30.0
 
 def _resource_mode():
     global _RESOURCE_MODE
@@ -25,7 +27,9 @@ def _resource_mode():
         with _RESOURCE_MODE_LOCK:
             if _RESOURCE_MODE is None:
                 from .resource_mode import ResourceMode
-                _RESOURCE_MODE = ResourceMode(Path.home()/'.cortalive-termux'/'resource-mode.json')
+                configured_data = os.environ.get('CORTALIVE_DATA')
+                data_dir = Path(configured_data) if configured_data else Path.home()/'.cortalive-termux'
+                _RESOURCE_MODE = ResourceMode(data_dir/'resource-mode.json')
     return _RESOURCE_MODE
 
 def require_adaptive_work(resource_mode=None):
@@ -52,18 +56,29 @@ def _check_memory(min_available_kb, memory_reader):
         raise WorkUnavailable('RAM física disponível abaixo do mínimo; análise adiada.')
 
 
-def _lock(fd, blocking):
-    if fcntl is not None:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        return
-    import msvcrt
-    os.lseek(fd, 0, os.SEEK_SET)
-    try:
-        msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
-    except OSError as exc:
-        if not blocking:
-            raise WorkUnavailable('Motor ocupado com outro trabalho pesado; análise adiada.') from exc
-        raise
+def _lock(fd, blocking, timeout=DEFAULT_LOCK_TIMEOUT, check=None):
+    deadline = time.monotonic() + max(0.0, float(timeout)) if blocking else None
+    while True:
+        if check is not None:
+            check()
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except (BlockingIOError, OSError) as exc:
+            busy = isinstance(exc, BlockingIOError) or (fcntl is None and getattr(exc, 'errno', None) == 13)
+            if not blocking or not busy:
+                if not blocking:
+                    raise WorkUnavailable('Motor ocupado com outro trabalho pesado; análise adiada.') from exc
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WorkUnavailable('Tempo limite aguardando o lock de renderização; tarefa preservada para nova tentativa.') from exc
+            time.sleep(min(0.1, remaining))
 
 
 def _unlock(fd):
@@ -76,8 +91,9 @@ def _unlock(fd):
 
 
 @contextmanager
-def heavy_work_slot(path, *, blocking=False, min_available_kb=None,
-                    memory_reader=available_ram_kb, check=None, resource_mode=None):
+def heavy_work_slot(path, *, blocking=False, lock_timeout=DEFAULT_LOCK_TIMEOUT,
+                    min_available_kb=None, memory_reader=available_ram_kb,
+                    check=None, resource_mode=None):
     """Hold the shared engine lock; publisher callers should use nonblocking mode."""
     if check is not None:
         check()
@@ -94,8 +110,10 @@ def heavy_work_slot(path, *, blocking=False, min_available_kb=None,
         if fcntl is None and os.fstat(fd).st_size == 0:
             os.write(fd, b'\0')
         try:
-            _lock(fd, blocking)
+            _lock(fd, blocking, lock_timeout, check)
         except BlockingIOError as exc:
+            if isinstance(exc, WorkUnavailable):
+                raise
             raise WorkUnavailable('Motor ocupado com outro trabalho pesado; análise adiada.') from exc
         acquired = True
         if check is not None:

@@ -4,7 +4,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from core.resource_mode import ResourceMode, parse_meminfo
+from core.resource_mode import ResourceMode, parse_meminfo, read_cgroup_v2_memory
 
 
 class ResourceModeTests(unittest.TestCase):
@@ -14,6 +14,63 @@ class ResourceModeTests(unittest.TestCase):
         self.assertEqual(values['ram_available_kb'], 2100000)
         self.assertEqual(values['swap_total_kb'], 8000000)
         self.assertEqual(values['swap_free_kb'], 5300000)
+
+    def test_cgroup_v2_limits_reduce_effective_memory_available(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);proc=root/'proc';cg=root/'cgroup'
+            proc.mkdir();(proc/'self').mkdir()
+            (proc/'self'/'cgroup').write_text('0::/system.slice/cortalive.service\n')
+            service=cg/'system.slice'/'cortalive.service';service.mkdir(parents=True)
+            (service/'memory.max').write_text('2147483648')
+            (service/'memory.current').write_text('1610612736')
+            (service/'memory.swap.max').write_text('4294967296')
+            (service/'memory.swap.current').write_text('536870912')
+            values=read_cgroup_v2_memory(proc_root=proc,cgroup_root=cg)
+        self.assertEqual(values['cgroup_memory_limit_kb'],2_097_152)
+        self.assertEqual(values['cgroup_memory_available_kb'],524_288)
+        self.assertEqual(values['cgroup_swap_limit_kb'],4_194_304)
+        self.assertEqual(values['cgroup_swap_free_kb'],3_670_016)
+
+    def test_cgroup_pressure_is_used_even_when_host_memory_looks_free(self):
+        telemetry={'ram_total_kb':8_000_000,'ram_available_kb':7_000_000,
+                   'swap_total_kb':4_000_000,'swap_free_kb':3_500_000,
+                   'cgroup_memory_limit_kb':2_097_152,
+                   'cgroup_memory_available_kb':700_000,
+                   'cgroup_swap_limit_kb':4_194_304,
+                   'cgroup_swap_free_kb':3_670_016}
+        with tempfile.TemporaryDirectory() as temp:
+            mode=ResourceMode(Path(temp)/'mode.json',memory_reader=lambda:dict(telemetry))
+            mode.configure(enabled=True)
+            state=mode.snapshot()
+        self.assertEqual(state['pressure'],'high')
+        self.assertEqual(state['ram_available_kb'],7_000_000)
+        self.assertEqual(state['cgroup_memory_available_kb'],700_000)
+        self.assertIn('cgroup',state['deferred_reason'].lower())
+
+    def test_wait_without_explicit_timeout_stops_after_default_deadline(self):
+        now = [0.0]
+
+        class AdvancingEvent:
+            def is_set(self):
+                return False
+
+            def wait(self, seconds):
+                now[0] += seconds
+                return False
+
+        with tempfile.TemporaryDirectory() as temp:
+            mode = ResourceMode(
+                Path(temp) / 'mode.json',
+                memory_reader=lambda: {
+                    'ram_total_kb': 8_000_000,
+                    'ram_available_kb': 500_000,
+                },
+                monotonic=lambda: now[0],
+                sample_interval=1,
+            )
+            mode.configure(enabled=True)
+            self.assertFalse(mode.wait_until_ready(AdvancingEvent()))
+        self.assertEqual(now[0], 30.0)
 
     def test_mode_defaults_off_and_safe_mode_is_owned_and_persistent(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,13 +1,26 @@
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from core import heavy_work
 from core.heavy_work import WorkUnavailable, heavy_work_slot
 
 
 class HeavyWorkTests(unittest.TestCase):
+    def test_adaptive_mode_uses_configured_cortalive_data_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.dict(os.environ, {'CORTALIVE_DATA': temp}):
+                heavy_work._RESOURCE_MODE = None
+                try:
+                    mode = heavy_work._resource_mode()
+                    self.assertEqual(mode.state_path, Path(temp) / 'resource-mode.json')
+                finally:
+                    heavy_work._RESOURCE_MODE = None
+
     def test_low_physical_memory_defers_before_creating_lock(self):
         with tempfile.TemporaryDirectory() as temp:
             lock_path = Path(temp) / 'heavy-work.lock'
@@ -48,6 +61,16 @@ class HeavyWorkTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, '-c', script, str(lock_path)],
                                         capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.strip(), 'deferred')
+
+    def test_blocking_engine_lock_has_a_bounded_wait(self):
+        with tempfile.TemporaryDirectory() as temp:
+            lock_path = Path(temp) / 'heavy-work.lock'
+            with heavy_work_slot(lock_path, blocking=True):
+                started = __import__('time').monotonic()
+                with self.assertRaises(WorkUnavailable):
+                    with heavy_work_slot(lock_path, blocking=True, lock_timeout=0.15):
+                        self.fail('a busy renderer lock must defer after its deadline')
+                self.assertLess(__import__('time').monotonic() - started, 1.0)
 
     def test_process_crash_releases_slot_for_worker_restart(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -55,3 +55,36 @@ No terminal SSH do VPS, cadastre a chave Zernio do perfil VPS sem colocá-la no 
     sudo -u cortalive bash -c 'umask 077; read -r -s -p "Chave API Zernio: " key; printf "\n"; test -n "$key" || exit 1; printf "%s" "$key" > /var/lib/cortalive/publisher/zernio.key; unset key'
 
 Depois selecione o perfil VPS no app. Cadastre a chave Gemini na configuração desse perfil autenticado por HTTPS. Esses valores ficam em /var/lib/cortalive/publisher; não são carregados pelo instalador. Para substituir uma chave, faça a troca interativamente na VPS e nunca a passe como argumento de processo.
+
+## Atualização controlada e preservação da live
+
+Para preservar a live atual sem reconexão, adie a atualização até a transmissão terminar. Se a janela não puder esperar, trate o restart como uma desconexão planejada: blocos finalizados ficam em sessions/ e o engine tenta retomar a live, mas pode haver uma lacuna. Não atualize enquanto houver encode ativo.
+
+Confira pelo app que active_captures=0, render.current.kind está vazio e a fila de render está vazia. Depois, com os três workers parados, faça backup da pasta de dados e da release ativa. Mantenha o backup protegido e não cole seu conteúdo em chat, issue ou log:
+
+    STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+    BACKUP="/root/cortalive-backups/$STAMP"
+    sudo install -d -o root -g root -m 0700 "$BACKUP"
+    sudo systemctl stop cortalive-context.service cortalive-publisher.service cortalive.service
+    sudo tar --numeric-owner --xattrs -C /var/lib/cortalive -cpf "$BACKUP/data.tar" .
+    sudo tar --numeric-owner --xattrs -C /opt/cortalive -cpf "$BACKUP/current.tar" current
+    sudo readlink -f /opt/cortalive/current | sudo tee "$BACKUP/previous-release.txt" >/dev/null
+    sudo chmod 0600 "$BACKUP"/*
+
+Confira que os serviços estão parados e os arquivos de backup existem. Instale a revisão aprovada a partir do checkout candidato na VPS; o instalador troca a release e reinicia os serviços:
+
+    CORTALIVE_DOMAIN=clips.example.com sudo --preserve-env=CORTALIVE_DOMAIN bash /caminho/do/checkout/scripts/install-ubuntu.sh
+
+Depois confira systemctl status cortalive cortalive-context cortalive-publisher, /health e /api/status pelo app. Preserve sessions/, clips/, next.sqlite3*, models/ e render-backlog.json; a atualização não deve limpá-los. Esta alteração não migra o schema SQLite.
+
+A versão nova grava candidatos automáticos em sessions/<job>/render-backlog.json. Para candidatos que a versão antiga mantinha só na memória, a inicialização tenta reconstruir um candidato elegível da timeline salva para jobs sem clipes. Essa reconstrução pode selecionar outro momento da live. Marcações manuais pendentes e renderizações registradas no backlog também são recuperadas.
+
+Para rollback de código, troque /opt/cortalive/current para a release registrada em previous-release.txt e reinicie os três serviços. Não restaure data.tar salvo se a integridade dos dados exigir: uma cópia anterior também remove clipes e fila criados depois dela. O backup fica disponível para recuperação; não apague sessões ou gravações para “limpar” a fila.
+
+
+Exemplo de rollback de código depois de interromper os serviços e conferir o backup:
+
+    PREVIOUS="$(sudo cat /root/cortalive-backups/<carimbo>/previous-release.txt)"
+    sudo ln -sfn "$PREVIOUS" /opt/cortalive/current.next
+    sudo mv -Tf /opt/cortalive/current.next /opt/cortalive/current
+    sudo systemctl restart cortalive.service cortalive-context.service cortalive-publisher.service

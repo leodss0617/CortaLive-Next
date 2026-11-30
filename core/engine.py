@@ -4,9 +4,10 @@ Only capture streams you have authorization to record/reuse.
 """
 from __future__ import annotations
 import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
-from .heavy_work import heavy_work_slot
+from .heavy_work import WorkUnavailable, heavy_work_slot
 from .resource_mode import ResourceMode
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -29,8 +30,10 @@ HEAVY_WORK_LOCK=threading.RLock()
 RENDER_LOCK=HEAVY_WORK_LOCK
 TRANSCRIBE_LOCK=HEAVY_WORK_LOCK
 MODEL_CACHE={}
+TRANSCRIPTION_LAST_ERROR=None
 MAX_STREAMS=3
 MIN_AUTO_SCORE=86 # User requested strictly above 85
+RENDER_LOCK_TIMEOUT_SECONDS=30.0
 
 
 
@@ -281,11 +284,73 @@ def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,
                         duration=duration,start=start,face_track=face_track)
 
 
-def transcribe(src):
-    if os.environ.get('CORTALIVE_TRANSCRIBE','1')!='1': return []
+def _render_log(jid, phase, state, elapsed=None, reason=None):
+    folder=DATA/'sessions'/jid
+    try:
+        folder.mkdir(parents=True,exist_ok=True)
+        line=f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} phase={phase} state={state}'
+        if elapsed is not None:line+=f' elapsed_s={max(0.0,elapsed):.3f}'
+        if reason:line+=f' reason={str(reason).replace(chr(10), " ")[:180]}'
+        with (folder/'render.log').open('a',encoding='utf-8') as out:out.write(line+'\n')
+    except OSError:
+        pass
+
+
+@contextmanager
+def _bounded_rlock(lock, phase, jid, timeout=RENDER_LOCK_TIMEOUT_SECONDS, progress=3, check=None):
+    from . import render_queue_v28 as queue
+    started=time.monotonic()
+    queue.update_progress(progress,f'Aguardando lock: {phase}')
+    _render_log(jid,phase,'waiting')
+    deadline=started+max(0.0,float(timeout))
+    while True:
+        if check is not None:check()
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            elapsed=time.monotonic()-started
+            _render_log(jid,phase,'timeout',elapsed,'lock ocupado')
+            raise WorkUnavailable(f'Tempo limite aguardando lock de {phase}; tarefa preservada para nova tentativa.')
+        if lock.acquire(timeout=min(0.1,remaining)):break
+    _render_log(jid,phase,'acquired',time.monotonic()-started)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def _render_resource_slot(jid,cancel_event=None):
+    from . import render_queue_v28 as queue
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise WorkUnavailable('Renderização cancelada; live preservada.')
+    with _bounded_rlock(RENDER_LOCK,'engine_lock',jid,check=check_cancel):
+        started=time.monotonic()
+        queue.update_progress(5,'Aguardando lock entre processos')
+        _render_log(jid,'process_lock','waiting')
+        try:
+            with heavy_work_slot(DATA/'heavy-work.lock',blocking=True,
+                                 lock_timeout=RENDER_LOCK_TIMEOUT_SECONDS,
+                                 resource_mode=RESOURCE_MODE,check=check_cancel):
+                _render_log(jid,'process_lock','acquired',time.monotonic()-started)
+                yield
+        except WorkUnavailable as exc:
+            _render_log(jid,'process_lock','deferred',time.monotonic()-started,str(exc))
+            raise
+
+
+def transcribe(src, jid='unknown', cancel_event=None):
+    global TRANSCRIPTION_LAST_ERROR
+    TRANSCRIPTION_LAST_ERROR=None
+    if os.environ.get('CORTALIVE_TRANSCRIBE','1')!='1':
+        TRANSCRIPTION_LAST_ERROR='transcrição desativada'
+        return []
     try:
         from faster_whisper import WhisperModel
-        with TRANSCRIBE_LOCK:
+        def check_cancel():
+            if cancel_event is not None and cancel_event.is_set():
+                raise WorkUnavailable('Renderização cancelada durante a transcrição; live preservada.')
+        with _bounded_rlock(TRANSCRIBE_LOCK,'transcription_lock',jid,progress=23,check=check_cancel):
             name=os.environ.get('CORTALIVE_WHISPER_MODEL','base')
             if name not in MODEL_CACHE:
                 MODEL_CACHE[name]=WhisperModel(name,device='cpu',compute_type='int8',cpu_threads=2)
@@ -306,8 +371,11 @@ def transcribe(src):
                 if x.avg_logprob<-0.95 or x.no_speech_prob>0.72:continue
                 clean.append((round(x.start,2),round(x.end,2),phrase))
             return clean
+    except WorkUnavailable:
+        raise
     except Exception as e:
-        print('Transcrição indisponível:',str(e)[:140],file=sys.stderr)
+        TRANSCRIPTION_LAST_ERROR=(str(e).splitlines()[-1] if str(e) else type(e).__name__)[:180]
+        print('Transcrição indisponível:',TRANSCRIPTION_LAST_ERROR[:140],file=sys.stderr)
         return []
 
 
@@ -350,7 +418,7 @@ def make_ass(lines,path):
 def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
-    with RENDER_LOCK, heavy_work_slot(DATA/'heavy-work.lock', blocking=True):
+    with _render_resource_slot(jid,cancel_event):
         from .disk_guard import minimum_free_space_available
         try:min_free_gb=float(os.environ.get("CORTALIVE_MIN_FREE_GB","0"))
         except ValueError:min_free_gb=0
@@ -364,16 +432,29 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
         listfile.write_text(''.join("file '"+escfile(p)+"'\n" for p in files),encoding='utf-8')
         output=dest/(cid+'.mp4'); intermediate=scratch/'joined.mkv'
         try:
+            from . import render_queue_v28 as queue
+            phase_started=time.monotonic();queue.update_progress(8,'Unindo blocos da gravação')
+            _render_log(jid,'concat','start')
             r=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-f','concat','-safe','0','-i',str(listfile),'-c','copy',str(intermediate)],capture_output=True,text=True,timeout=120)
             if r.returncode:raise RuntimeError('Não foi possível unir blocos: '+r.stderr[-220:])
             available=check_media(intermediate)
+            _render_log(jid,'concat','complete',time.monotonic()-phase_started)
             if available<5:raise RuntimeError('Material insuficiente para corte')
             start=min(max(0,offset),max(0,available-5));duration=min(150,seconds,available-start)
             # Speech is transcribed from a temporary audio-only WAV, before encoding
             # so adding subtitles does not unnecessarily re-encode the MP4 twice.
             wav=scratch/'speech.wav'
+            phase_started=time.monotonic();queue.update_progress(18,'Extraindo áudio para análise')
+            _render_log(jid,'audio_extract','start')
             has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
-            lines=transcribe(wav) if has_audio and wav.exists() else []
+            _render_log(jid,'audio_extract','complete' if has_audio and wav.exists() else 'unavailable',time.monotonic()-phase_started)
+            phase_started=time.monotonic();queue.update_progress(24,'Transcrevendo áudio em português')
+            _render_log(jid,'transcription','start')
+            lines=transcribe(wav,jid=jid,cancel_event=cancel_event) if has_audio and wav.exists() else []
+            transcription_reason=(TRANSCRIPTION_LAST_ERROR or ('nenhuma fala reconhecida' if has_audio else 'faixa de áudio ausente')) if not lines else None
+            _render_log(jid,'transcription','complete',time.monotonic()-phase_started,transcription_reason)
+            phase_started=time.monotonic();queue.update_progress(40,'Analisando enquadramento')
+            _render_log(jid,'framing','start')
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
             box=None;focus_tracks=[];face_track=None
@@ -408,6 +489,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         from .camera_single import track_video
                         face_track=track_video(intermediate,start,duration)
                         focus_tracks=[]
+            _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines:
                 from .speaker import classify
                 lines=classify(intermediate,lines,box,start=start)
@@ -463,15 +545,21 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                 lines_p=re.findall(r'out_time_us=(\d+)',progress.read_text(errors='ignore'))
                                 if lines_p:
                                     percent=round(100*int(lines_p[-1])/max(1,duration*1000000))
-                                    queue.update_progress(min(99,percent))
+                                    queue.update_progress(min(95,60+round(percent*.35)),'Codificando vídeo')
                             except OSError:pass
                         time.sleep(2)
                     if cancel_event is not None and cancel_event.is_set():return 'cancelled'
                     return proc.returncode
             if cancel_event is not None and cancel_event.is_set():return None
+            phase_started=time.monotonic();queue.update_progress(60,'Codificando vídeo')
+            _render_log(jid,'encode','start')
             result=encode(mobile)
-            if result in ('interrupted','cancelled'):return None
-            if result!=0 and mobile:result=encode(False)
+            if result in ('interrupted','cancelled'):
+                _render_log(jid,'encode',result,time.monotonic()-phase_started)
+                return None
+            if result!=0 and mobile:
+                _render_log(jid,'encode','hardware_fallback',time.monotonic()-phase_started)
+                phase_started=time.monotonic();result=encode(False)
             if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
@@ -479,6 +567,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
             if cancel_event is not None and cancel_event.is_set():return None
             staged.replace(output)
+            _render_log(jid,'encode','complete',time.monotonic()-phase_started)
             text=' '.join(x[2] for x in lines).strip()
             title=smart_title(lines,manual)
             true_duration=check_media(output)
@@ -488,11 +577,15 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 title=(source['channel_name']+' · Trecho da transmissão')[:90]
             from .clip_series import source_position
             position, connection = source_position(DATA/'sessions'/jid, files, start)
+            queue.update_progress(96,'Salvando clipe e transcrição')
+            phase_started=time.monotonic();_render_log(jid,'persist','start')
             exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
                  source['channel_id'] if source else '',source['channel_name'] if source else '',
                  source['platform'] if source else '',source['stream_id'] if source else '',
                  (source['started_at'] or source['detected_at']) if source else 0, position, connection))
+            _render_log(jid,'persist','complete',time.monotonic()-phase_started)
+            queue.update_progress(100,'Corte salvo')
             return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
@@ -808,6 +901,14 @@ def main():
                 print('RESTORE_MARKS',job['job_id'],queue.recover(job['job_id'],include_errors=True),flush=True)
             except Exception as err:print('RESTORE_ERROR',str(err)[:130],flush=True)
     threading.Thread(target=restore_marks,daemon=True,name='recover-marks').start()
+    def restore_unpersisted_auto_candidates():
+        for job in qry('SELECT id FROM jobs WHERE state IN ("QUEUED","DONE","STOPPED") AND seconds>=90 ORDER BY updated DESC LIMIT 50'):
+            try:
+                queue.recover(job['id'],include_auto=True)
+            except Exception as err:
+                _render_log(job['id'],'backlog','recovery_failed',reason=str(err))
+    threading.Thread(target=restore_unpersisted_auto_candidates,daemon=True,
+                     name='recover-auto-candidates').start()
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     threading.Thread(target=channel_monitor_loop,daemon=True,name='cortalive-channel-supervisor').start()

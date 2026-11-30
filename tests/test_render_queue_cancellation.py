@@ -42,8 +42,11 @@ class RenderQueueCancellationTests(unittest.TestCase):
         with queue._condition:
             self.old_heap = list(queue._heap)
             self.old_keys = set(queue._keys)
+            self.old_retry_attempts = dict(queue._retry_attempts)
+            self.old_retry_at = dict(queue._retry_at)
             queue._heap.clear()
             queue._keys.clear()
+            queue._retry_attempts.clear(); queue._retry_at.clear()
             queue._current = {'kind': None, 'task_id': None, 'job_id': None,
                               'progress': 0, 'note': '', 'cancel_event': None}
             queue._engine = self.engine
@@ -52,6 +55,8 @@ class RenderQueueCancellationTests(unittest.TestCase):
         with queue._condition:
             queue._heap[:] = self.old_heap
             queue._keys.clear(); queue._keys.update(self.old_keys)
+            queue._retry_attempts.clear(); queue._retry_attempts.update(self.old_retry_attempts)
+            queue._retry_at.clear(); queue._retry_at.update(self.old_retry_at)
             queue._current = self.old_current
             queue._engine = self.old_engine
 
@@ -115,6 +120,7 @@ class RenderQueueCancellationTests(unittest.TestCase):
         self.assertEqual(self.engine.marks['manual-1'], 'pending')
         self.assertEqual(len(queue._heap), 1)
         self.assertEqual(queue._heap[0][2], task)
+        self.assertGreater(queue._retry_at[queue._task_key(task)], __import__('time').monotonic())
 
     def test_interrupted_automatic_render_is_requeued_behind_manual_mark(self):
         task = ('auto', 'job-b', '7', ('segment.mp4',), 0, 90, 91)

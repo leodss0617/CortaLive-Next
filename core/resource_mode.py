@@ -10,6 +10,8 @@ from pathlib import Path
 MEMORY_KEYS = ('ram_total_kb', 'ram_available_kb', 'swap_total_kb', 'swap_free_kb')
 TREND_KEYS = ('pswpin_pages', 'pswpout_pages')
 PSI_KEYS = ('psi_some_avg10', 'psi_full_avg10')
+CGROUP_MEMORY_KEYS = ('cgroup_memory_limit_kb', 'cgroup_memory_available_kb',
+                      'cgroup_swap_limit_kb', 'cgroup_swap_free_kb')
 
 
 def parse_meminfo(contents: str) -> dict:
@@ -62,14 +64,76 @@ def _read_optional(path, parser):
         return {}
 
 
-def read_meminfo():
-    return _read_optional('/proc/meminfo', parse_meminfo)
+def read_meminfo(proc_root='/proc'):
+    return _read_optional(Path(proc_root)/'meminfo', parse_meminfo)
 
 
-def read_memory_telemetry():
-    values = read_meminfo()
-    values.update(_read_optional('/proc/vmstat', parse_vmstat))
-    values.update(_read_optional('/proc/pressure/memory', parse_pressure))
+def _cgroup_value(path):
+    try:
+        value=Path(path).read_text().strip()
+        if value.isdigit():return int(value)
+    except (OSError,ValueError):
+        pass
+    return None
+
+
+def _unescape_mount_field(value):
+    return value.replace('\\040',' ').replace('\\011','\t').replace('\\012','\n').replace('\\134','\\')
+
+
+def read_cgroup_v2_memory(proc_root='/proc', cgroup_root='/sys/fs/cgroup'):
+    """Return the tightest finite cgroup v2 memory and swap budget for this process."""
+    proc_root=Path(proc_root)
+    try:
+        membership=next(line.split(':',2)[2] for line in (proc_root/'self'/'cgroup').read_text().splitlines()
+                        if line.startswith('0::'))
+        root=Path(cgroup_root).resolve();mount_root='/'
+        try:mountinfo=(proc_root/'self'/'mountinfo').read_text().splitlines()
+        except OSError:mountinfo=[]
+        for line in mountinfo:
+            before,separator,after=line.partition(' - ')
+            if not separator:continue
+            fields=before.split();filesystem=after.split()
+            if len(fields)<5 or not filesystem or filesystem[0]!='cgroup2':continue
+            mount_root=_unescape_mount_field(fields[3])
+            root=Path(_unescape_mount_field(fields[4])).resolve()
+            break
+        member=_unescape_mount_field(membership)
+        if mount_root!='/' and member!=mount_root and not member.startswith(mount_root.rstrip('/')+'/'):
+            return {}
+        suffix=member[len(mount_root.rstrip('/')):] if mount_root!='/' else member
+        relative=Path(suffix.lstrip('/'))
+        if '..' in relative.parts:return {}
+        folder=(root/relative).resolve()
+        if not folder.is_relative_to(root):return {}
+    except (OSError,StopIteration,ValueError):
+        return {}
+    chain=[];current=folder
+    while current.is_relative_to(root):
+        chain.append(current)
+        if current==root:break
+        current=current.parent
+    result={}
+    for limit_name,current_name,out_limit,out_available in (
+        ('memory.max','memory.current','cgroup_memory_limit_kb','cgroup_memory_available_kb'),
+        ('memory.swap.max','memory.swap.current','cgroup_swap_limit_kb','cgroup_swap_free_kb')):
+        budgets=[]
+        for item in chain:
+            limit=_cgroup_value(item/limit_name);used=_cgroup_value(item/current_name)
+            if limit is not None and used is not None and limit>0:
+                budgets.append((limit,max(0,limit-used)))
+        if budgets:
+            result[out_limit]=min(item[0] for item in budgets)//1024
+            result[out_available]=min(item[1] for item in budgets)//1024
+    return result
+
+
+def read_memory_telemetry(proc_root='/proc', cgroup_root='/sys/fs/cgroup'):
+    proc_root=Path(proc_root)
+    values=read_meminfo(proc_root)
+    values.update(_read_optional(proc_root/'vmstat',parse_vmstat))
+    values.update(_read_optional(proc_root/'pressure'/'memory',parse_pressure))
+    values.update(read_cgroup_v2_memory(proc_root,cgroup_root))
     return values
 
 
@@ -139,7 +203,7 @@ class ResourceMode:
         self._deferred_reason = None
         self._sample_at = None
         self._quiet_swap_samples = 0
-        self._metrics = {key: None for key in (*MEMORY_KEYS, *TREND_KEYS, *PSI_KEYS,
+        self._metrics = {key: None for key in (*MEMORY_KEYS, *CGROUP_MEMORY_KEYS, *TREND_KEYS, *PSI_KEYS,
                                                 'swap_in_pages_per_sec', 'swap_out_pages_per_sec')}
         self._own_metrics = {'process_count': 0, 'rss_kb': None, 'pss_kb': None, 'swap_kb': None}
         try:
@@ -208,7 +272,7 @@ class ResourceMode:
             raw = self.memory_reader() or {}
         except Exception:
             raw = {}
-        current = {key: raw.get(key) for key in (*MEMORY_KEYS, *TREND_KEYS, *PSI_KEYS)}
+        current = {key: raw.get(key) for key in (*MEMORY_KEYS, *CGROUP_MEMORY_KEYS, *TREND_KEYS, *PSI_KEYS)}
         elapsed = now - self._sample_at if self._sample_at is not None else 0
         previous = self._metrics
         for counter, rate in (('pswpin_pages', 'swap_in_pages_per_sec'),
@@ -231,14 +295,24 @@ class ResourceMode:
 
     def _pressure(self):
         m = self._metrics
-        available, total = m['ram_available_kb'], m['ram_total_kb']
-        if not isinstance(available, int) or not isinstance(total, int) or total <= 0:
-            return 'unavailable', ['Métricas de RAM física indisponíveis; trabalho pesado aguardando dados']
-        pause = max(self.PAUSE_FLOOR_KB, int(total * (0.20 if isinstance(m['swap_total_kb'], int) else 0.25)))
-        swap_total, swap_free = m['swap_total_kb'], m['swap_free_kb']
+        host_available,host_total=m['ram_available_kb'],m['ram_total_kb']
+        cgroup_available,cgroup_total=m['cgroup_memory_available_kb'],m['cgroup_memory_limit_kb']
+        available=min(x for x in (host_available,cgroup_available) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_available,cgroup_available)) else None
+        total=min(x for x in (host_total,cgroup_total) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_total,cgroup_total)) else None
+        if not isinstance(available,int) or not isinstance(total,int) or total<=0:
+            return 'unavailable', ['Métricas de RAM disponíveis no host/cgroup indisponíveis; trabalho pesado aguardando dados']
+        has_swap=isinstance(m['swap_total_kb'],int) or isinstance(m['cgroup_swap_limit_kb'],int)
+        pause=max(self.PAUSE_FLOOR_KB,int(total*(0.20 if has_swap else 0.25)))
+        host_swap_total,host_swap_free=m['swap_total_kb'],m['swap_free_kb']
+        cgroup_swap_total,cgroup_swap_free=m['cgroup_swap_limit_kb'],m['cgroup_swap_free_kb']
+        swap_total=min(x for x in (host_swap_total,cgroup_swap_total) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_swap_total,cgroup_swap_total)) else None
+        swap_free=min(x for x in (host_swap_free,cgroup_swap_free) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_swap_free,cgroup_swap_free)) else None
         reasons = []
         if available < pause:
-            reasons.append('RAM física baixa; corte adiado e captura preservada')
+            if isinstance(cgroup_available,int) and cgroup_available<=(host_available if isinstance(host_available,int) else cgroup_available):
+                reasons.append('Limite de memória do cgroup baixo; corte adiado e captura preservada')
+            else:
+                reasons.append('RAM física baixa; corte adiado e captura preservada')
         if isinstance(swap_total, int) and swap_total > 0 and isinstance(swap_free, int):
             if swap_free <= max(128_000, int(swap_total * 0.05)):
                 reasons.append('Swap quase esgotada; trabalho pesado adiado')
@@ -253,10 +327,16 @@ class ResourceMode:
 
     def _can_resume(self):
         m = self._metrics
-        available, total = m['ram_available_kb'], m['ram_total_kb']
-        if not isinstance(available, int) or not isinstance(total, int) or total <= 0:
+        host_available,host_total=m['ram_available_kb'],m['ram_total_kb']
+        cg_available,cg_total=m['cgroup_memory_available_kb'],m['cgroup_memory_limit_kb']
+        available=min(x for x in (host_available,cg_available) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_available,cg_available)) else None
+        total=min(x for x in (host_total,cg_total) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_total,cg_total)) else None
+        if not isinstance(available,int) or not isinstance(total,int) or total<=0:
             return False
-        swap_total, swap_free = m['swap_total_kb'], m['swap_free_kb']
+        host_swap_total,host_swap_free=m['swap_total_kb'],m['swap_free_kb']
+        cg_swap_total,cg_swap_free=m['cgroup_swap_limit_kb'],m['cgroup_swap_free_kb']
+        swap_total=min(x for x in (host_swap_total,cg_swap_total) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_swap_total,cg_swap_total)) else None
+        swap_free=min(x for x in (host_swap_free,cg_swap_free) if isinstance(x,int)) if any(isinstance(x,int) for x in (host_swap_free,cg_swap_free)) else None
         physical_resume = max(self.PAUSE_FLOOR_KB, int(total * (0.20 if isinstance(swap_total, int) else 0.25))) + self.RESUME_GAP_KB
         if available < physical_resume:
             return False
@@ -323,8 +403,9 @@ class ResourceMode:
             self._deferred_reason = None
             return True
 
-    def wait_until_ready(self, cancel_event=None, timeout=None, poll_seconds=5, on_deferred=None):
+    def wait_until_ready(self, cancel_event=None, timeout=30.0, poll_seconds=5, on_deferred=None):
         started = self.monotonic()
+        timeout = 30.0 if timeout is None else max(0.0,float(timeout))
         while not self.admit_work():
             if on_deferred is not None:
                 on_deferred(self.snapshot())

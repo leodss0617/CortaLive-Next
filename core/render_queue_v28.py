@@ -4,6 +4,8 @@ Capture threads never wait for a multi-minute video edit.
 from __future__ import annotations
 import heapq
 import itertools
+import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -18,6 +20,11 @@ _started=False
 _engine=None
 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
 MAX_AUTO_PENDING=1
+RESOURCE_WAIT_SECONDS=20.0
+RETRY_BASE_SECONDS=2.0
+RETRY_MAX_SECONDS=60.0
+_retry_attempts={}
+_retry_at={}
 
 def snapshot():
     with _guard:
@@ -30,16 +37,149 @@ def snapshot():
                 'tasks':tasks}
 
 
-def _defer_unavailable_task(task, engine):
+def _task_key(task):
+    kind, jid, ident = task[:3]
+    return f'{kind}:{ident}' if kind == 'manual' else f'auto:{jid}:{ident}'
+
+
+def _append_render_event(engine, jid, phase, state, elapsed=None, reason=None):
+    data_dir=getattr(engine,'DATA',None)
+    if data_dir is None:return
+    folder=data_dir/'sessions'/jid
+    try:
+        folder.mkdir(parents=True,exist_ok=True)
+        event=f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} phase={phase} state={state}'
+        if elapsed is not None:event+=f' elapsed_s={max(0.0,elapsed):.3f}'
+        if reason:event+=f' reason={str(reason).replace(chr(10), " ")[:180]}'
+        with (folder/'render.log').open('a',encoding='utf-8') as out:
+            out.write(event+'\n')
+    except OSError:
+        pass
+
+
+def _backlog_path(engine, jid):
+    return engine.DATA/'sessions'/jid/'render-backlog.json'
+
+
+def _read_auto_backlog(path):
+    try:
+        payload=json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(payload,dict) or payload.get('version') != 1 or not isinstance(payload.get('tasks'),list):return None
+        if len(payload['tasks'])>10000 or any(not isinstance(item,dict) for item in payload['tasks']):return None
+        return payload['tasks']
+    except (OSError,ValueError,TypeError,AttributeError):
+        return None
+
+
+def _write_auto_backlog(path, items):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        with tmp.open('w',encoding='utf-8') as out:
+            json.dump({'version':1,'tasks':items},out,separators=(',',':'),allow_nan=False)
+            out.flush();os.fsync(out.fileno())
+        os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _persist_auto_candidate(engine, task, reason):
+    kind,jid,ident,files,offset,duration,score=task
+    path=_backlog_path(engine,jid)
+    with _guard:
+        items=_read_auto_backlog(path) if path.exists() else []
+        if items is None:
+            _append_render_event(engine,jid,'backlog','invalid',reason='existing backlog JSON unreadable')
+            return False
+        record={'id':str(ident),'files':[str(x) for x in files],
+                'offset':float(offset),'duration':float(duration),'score':float(score),
+                'last_error':str(reason)[:180]}
+        existing=next((item for item in items if item.get('id')==str(ident)),None)
+        if existing is None:items.append(record)
+        else:existing.update(record)
+        try:_write_auto_backlog(path,items)
+        except (OSError,TypeError,ValueError):
+            _append_render_event(engine,jid,'backlog','write_failed',reason='não foi possível persistir candidato')
+            return False
+    _append_render_event(engine,jid,'backlog','saved',reason=reason)
+    return True
+
+
+def _remove_auto_candidate(engine, task):
+    jid,ident=task[1],str(task[2]);path=_backlog_path(engine,jid)
+    with _guard:
+        items=_read_auto_backlog(path)
+        if items is None:return False
+        remaining=[item for item in items if str(item.get('id'))!=ident]
+        try:
+            if remaining:_write_auto_backlog(path,remaining)
+            else:path.unlink(missing_ok=True)
+        except OSError:return False
+    return True
+
+
+def recover_auto_backlog(engine, job_id):
+    path=_backlog_path(engine,job_id)
+    items=_read_auto_backlog(path)
+    if items is None:return 0
+    folder=(engine.DATA/'sessions'/job_id).resolve()
+    recovered=0
+    for item in items:
+        try:
+            ident=str(item['id'])
+            files=tuple(Path(name).resolve(strict=True) for name in item['files'])
+            if not ident or not files or any(not Path(name).is_relative_to(folder) for name in files):continue
+            offset=float(item['offset']);duration=float(item['duration']);score=float(item['score'])
+            if not all(map(__import__('math').isfinite,(offset,duration,score))) or duration<=0:continue
+        except (KeyError,TypeError,ValueError,OSError):
+            continue
+        task=('auto',job_id,ident,files,offset,duration,score)
+        if _enqueue(10,f'auto:{job_id}:{ident}',task):recovered+=1
+    if recovered:_append_render_event(engine,job_id,'backlog','recovered',reason=f'candidatos={recovered}')
+    return recovered
+
+
+def recover_all_auto_backlogs(engine):
+    root=engine.DATA/'sessions'
+    if not root.is_dir():return 0
+    return sum(recover_auto_backlog(engine,path.parent.name)
+               for path in root.glob('*/render-backlog.json'))
+
+def _wait_for_resources(engine, cancel_event):
+    mode=engine.RESOURCE_MODE
+    started=time.monotonic()
+    update_progress(1,'Aguardando recursos para o corte')
+    _append_render_event(engine,_current.get('job_id') or 'unknown','resource_wait','start')
+    def release_under_pressure(state):
+        if state.get('enabled') and state.get('pressure') == 'high':
+            with engine.TRANSCRIBE_LOCK:
+                mode.release_idle_caches(engine.MODEL_CACHE.clear)
+    ready=mode.wait_until_ready(cancel_event,timeout=RESOURCE_WAIT_SECONDS,
+                                on_deferred=release_under_pressure)
+    _append_render_event(engine,_current.get('job_id') or 'unknown','resource_wait',
+                         'ready' if ready else ('cancelled' if cancel_event.is_set() else 'deferred'),
+                         time.monotonic()-started,
+                         None if ready or cancel_event.is_set() else mode.snapshot().get('deferred_reason'))
+    return ready
+
+
+def _defer_unavailable_task(task, engine, reason='recurso temporariamente indisponível'):
     kind, _, ident = task[:3]
     if kind == 'manual':
         changed = engine.exe('UPDATE marks SET status=?,note=? WHERE id=? AND status IN ("pending","rendering")',
                              ('pending', 'Aguardando recuperação da RAM física e da swap; marcação preservada', ident))
         if not changed:
             return False
+    key=_task_key(task)
     with _condition:
+        attempt=_retry_attempts.get(key,0)+1
+        _retry_attempts[key]=attempt
+        delay=min(RETRY_MAX_SECONDS,RETRY_BASE_SECONDS*(2**min(attempt-1,10)))
+        _retry_at[key]=time.monotonic()+delay
         heapq.heappush(_heap, (0 if kind == 'manual' else 10, next(_serial), task))
         _condition.notify_all()
+    update_progress(1,f'Retentativa em até {round(delay)}s; candidato preservado')
+    _append_render_event(engine,task[1],'retry','scheduled',reason=reason)
     return True
 
 
@@ -71,7 +211,7 @@ def cancel_manual(task_id):
             return {'cancelled':True,'state':'cancelling'}
         entry=_heap.pop(queued_index)
         heapq.heapify(_heap)
-        _keys.discard(entry[2][0]+':'+entry[2][2])
+        key=_task_key(entry[2]);_keys.discard(key);_retry_at.pop(key,None);_retry_attempts.pop(key,None)
         _condition.notify_all()
         return {'cancelled':True,'state':'cancelled'}
 
@@ -139,10 +279,11 @@ def start(engine):
         _started=True
         threading.Thread(target=_worker,name='cortalive-render-priority',
                          daemon=True).start()
+        recover_all_auto_backlogs(engine)
         threading.Thread(target=_resource_watchdog,name='cortalive-memory-watchdog',
                          daemon=True).start()
 
-def schedule(job_id,completed,centers=None,lastclip=-999.,final=False):
+def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto_with_manual=False):
     e=_engine
     if e is None:return lastclip
     from . import context_v27 as context
@@ -161,7 +302,8 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False):
         if duration<45 or (not final and duration<89.5):continue
         _enqueue(0,'manual:'+m['id'],('manual',job_id,m['id'],tuple(files),offset,duration,99))
     # A requested mark always comes before automatic scoring/editing.
-    if e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(job_id,)):
+    if (not allow_auto_with_manual and
+            e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(job_id,))):
         return lastclip
     if centers is None:return lastclip
     with _guard:
@@ -180,20 +322,38 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False):
         if plan is None:continue
         files,offset,duration=plan
         if duration<89.5:continue
-        if _enqueue(10,f'auto:{job_id}:{i}',('auto',job_id,str(i),tuple(files),
-                                               offset,duration,float(item['score']))):
+        task=('auto',job_id,str(i),tuple(files),offset,duration,float(item['score']))
+        if _enqueue(10,f'auto:{job_id}:{i}',task):
+            _persist_auto_candidate(e,task,'queued')
             centers.add(i)
             return anchor
     return lastclip
 
+def _pop_ready_task():
+    with _condition:
+        while True:
+            if not _heap:
+                _condition.wait()
+                continue
+            now=time.monotonic()
+            ready=[(entry[0],entry[1],index) for index,entry in enumerate(_heap)
+                   if _retry_at.get(_task_key(entry[2]),0.0)<=now]
+            if ready:
+                _,_,index=min(ready)
+                _,_,task=_heap.pop(index)
+                heapq.heapify(_heap)
+                return task
+            delay=min(_retry_at.get(_task_key(entry[2]),now)-now for entry in _heap)
+            _condition.wait(max(0.01,delay))
+
+
 def _worker():
     global _current
     while True:
+        task=_pop_ready_task()
+        kind,jid,ident,files,offset,duration,score=task
+        cancel_event=threading.Event()
         with _condition:
-            while not _heap:_condition.wait()
-            _,_,task=heapq.heappop(_heap)
-            kind,jid,ident,files,offset,duration,score=task
-            cancel_event=threading.Event()
             _current={'kind':kind,'task_id':ident if kind=='manual' else None,
                       'job_id':jid,'progress':0,
                       'note':'Preparando marcação' if kind=='manual' else 'Preparando corte automático',
@@ -202,21 +362,14 @@ def _worker():
         e=_engine
         requeued=False
         try:
-            from .engine import RESOURCE_MODE
-            def release_under_pressure(state):
-                if state['enabled'] and state['pressure'] == 'high':
-                    with e.TRANSCRIBE_LOCK:
-                        RESOURCE_MODE.release_idle_caches(e.MODEL_CACHE.clear)
-            if not RESOURCE_MODE.wait_until_ready(cancel_event, on_deferred=release_under_pressure):
+            if not _wait_for_resources(e,cancel_event):
                 if kind=='manual' and cancel_event.is_set():
                     _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('pending','rendering'))
+                elif not cancel_event.is_set():
+                    raise WorkUnavailable('Tempo limite aguardando recursos; tarefa preservada para nova tentativa.')
                 continue
             if kind=='auto' and manual_pending():
-                with _condition:
-                    heapq.heappush(_heap,(10,next(_serial),task))
-                    _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
-                    _condition.notify_all()
-                    requeued=True
+                requeued=_defer_unavailable_task(task,e,'marcação manual aguardando prioridade')
                 continue
             if kind=='manual':
                 if not _mark_transition(e,ident,'rendering','Preparando vídeo',('pending',)):
@@ -224,6 +377,7 @@ def _worker():
             else:
                 # Do not take time away from a new manual mark.
                 if e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,)):
+                    requeued=_defer_unavailable_task(task,e,'aguardando marcação manual prioritária')
                     continue
             result=e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,
@@ -231,6 +385,8 @@ def _worker():
             if kind=='auto' and result is None:
                 # A queued manual mark may preempt the encoder. Keep the task and its files.
                 requeued=_requeue_interrupted_auto(task)
+            elif kind=='auto' and result:
+                _remove_auto_candidate(e,task)
             if kind=='manual':
                 if cancel_event.is_set():
                     _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('rendering',))
@@ -240,15 +396,19 @@ def _worker():
                 else:
                     e.exe('UPDATE marks SET status="pending",note=? WHERE id=? AND status="rendering"',
                           ('A edição foi interrompida; será tentada novamente',ident))
-        except WorkUnavailable:
+        except WorkUnavailable as exc:
             if kind == 'manual' and cancel_event.is_set():
                 _mark_transition(e, ident, 'cancelled', 'Cancelado pelo usuário', ('pending', 'rendering'))
             else:
-                requeued = _defer_unavailable_task(task, e)
+                requeued = _defer_unavailable_task(task, e, str(exc))
         except Exception as exc:
             message=(str(exc).splitlines()[-1] if str(exc) else type(exc).__name__)[:200]
+            phase=_current.get('note') or 'render'
+            _append_render_event(e,jid,'render','error',reason=f'{phase}: {message}')
             if kind=='manual' and not cancel_event.is_set():
                 e.exe('UPDATE marks SET status="error",note=? WHERE id=? AND status="rendering"',(message,ident))
+            elif kind=='auto':
+                _persist_auto_candidate(e,task,message)
             try:
                 folder=e.DATA/'sessions'/jid
                 folder.mkdir(parents=True,exist_ok=True)
@@ -262,11 +422,14 @@ def _worker():
                 pass
             with _condition:
                 if not requeued:
-                    _keys.discard(f'{kind}:{ident}' if kind=='manual' else f'auto:{jid}:{ident}')
+                    key=_task_key(task)
+                    _keys.discard(key)
+                    _retry_at.pop(key,None)
+                    _retry_attempts.pop(key,None)
                 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'',
                           'cancelable':False,'cancel_requested':False,'cancel_event':None}
 
-def recover(job_id,include_errors=False):
+def recover(job_id,include_errors=False,include_auto=False):
     """Find recordings preserved on disk and requeue manually marked moments.
     Does not restart or modify the original livestream capture.
     """
@@ -284,5 +447,13 @@ def recover(job_id,include_errors=False):
               (job_id,))
     before=snapshot()['queued']
     schedule(job_id,parts,final=True)
-    return {'scheduled':max(0,snapshot()['queued']-before),'segments':len(parts),
+    auto_recovered=recover_auto_backlog(e,job_id)
+    if include_auto and not e.qry('SELECT id FROM clips WHERE job_id=? LIMIT 1',(job_id,)):
+        queued=any(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
+        if not queued:
+            before_auto=sum(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
+            schedule(job_id,parts,centers=set(),lastclip=-999.,final=True,allow_auto_with_manual=True)
+            after_auto=sum(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
+            auto_recovered+=max(0,after_auto-before_auto)
+    return {'scheduled':max(0,snapshot()['queued']-before),'auto_recovered':auto_recovered,'segments':len(parts),
             'available_seconds':round(sum(p['dur'] for p in parts),1)}
