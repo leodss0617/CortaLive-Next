@@ -122,11 +122,12 @@ class Queue:
         try:
             from publisher_local.hybrid_client import load_config
             from publisher_local.hybrid_sync import HybridOutbox
-            if load_config(self.home).get('enabled') is True:
+            if load_config(self.home).get('enabled') is True and load_config(self.home).get('media_consent') is True:
                 by_id={row['id']:row for row in rows}
                 outbox=HybridOutbox(self.home/'queue.sqlite3')
                 try:
                     for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,created FROM clips WHERE state IN ('REVIEW','READY')"):
+                        if outbox.has_source_candidate(clip['id']):continue
                         source_row=by_id.get(clip['id'])
                         if not source_row:continue
                         payload={'filename':clip['filename'],'title':str(source_row.get('title') or clip['caption']).strip()[:180],

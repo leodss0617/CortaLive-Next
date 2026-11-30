@@ -19,14 +19,28 @@ class FakeClock:
 
 
 class FakeEngine:
-    def __init__(self,folder,stop_after=None):
+    def __init__(self,folder,stop_after=None,pause_after=None):
         self.DATA=Path(folder)
         self.attempts=0
         self.stop_after=stop_after
+        self.pause_after=pause_after
+        self.state="CAPTURING"
         self.states=[]
+        self.job_ids=[]
     def qry(self,sql,params=(),one=False):
+        if sql.startswith('SELECT stop,state,pause_requested FROM jobs'):
+            requested=self.pause_after is not None and self.attempts>=self.pause_after
+            return {'stop':int(self.stop_after is not None and self.attempts>=self.stop_after),
+                    'state':self.state,'pause_requested':int(requested)}
+        if sql.startswith('SELECT state,pause_requested FROM jobs'):
+            requested=self.pause_after is not None and self.attempts>=self.pause_after
+            return {'state':self.state,'pause_requested':int(requested)}
+        if sql.startswith('SELECT stop,state FROM jobs'):
+            return {'stop':int(self.stop_after is not None and self.attempts>=self.stop_after),'state':self.state}
         if sql.startswith('SELECT stop FROM jobs'):
             return {'stop':int(self.stop_after is not None and self.attempts>=self.stop_after)}
+        if sql.startswith('SELECT state FROM jobs'):
+            return {'state':self.state}
         if sql.startswith('SELECT * FROM jobs'):
             return {'url':'https://kick.com/test-channel','platform':'kick'}
         if sql.startswith('SELECT cs.stream_id'):
@@ -37,7 +51,9 @@ class FakeEngine:
     def exe(self,sql,params=()):
         return 1
     def logjob(self,jid,state,message,segments=None,seconds=None):
-        self.states.append(state)
+        self.states.append(state);self.job_ids.append(jid)
+        if state=='PAUSED':self.state='PAUSED'
+        elif state=='RECONNECTING' and self.pause_after is not None and self.attempts>=self.pause_after:self.state='PAUSED'
     def find_source(self,url):
         self.attempts+=1
         raise ConnectionError('simulated network failure')
@@ -94,6 +110,18 @@ class ContinuousRetryTests(unittest.TestCase):
                 self.assertIsNone(capture.probe_broadcast(job,e,'test-job'))
             with patch.object(capture.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps({'online':False}))):
                 self.assertEqual(capture.probe_broadcast(job,e,'test-job'),('offline',))
+
+    def test_manual_pause_preserves_same_job_timeline_for_resume_after_boot(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/'sessions'/'test-job';folder.mkdir(parents=True)
+            original=[{'path':str(folder/'connection_4'/'seg_000010.ts'),'dur':20.0,'score':90,'connection':'connection_4'}]
+            capture.save_timeline(folder,original)
+            e=FakeEngine(d,pause_after=1)
+            self.run_case(e,lambda *args:None)
+            self.assertEqual(e.states[-1],'PAUSED')
+            self.assertTrue(e.job_ids)
+            self.assertEqual(set(e.job_ids),{'test-job'})
+            self.assertEqual(capture.restore_timeline(folder,e,{'seconds':20,'segments':1}),original)
 
     def test_restored_timeline_preserves_pruned_offsets_and_numeric_order(self):
         with tempfile.TemporaryDirectory() as d:

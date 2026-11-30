@@ -53,6 +53,36 @@ class HybridSyncWorkerTests(unittest.TestCase):
         finally:
             outbox.close();q.db.close();temp.cleanup()
 
+    def test_stable_capture_candidate_uploads_before_final_mp4_exists(self):
+        import unittest.mock
+        from publisher_local.hybrid_sync_worker import enqueue_source_candidate
+        temp=tempfile.TemporaryDirectory();root=Path(temp.name);home=root/'queue';source=root/'source'
+        seg=source/'sessions'/'job'/'connection_1'/'seg_000001.ts';seg.parent.mkdir(parents=True);seg.write_bytes(b'stable closed source segment')
+        q=Queue(home,source);save_config(home,'https://vps.example.com','private-pairing-token',True,True)
+        class Client:
+            uploaded=None
+            def upload_candidate(self,clip_id,digest,revision,media,payload):
+                self.uploaded=(clip_id,media.read_bytes(),payload.copy());return {'clip_id':clip_id,'digest':digest,'revision':revision,'state':'QUEUED'}
+        client=Client();ident='d'*32
+        try:
+            event_id=enqueue_source_candidate(q,ident,[seg],0,90,{'title':'Momento','score':90,'duration':90,'media_consent':True},now=1)
+            outbox=HybridOutbox(home/'queue.sqlite3')
+            event=outbox.pending(now=1)[0]
+            self.assertEqual(event['clip_id'],ident)
+            self.assertNotIn(str(seg),event['payload_json'])
+            self.assertIn(str(seg),event['source_manifest_json'])
+            def fake_ffmpeg(command,**kwargs):
+                Path(command[-1]).write_bytes(b'proxy')
+                return type('R',(),{'returncode':0})()
+            with unittest.mock.patch('publisher_local.hybrid_sync_worker.shutil.which',return_value='/synthetic/ffmpeg'), unittest.mock.patch('publisher_local.hybrid_sync_worker.subprocess.run',side_effect=fake_ffmpeg):
+                result=sync_once(q,client,now=2)
+            self.assertEqual(result,'HYBRID_UPLOAD_SENT')
+            self.assertEqual(client.uploaded[0],ident)
+            self.assertEqual(client.uploaded[1],b'proxy')
+            self.assertFalse((source/'clips'/f'{ident}.mp4').exists())
+            outbox.close()
+        finally:q.db.close();temp.cleanup()
+
     def test_upload_then_poll_applies_same_clip_analysis_without_duplicate(self):
         state={"source_digest":"","revision":0,"uploads":0}
         class Server(http.server.BaseHTTPRequestHandler):

@@ -10,7 +10,9 @@ def api_status_is_idle(payload):
         "channel_detection", "total_clips", "max_streams",
         "active_captures", "render",
     }
-    if set(payload) not in (base_keys, base_keys | {"resource_mode"}):
+    allowed = (base_keys, base_keys | {"resource_mode"},
+               base_keys | {"hybrid"}, base_keys | {"resource_mode", "hybrid"})
+    if set(payload) not in allowed:
         return False
     if "resource_mode" in payload:
         mode = payload["resource_mode"]
@@ -45,6 +47,31 @@ def api_status_is_idle(payload):
         if type(own["process_count"]) is not int or own["process_count"] < 0:
             return False
         if any(value is not None and type(value) is not int for key, value in own.items() if key != "process_count"):
+            return False
+
+    if "hybrid" in payload:
+        hybrid=payload["hybrid"]
+        if not isinstance(hybrid,dict) or set(hybrid)!={"enabled","media_consent","sync"}:
+            return False
+        if type(hybrid["enabled"]) is not bool or type(hybrid["media_consent"]) is not bool:
+            return False
+        sync=hybrid["sync"]
+        if not isinstance(sync,dict) or set(sync)!={"pending_analysis","pending_deletions","failed","counts"}:
+            return False
+        if any(type(sync[key]) is not int or sync[key]<0 for key in ("pending_analysis","pending_deletions","failed")):
+            return False
+        if not isinstance(sync["counts"],dict) or any(type(value) is not int or value<0 for value in sync["counts"].values()):
+            return False
+        if sync["pending_analysis"] or sync["pending_deletions"]:
+            return False
+
+    jobs=payload.get("jobs")
+    if not isinstance(jobs,list) or len(jobs)>100:
+        return False
+    active_states={"QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING"}
+    known_states=active_states|{"DONE","FAILED","STOPPED","PAUSED"}
+    for job in jobs:
+        if not isinstance(job,dict) or job.get("state") not in known_states or job["state"] in active_states:
             return False
 
     captures = payload.get("active_captures")

@@ -72,6 +72,24 @@ class ApiStatusIdleGuardTests(unittest.TestCase):
         payload['resource_mode']['unknown'] = True
         self.assertFalse(self.idle(payload))
 
+    def test_current_hybrid_status_is_supported_and_pending_work_blocks(self):
+        payload=idle_payload()
+        payload['hybrid']={'enabled':True,'media_consent':True,'sync':{
+            'pending_analysis':0,'pending_deletions':0,'failed':0,
+            'counts':{'ANALYZE:DONE':1}}}
+        self.assertTrue(self.idle(payload))
+        payload['hybrid']['sync']['pending_analysis']=1
+        self.assertFalse(self.idle(payload))
+        payload['hybrid']['sync']['pending_analysis']=0
+        payload['hybrid']['sync']['pending_deletions']=1
+        self.assertFalse(self.idle(payload))
+
+    def test_paused_manual_job_is_idle_but_unreported_active_job_blocks(self):
+        payload=idle_payload();payload['jobs']=[{'state':'PAUSED'}]
+        self.assertTrue(self.idle(payload))
+        payload['jobs']=[{'state':'CAPTURING'}]
+        self.assertFalse(self.idle(payload))
+
     def test_active_capture_blocks(self):
         payload = idle_payload()
         payload["active_captures"] = 1

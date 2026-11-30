@@ -19,7 +19,52 @@ from publisher_local.queue_local import clip_path, digest
 POLL_SECONDS = 30
 
 
-def _proxy(q, event, source):
+def _digest_sources(files):
+    digest = hashlib.sha256()
+    for source in files:
+        with Path(source).open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    return digest.hexdigest()
+
+
+def enqueue_source_candidate(q, clip_id, files, offset, duration, payload, now=None):
+    """Queue analysis from immutable closed capture segments before the edited MP4 exists."""
+    config = load_config(q.home)
+    if config.get("enabled") is not True or config.get("media_consent") is not True:
+        return None
+    base = (q.source / "sessions").resolve()
+    stable = []
+    for raw in files:
+        path = Path(raw)
+        if path.is_symlink() or not path.is_file():
+            return None
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(base):
+            return None
+        before = (resolved.stat().st_size, resolved.stat().st_mtime_ns)
+        if before[0] <= 0:
+            return None
+        stable.append({"path": str(resolved), "size": before[0], "mtime_ns": before[1]})
+    if not stable:
+        return None
+    media_digest = _digest_sources([item["path"] for item in stable])
+    if any((Path(item["path"]).stat().st_size, Path(item["path"]).stat().st_mtime_ns)
+           != (item["size"], item["mtime_ns"]) for item in stable):
+        return None
+    metadata = dict(payload)
+    metadata["media_consent"] = True
+    manifest = {"files": stable, "offset": max(0.0, float(offset)),
+                "duration": min(150.0, max(1.0, float(duration)))}
+    outbox = HybridOutbox(q.home / "queue.sqlite3")
+    try:
+        return outbox.enqueue_candidate(clip_id, media_digest, metadata, now=now,
+                                        source_manifest=manifest)
+    finally:
+        outbox.close()
+
+
+def _proxy(q, event, source, source_manifest=None):
     directory = q.home / "hybrid-proxy"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / (event["event_id"] + ".mp4")
@@ -31,35 +76,45 @@ def _proxy(q, event, source):
     if not ffmpeg:
         raise ValueError("FFmpeg indisponível para criar proxy")
     stage = directory / ("." + event["event_id"] + ".partial.mp4")
+    concat = directory / ("." + event["event_id"] + ".concat.txt")
     try:
+        command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        if source_manifest:
+            def escape(path):
+                return str(Path(path).resolve()).replace("\\", "/").replace("'", "'\\''")
+            concat.write_text("".join("file '" + escape(item["path"]) + "'\n"
+                                        for item in source_manifest["files"]), encoding="utf-8")
+            command += ["-f", "concat", "-safe", "0", "-i", str(concat),
+                        "-ss", str(source_manifest["offset"]), "-t", str(source_manifest["duration"])]
+        else:
+            command += ["-i", str(source)]
+        command += ["-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
+                    "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(stage)]
         from core.heavy_work import heavy_work_slot
         with heavy_work_slot(q.home / "heavy-work.lock", blocking=False):
-            result = subprocess.run(
-                [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                 "-i", str(source), "-vf",
-                 "scale=640:640:force_original_aspect_ratio=decrease",
-                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
-                 "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(stage)],
-                capture_output=True, timeout=180,
-            )
-            if result.returncode != 0 or not stage.is_file() or not stage.stat().st_size:
-                stage.unlink(missing_ok=True)
-                raise ValueError("Não foi possível gerar proxy audiovisual")
-            if stage.stat().st_size > HybridClient.MAX_BYTES:
-                stage.unlink(missing_ok=True)
-                raise ValueError("Proxy audiovisual excede 32 MiB")
-            os.chmod(stage, 0o600)
-            os.replace(stage, target)
-            return target
+            result = subprocess.run(command, capture_output=True, timeout=180)
+        if result.returncode != 0 or not stage.is_file() or not stage.stat().st_size:
+            raise ValueError("Não foi possível gerar proxy audiovisual")
+        if stage.stat().st_size > HybridClient.MAX_BYTES:
+            raise ValueError("Proxy audiovisual excede 32 MiB")
+        os.chmod(stage, 0o600)
+        os.replace(stage, target)
+        return target
     finally:
         stage.unlink(missing_ok=True)
+        concat.unlink(missing_ok=True)
 
 
 def _apply_result(q, event, analysis, now):
     current = q.db.execute(
-        "SELECT * FROM clips WHERE id=? AND digest=? AND state IN ('REVIEW','READY')",
-        (event["clip_id"], event["digest"]),
+        "SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
+        (event["clip_id"],),
     ).fetchone()
+    active = q.db.execute("SELECT event_id,digest FROM hybrid_current WHERE clip_id=?",
+                           (event["clip_id"],)).fetchone()
+    if not active or active["event_id"] != event["event_id"] or active["digest"] != event["digest"]:
+        return False
     if not current:
         return False
     from publisher_local.gemini_worker import VERSION, init as init_gemini, _save
@@ -99,6 +154,11 @@ def sync_once(q, client=None, now=None):
                     return "HYBRID_FALLBACK_LOCAL"
                 analysis = answer.get("analysis")
                 if answer.get("state") == "DONE" and isinstance(analysis, dict):
+                    current = q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
+                                           (event["clip_id"],)).fetchone()
+                    if not current:
+                        outbox.defer_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
+                        return "HYBRID_WAIT_FINAL_CLIP"
                     if outbox.complete_analysis(event["event_id"], event["digest"],
                                                 event["revision"], analysis, now):
                         _apply_result(q, event, analysis, now)
@@ -125,11 +185,32 @@ def sync_once(q, client=None, now=None):
                 if payload.get("media_consent") is not True:
                     outbox.fail(event["event_id"], "MEDIA_CONSENT_REQUIRED", now)
                     return "HYBRID_CONSENT_REQUIRED"
-                source = clip_path(q.source, payload.get("filename"))
-                if digest(source) != event["digest"]:
-                    outbox.fail(event["event_id"], "SOURCE_DIGEST_CHANGED", now)
-                    return "HYBRID_FALLBACK_LOCAL"
-                proxy = _proxy(q, event, source)
+                manifest = {}
+                if event.get("source_manifest_json"):
+                    try: manifest = json.loads(event["source_manifest_json"])
+                    except (TypeError, json.JSONDecodeError): manifest = {}
+                if isinstance(manifest, dict) and manifest.get("files"):
+                    files=[]
+                    base=(q.source/"sessions").resolve()
+                    for item in manifest["files"]:
+                        path=Path(item.get("path", ""))
+                        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base):
+                            raise ValueError("Fonte de captura indisponível")
+                        stat=path.stat()
+                        if (stat.st_size,stat.st_mtime_ns)!=(item.get("size"),item.get("mtime_ns")):
+                            raise ValueError("Fonte de captura alterada")
+                        files.append(path.resolve())
+                    if _digest_sources(files)!=event["digest"]:
+                        outbox.fail(event["event_id"], "SOURCE_DIGEST_CHANGED", now)
+                        return "HYBRID_FALLBACK_LOCAL"
+                    source=None
+                else:
+                    source = clip_path(q.source, payload.get("filename"))
+                    if digest(source) != event["digest"]:
+                        outbox.fail(event["event_id"], "SOURCE_DIGEST_CHANGED", now)
+                        return "HYBRID_FALLBACK_LOCAL"
+                    files=None
+                proxy = _proxy(q, event, source, manifest if files else None)
                 answer = client.upload_candidate(
                     event["clip_id"], event["digest"], event["revision"], proxy, payload)
                 if (answer.get("clip_id") != event["clip_id"]

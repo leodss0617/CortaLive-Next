@@ -490,6 +490,18 @@ class PublicationUITests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT state FROM clips').fetchone()[0],'DELETED')
             self.assertEqual(q.db.execute('SELECT state FROM zernio_submissions').fetchone()[0],'CANCELLED')
         finally:q.db.close()
+    def test_delete_removes_only_registered_gallery_copy_and_writes_tombstone(self):
+        from publisher_local.export_registry import ensure_schema,register_export,is_deleted
+        gallery=Path(self.tmp.name)/'gallery';gallery.mkdir();exported=gallery/'owned.mp4';exported.write_bytes(b'owned export')
+        source_db=sqlite3.connect(self.source/'next.sqlite3')
+        ensure_schema(source_db);register_export(source_db,self.ident,exported,__import__('hashlib').sha256(b'owned export').hexdigest());source_db.close()
+        with patch.dict('os.environ',{'CORTALIVE_EXPORT_DIR':str(gallery)}):
+            result=ui_api.delete_local(self.ident)
+        self.assertTrue(result['ok']);self.assertTrue(result['managed_gallery_copy_removed']);self.assertFalse(exported.exists())
+        source_db=sqlite3.connect(self.source/'next.sqlite3')
+        try:self.assertTrue(is_deleted(source_db,self.ident))
+        finally:source_db.close()
+
     def test_delete_pending_gemini_clip_keeps_remote_handle_for_cleanup(self):
         q=Queue(self.home,self.source)
         try:

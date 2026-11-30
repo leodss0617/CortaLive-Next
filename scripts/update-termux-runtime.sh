@@ -7,21 +7,45 @@ HOME_DIR="$(cd -- "${HOME:?HOME não definido}" && pwd -P)"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 SYNC="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 LIVE="$HOME_DIR/CortaLive-Next"
+PUBLISHER="$HOME_DIR/CortaLive-Publisher-Local"
+PUBLISHER_DATA="${CORTALIVE_PUBLISHER_HOME:-$HOME_DIR/.cortalive-publisher-local}"
 DATA="$HOME_DIR/.cortalive-termux"
 BACKUP_ROOT="$HOME_DIR/CortaLive-Backups"
+REVISION=""
+LOCAL_CLEAN=0
+while (($#)); do
+  case "$1" in
+    --revision) (($# >= 2)) || { echo 'Uso: update-termux-runtime.sh --revision BRANCH [--local-clean]' >&2; exit 2; }; REVISION="$2"; shift 2 ;;
+    --local-clean) LOCAL_CLEAN=1; shift ;;
+    *) echo 'Uso: update-termux-runtime.sh --revision BRANCH [--local-clean]' >&2; exit 2 ;;
+  esac
+done
+[[ -n "$REVISION" ]] || { echo 'BLOQUEADO: informe --revision explicitamente.' >&2; exit 2; }
+[[ "$REVISION" =~ ^[A-Za-z0-9._/-]{1,180}$ && "$REVISION" != *..* ]] || { echo 'BLOQUEADO: revisão inválida.' >&2; exit 2; }
 STAGE="$(mktemp -d "$HOME_DIR/.cortalive-termux-update.XXXXXX")"
 BACKUP=""
+PUBLISHER_BACKUP=""
 STOP_ATTEMPTED=0
 INSTALLED=0
+PUBLISHER_INSTALLED=0
+PUBLISHER_ENABLED=0
+CONTEXT_WAS_ACTIVE=0
+CONTEXT_WAS_PAUSED=0
 
 cleanup() {
   rc=$?
   trap - EXIT
   if (( rc != 0 && STOP_ATTEMPTED )); then
+    if (( PUBLISHER_INSTALLED )) && [[ -n "$PUBLISHER_BACKUP" && -d "$PUBLISHER_BACKUP" ]]; then
+      python "$RUNTIME_SYNC" rollback "$PUBLISHER" "$PUBLISHER_BACKUP" || true
+    fi
     if (( INSTALLED )) && [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
-      python "$SYNC/scripts/termux_runtime_sync.py" rollback "$LIVE" "$BACKUP" || true
+      python "$RUNTIME_SYNC" rollback "$LIVE" "$BACKUP" || true
     fi
     bash "$LIVE/scripts/termux-server.sh" start || true
+    if (( CONTEXT_WAS_ACTIVE && PUBLISHER_ENABLED && ! CONTEXT_WAS_PAUSED )); then
+      bash "$PUBLISHER/publisher_local/context_service.sh" start || true
+    fi
   fi
   rm -rf -- "$STAGE"
   exit "$rc"
@@ -51,26 +75,41 @@ print("\n".join(runpy.run_path(sys.argv[1])["RUNTIME_FILES"]))
 PY
 )
 [[ ${#RUNTIME_FILES[@]} -gt 0 ]] || die "manifesto do runtime vazio."
-if ! git -C "$SYNC" diff --quiet -- "${RUNTIME_FILES[@]}" || \
-   ! git -C "$SYNC" diff --cached --quiet -- "${RUNTIME_FILES[@]}"; then
-  die "há alterações locais em arquivos de runtime; publique ou salve-as antes de atualizar."
+if (( LOCAL_CLEAN )); then
+  CANDIDATE_COMMIT="$(git -C "$SYNC" rev-parse --verify "$REVISION^{commit}" 2>/dev/null)" || die "revisão local desconhecida."
+  [[ "$(git -C "$SYNC" rev-parse HEAD)" == "$CANDIDATE_COMMIT" ]] || die "--local-clean exige revisão igual ao HEAD atual."
+  [[ -z "$(git -C "$SYNC" status --porcelain --untracked-files=all)" ]] || die "candidato local precisa estar completamente limpo."
+else
+  git -C "$SYNC" fetch --quiet origin "$REVISION" || die "não foi possível buscar a revisão selecionada."
+  CANDIDATE_COMMIT="$(git -C "$SYNC" rev-parse --verify "refs/remotes/origin/$REVISION^{commit}" 2>/dev/null)" || die "revisão remota selecionada não existe."
 fi
-
-echo "1/6 Sincronizando a referência oficial sem sobrescrever histórico ou mudanças locais."
-git -C "$SYNC" fetch --quiet origin main
-git -C "$SYNC" merge --ff-only origin/main
-python "$SYNC/scripts/termux_runtime_sync.py" prepare "$SYNC" "$STAGE/candidate"
+mkdir -p "$STAGE/source"
+git -C "$SYNC" archive "$CANDIDATE_COMMIT" | tar -x -C "$STAGE/source"
+CANDIDATE="$STAGE/source"
+RUNTIME_SYNC="$CANDIDATE/scripts/termux_runtime_sync.py"
+python "$RUNTIME_SYNC" prepare "$CANDIDATE" "$STAGE/candidate"
+if [[ -d "$PUBLISHER" && ! -L "$PUBLISHER" && -f "$PUBLISHER/publisher_local/context_service.sh" ]]; then
+  [[ -d "$PUBLISHER/core" && -d "$PUBLISHER/publisher_local" ]] || die "clone separado do worker tem estrutura inesperada."
+  PUBLISHER_ENABLED=1
+  PUBLISHER_PAUSE_FLAG="$PUBLISHER_DATA/context.stop"
+  [[ -e "$PUBLISHER_PAUSE_FLAG" ]] && CONTEXT_WAS_PAUSED=1
+  while IFS= read -r line; do
+    [[ "$line" == *publisher_local.context_worker*run* ]] && CONTEXT_WAS_ACTIVE=1
+  done < <(ps -A -o args= 2>/dev/null || true)
+  python "$RUNTIME_SYNC" prepare "$CANDIDATE" "$STAGE/publisher" publisher
+fi
+echo "1/6 Revisão selecionada e pinada: $CANDIDATE_COMMIT"
 
 # Confirma o banco, a API autenticada e o processo sem imprimir nem registrar a credencial.
 echo "2/6 Confirmando que captura e renderização estão ociosas."
-python - "$DATA" "$SYNC" <<'PY'
+python - "$DATA" "$SYNC" "$PUBLISHER_DATA" <<'PY'
 import json,pathlib,sqlite3,subprocess,sys,urllib.request
 from pathlib import Path
-data,sync=Path(sys.argv[1]),Path(sys.argv[2])
+data,sync,publisher_data=Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3])
 db,token=data/'next.sqlite3',data/'token.txt'
 if not db.is_file() or not token.is_file():
     sys.exit("BLOQUEADO: estado local indisponível; não foi confirmado repouso.")
-states=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")
+states=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")
 try:
     with sqlite3.connect("file:"+str(db)+"?mode=ro",uri=True,timeout=5) as con:
         active=con.execute("SELECT COUNT(*) FROM jobs WHERE state IN ("+",".join("?" for _ in states)+")",states).fetchone()[0]
@@ -79,6 +118,18 @@ except Exception as exc:
     sys.exit("BLOQUEADO: não foi possível consultar o estado local ("+type(exc).__name__+").")
 if active or marks:
     sys.exit("BLOQUEADO: há captura, renderização ou marcação pendente.")
+queue=publisher_data/'queue.sqlite3'
+if queue.is_file():
+    try:
+        with sqlite3.connect("file:"+str(queue)+"?mode=ro",uri=True,timeout=5) as con:
+            tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("context_work","gemini_work","audio_refinement","writer_drafts","context_visual"):
+                if table not in tables: continue
+                cols={r[1] for r in con.execute("PRAGMA table_info("+table+")")}
+                if "state" in cols and con.execute("SELECT 1 FROM "+table+" WHERE upper(state) IN ('RUNNING','PROCESSING','UPLOADING','SUBMITTED') LIMIT 1").fetchone():
+                    sys.exit("BLOQUEADO: worker contextual ou análise está processando mídia.")
+    except sqlite3.Error as exc:
+        sys.exit("BLOQUEADO: não foi possível confirmar repouso do worker ("+type(exc).__name__+").")
 try:
     with urllib.request.urlopen("http://127.0.0.1:8766/health",timeout=4) as response:
         online=response.status==200
@@ -113,16 +164,32 @@ PY
 
 echo "3/6 Criando backup completo dos arquivos de runtime que serão substituídos."
 mkdir -p "$BACKUP_ROOT"
-BACKUP="$(python "$SYNC/scripts/termux_runtime_sync.py" backup "$LIVE" "$BACKUP_ROOT")"
-[[ -d "$BACKUP" ]] || die "não foi possível confirmar o backup."
-echo "4/6 Solicitando parada segura ao supervisor."
+BACKUP="$(python "$RUNTIME_SYNC" backup "$LIVE" "$BACKUP_ROOT")"
+[[ -d "$BACKUP" ]] || die "não foi possível confirmar o backup do motor."
+if (( PUBLISHER_ENABLED )); then
+  PUBLISHER_BACKUP="$(python "$RUNTIME_SYNC" backup "$PUBLISHER" "$BACKUP_ROOT" publisher)"
+  [[ -d "$PUBLISHER_BACKUP" ]] || die "não foi possível confirmar o backup do worker separado."
+fi
+echo "4/6 Solicitando parada segura do motor e do worker contextual."
 STOP_ATTEMPTED=1
 bash "$LIVE/scripts/termux-server.sh" stop
-python "$SYNC/scripts/termux_runtime_sync.py" install "$STAGE/candidate" "$LIVE" "$BACKUP"
+if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE && ! CONTEXT_WAS_PAUSED )); then
+  bash "$PUBLISHER/publisher_local/context_service.sh" stop
+  python "$CANDIDATE/scripts/wait_context_worker.py" "$PUBLISHER_DATA" >/dev/null
+fi
+python "$RUNTIME_SYNC" install "$STAGE/candidate" "$LIVE" "$BACKUP"
 INSTALLED=1
-python -m py_compile "$LIVE/core/engine.py" "$LIVE/core/layout_v3.py"
+if (( PUBLISHER_ENABLED )); then
+  python "$RUNTIME_SYNC" install "$STAGE/publisher" "$PUBLISHER" "$PUBLISHER_BACKUP"
+  PUBLISHER_INSTALLED=1
+fi
+python -m py_compile "$LIVE/core/engine.py" "$LIVE/core/layout_v3.py" "$LIVE/publisher_local/context_worker.py" "$LIVE/publisher_local/hybrid_sync_worker.py"
+if (( PUBLISHER_ENABLED )); then python -m py_compile "$PUBLISHER/publisher_local/context_worker.py" "$PUBLISHER/publisher_local/hybrid_sync_worker.py"; fi
 echo "5/6 Iniciando o motor e verificando a API local."
 bash "$LIVE/scripts/termux-server.sh" start
 curl -fsS --max-time 8 http://127.0.0.1:8766/health >/dev/null
+if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE && ! CONTEXT_WAS_PAUSED )); then
+  bash "$PUBLISHER/publisher_local/context_service.sh" start
+fi
 STOP_ATTEMPTED=0
-echo "6/6 Atualização concluída. Backup local preservado em: $BACKUP"
+echo "6/6 Atualização concluída. Revisão=$CANDIDATE_COMMIT Backup_motor=$BACKUP${PUBLISHER_BACKUP:+ Backup_worker=$PUBLISHER_BACKUP}"

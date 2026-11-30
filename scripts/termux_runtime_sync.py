@@ -11,7 +11,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-OPTIONAL_RUNTIME_FILES = frozenset({"core/heavy_work.py", "core/resource_mode.py"})
+OPTIONAL_RUNTIME_FILES = frozenset({
+    "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
+    "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
+    "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
+    "publisher_local/hybrid_sync_worker.py", "publisher_local/export_registry.py",
+})
 
 RUNTIME_FILES = (
     "core/__init__.py",
@@ -30,6 +35,8 @@ RUNTIME_FILES = (
     "core/context_v27.py",
     "core/legacy_top_v29.py",
     "core/render_queue_v28.py",
+    "core/clip_series.py",
+    "core/disk_guard.py",
     "core/speaker.py",
     "core/webcam.py",
     "core/webcam_ffmpeg.py",
@@ -43,12 +50,56 @@ RUNTIME_FILES = (
     "publisher_local/hybrid_remote.py",
     "publisher_local/hybrid_sync.py",
     "publisher_local/hybrid_sync_worker.py",
+    "publisher_local/context_audio.py",
+    "publisher_local/metadata.py",
+    "publisher_local/zernio_send.py",
+    "publisher_local/visual_context.py",
+    "publisher_local/safe_caption.py",
+    "publisher_local/refine_audio.py",
+    "publisher_local/local_writer.py",
+    "publisher_local/gemini_api.py",
+    "publisher_local/requirements-timezone.txt",
+    "publisher_local/context_service.sh",
     "scripts/termux-server.sh",
     "scripts/termux-watchdog.sh",
+    "scripts/export-watcher.sh",
+    "scripts/export-clips.py",
+    "publisher_local/export_registry.py",
     "scripts/termux-boot-entry.sh",
     "assets/clipesdss_logo.png",
     "assets/brand_strip.png",
 )
+
+
+PUBLISHER_RUNTIME_FILES = (
+    "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py",
+    "core/clip_series.py", "publisher_local/__init__.py",
+    "publisher_local/queue_local.py", "publisher_local/context_worker.py",
+    "publisher_local/context_audio.py", "publisher_local/metadata.py",
+    "publisher_local/zernio_send.py", "publisher_local/visual_context.py",
+    "publisher_local/safe_caption.py", "publisher_local/refine_audio.py",
+    "publisher_local/local_writer.py", "publisher_local/gemini_api.py",
+    "publisher_local/gemini_worker.py", "publisher_local/ui_api.py",
+    "publisher_local/hybrid_client.py", "publisher_local/hybrid_remote.py",
+    "publisher_local/hybrid_sync.py", "publisher_local/hybrid_sync_worker.py",
+    "publisher_local/export_registry.py",
+    "publisher_local/context_service.sh",
+    "publisher_local/requirements-timezone.txt",
+)
+OPTIONAL_PUBLISHER_FILES = frozenset({
+    "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
+    "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
+    "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
+    "publisher_local/hybrid_sync_worker.py", "publisher_local/export_registry.py",
+})
+
+
+def files_for(name="runtime"):
+    if name in (None, "runtime"):
+        return RUNTIME_FILES, OPTIONAL_RUNTIME_FILES, "runtime"
+    if name == "publisher":
+        return PUBLISHER_RUNTIME_FILES, OPTIONAL_PUBLISHER_FILES, "publisher"
+    raise ValueError("manifesto desconhecido")
 
 
 def sha256(path: Path) -> str:
@@ -94,12 +145,13 @@ def verify_contract(engine: str, layout: str) -> None:
         raise ValueError("render_clip ainda usa argumento incompatível")
 
 
-def prepare(sync: Path, stage: Path) -> None:
+def prepare(sync: Path, stage: Path, manifest="runtime") -> None:
+    files, _, _ = files_for(manifest)
     engine = (sync / "core/engine.py").read_text(encoding="utf-8")
     layout = (sync / "core/layout_v3.py").read_text(encoding="utf-8")
     verify_contract(engine, layout)
     stage.mkdir(parents=True, exist_ok=False)
-    for relative in RUNTIME_FILES:
+    for relative in files:
         source = sync / relative
         if not source.is_file() or source.is_symlink():
             raise ValueError(f"arquivo de runtime ausente ou irregular: {relative}")
@@ -108,18 +160,19 @@ def prepare(sync: Path, stage: Path) -> None:
         shutil.copy2(source, target)
 
 
-def backup(live: Path, backup_root: Path) -> Path:
+def backup(live: Path, backup_root: Path, manifest="runtime") -> Path:
+    files, optional, manifest_name = files_for(manifest)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_dir = backup_root / f"termux-runtime-{stamp}-{os.getpid()}"
     backup_dir.mkdir(parents=True, exist_ok=False)
     sums = []
     absent = []
-    for relative in RUNTIME_FILES:
+    for relative in files:
         source = live / relative
         if source.is_symlink():
             raise ValueError(f"arquivo instalado ausente ou irregular: {relative}")
         if not source.is_file():
-            if relative in OPTIONAL_RUNTIME_FILES:
+            if relative in optional:
                 absent.append(relative)
                 continue
             raise ValueError(f"arquivo instalado ausente ou irregular: {relative}")
@@ -129,6 +182,7 @@ def backup(live: Path, backup_root: Path) -> Path:
         sums.append(f"{sha256(target)}  {relative}")
     (backup_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
     (backup_dir / ".absent-runtime-files").write_text("\n".join(absent) + "\n", encoding="utf-8")
+    (backup_dir / ".runtime-manifest").write_text(manifest_name + "\n", encoding="utf-8")
     return backup_dir
 
 
@@ -146,9 +200,12 @@ def _replace(source: Path, target: Path) -> None:
 def rollback(live: Path, backup_dir: Path) -> None:
     marker = backup_dir / ".absent-runtime-files"
     absent = {line for line in marker.read_text(encoding="utf-8").splitlines() if line} if marker.is_file() else set()
-    if absent - OPTIONAL_RUNTIME_FILES:
+    manifest_marker=backup_dir/".runtime-manifest"
+    manifest=manifest_marker.read_text(encoding="utf-8").strip() if manifest_marker.is_file() else "runtime"
+    files,optional,_=files_for(manifest)
+    if absent - optional or absent - set(files):
         raise ValueError("manifesto de ausência inválido")
-    for relative in RUNTIME_FILES:
+    for relative in files:
         target = live / relative
         if relative in absent:
             target.unlink(missing_ok=True)
@@ -159,8 +216,10 @@ def rollback(live: Path, backup_dir: Path) -> None:
 
 
 def install(stage: Path, live: Path, backup_dir: Path) -> None:
+    marker=backup_dir/".runtime-manifest"
+    files,_,_=files_for(marker.read_text(encoding="utf-8").strip() if marker.is_file() else "runtime")
     try:
-        for relative in RUNTIME_FILES:
+        for relative in files:
             source = stage / relative
             if not source.is_file():
                 raise ValueError(f"candidato incompleto: {relative}")
@@ -174,10 +233,10 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2:
         raise SystemExit("Uso: termux_runtime_sync.py prepare|backup|install|rollback ...")
     command = argv[1]
-    if command == "prepare" and len(argv) == 4:
-        prepare(Path(argv[2]), Path(argv[3]))
-    elif command == "backup" and len(argv) == 4:
-        print(backup(Path(argv[2]), Path(argv[3])))
+    if command == "prepare" and len(argv) in (4,5):
+        prepare(Path(argv[2]), Path(argv[3]), argv[4] if len(argv)==5 else "runtime")
+    elif command == "backup" and len(argv) in (4,5):
+        print(backup(Path(argv[2]), Path(argv[3]), argv[4] if len(argv)==5 else "runtime"))
     elif command == "install" and len(argv) == 5:
         install(Path(argv[2]), Path(argv[3]), Path(argv[4]))
     elif command == "rollback" and len(argv) == 4:

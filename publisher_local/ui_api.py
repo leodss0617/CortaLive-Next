@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source,audio_render_busy
 from publisher_local.zernio_send import creator,get_key,init_submissions
 from publisher_local.metadata import context_map,clean,normalized
@@ -125,15 +126,17 @@ def delete_local(ident):
             try:outbox.tombstone(ident)
             finally:outbox.close()
             local=q.db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
+            gallery_removed=None
             with contextlib.closing(sqlite3.connect((q.source/'next.sqlite3').resolve().as_uri()+'?mode=rw',uri=True,timeout=8)) as src:
                 src.row_factory=sqlite3.Row
+                from publisher_local.export_registry import ensure_schema,mark_deleted,remove_export
+                ensure_schema(src)
                 with src:
                     src.execute('BEGIN IMMEDIATE')
                     source=src.execute('SELECT id,filename FROM clips WHERE id=?',(ident,)).fetchone()
                     row=source or local
                     if row:
                         name=row['filename']
-                        from pathlib import Path
                         if Path(name).name!=name or not name.lower().endswith('.mp4'):
                             raise ValueError('Nome de arquivo inválido.')
                         file=(q.source/'clips').resolve()/name
@@ -145,6 +148,9 @@ def delete_local(ident):
                             if not source and (not local or digest(p)!=local['digest']):
                                 raise ValueError('Arquivo não corresponde ao registro.')
                             p.unlink()
+                    mark_deleted(src,ident)
+                    gallery=Path(os.environ.get('CORTALIVE_EXPORT_DIR',str(Path.home()/'storage'/'movies'/'CortaLive')))
+                    gallery_removed=remove_export(src,ident,gallery)
                     src.execute('DELETE FROM clips WHERE id=?',(ident,))
             # Keep a small tombstone and attempted_at for deduplication / hourly limits.
             # Never erase remote IDs or reset publication history to an eligible state.
@@ -159,7 +165,7 @@ def delete_local(ident):
                 for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
-            return {'ok':True,'local_only':True}
+            return {'ok':True,'local_only':True,'managed_gallery_copy_removed':gallery_removed}
     finally:q.db.close()
 
 def audio_completion(work_state,transcript):

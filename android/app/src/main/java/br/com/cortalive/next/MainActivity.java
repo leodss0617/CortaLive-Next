@@ -1,6 +1,9 @@
 package br.com.cortalive.next;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
+import android.content.IntentSender;
 import android.os.Bundle;
 import android.os.Build;
 import android.content.Intent;
@@ -40,6 +43,8 @@ import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import android.app.AlertDialog;
 import org.json.JSONArray;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
  private String server="";private String backendName="";private boolean switching=false;private static final String TERMUX="http://127.0.0.1:8766";private WebView web;private LinearLayout root; private View customView; private WebChromeClient.CustomViewCallback fullScreenCallback; private int orientationBefore=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -549,23 +554,52 @@ public class MainActivity extends Activity {
    String key="managed_media_"+pairingProfile()+"_"+id;
    try{
     JSONArray values=new JSONArray(prefs().getString(key,"[]"));
+    List<Uri> ownedUris=new ArrayList<>();
     for(int i=0;i<values.length();i++){
      String raw=values.optString(i,"");Uri uri=Uri.parse(raw);
      if(!"content".equals(uri.getScheme())||!"media".equals(uri.getAuthority())){complete=false;continue;}
-     boolean owned=false;
      try(android.database.Cursor cursor=getContentResolver().query(uri,
        new String[]{MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){
-       owned=cursor!=null&&cursor.moveToFirst()&&("CortaLive-"+id+".mp4").equals(cursor.getString(0));
-     }catch(Exception ignored){}
-     if(!owned){complete=false;continue;}
+       if(cursor!=null&&cursor.moveToFirst()){
+        if(("CortaLive-"+id+".mp4").equals(cursor.getString(0)))ownedUris.add(uri);
+        else complete=false;
+       }
+       // A registered URI already removed by the owner needs no further action.
+     }catch(Exception ignored){complete=false;}
+    }
+    for(Uri uri:ownedUris){
      try{getContentResolver().delete(uri,null,null);}
-     catch(SecurityException|IllegalArgumentException ex){complete=false;}
+     catch(SecurityException|IllegalArgumentException ex){
+      complete=false;
+      if(Build.VERSION.SDK_INT>=30)requestManagedMediaDelete(id,ownedUris);
+      else if(Build.VERSION.SDK_INT==29&&ex instanceof RecoverableSecurityException)
+       requestManagedMediaDelete(id,((RecoverableSecurityException)ex).getUserAction().getActionIntent());
+      break;
+     }
     }
     if(complete)prefs().edit().remove(key).apply();
    }catch(Exception ex){complete=false;}
   }
   return complete;
  }
+ private void requestManagedMediaDelete(String id,RecoverableSecurityException recoverable){
+  if(Build.VERSION.SDK_INT!=29)return;
+  try{
+   prefs().edit().putString("managed_delete_pending",id).apply();
+   runOnUiThread(()->{try{startIntentSenderForResult(recoverable.getUserAction().getActionIntent().getIntentSender(),2701,null,0,0,0);}
+    catch(IntentSender.SendIntentException ex){prefs().edit().remove("managed_delete_pending").apply();}});
+  }catch(Exception ignored){prefs().edit().remove("managed_delete_pending").apply();}
+ }
+ private void requestManagedMediaDelete(String id,List<Uri> uris){
+  if(Build.VERSION.SDK_INT<30||uris.isEmpty())return;
+  try{
+   PendingIntent request=MediaStore.createDeleteRequest(getContentResolver(),uris);
+   prefs().edit().putString("managed_delete_pending",id).apply();
+   runOnUiThread(()->{try{startIntentSenderForResult(request.getIntentSender(),2701,null,0,0,0);}
+    catch(IntentSender.SendIntentException ex){prefs().edit().remove("managed_delete_pending").apply();}});
+  }catch(Exception ignored){prefs().edit().remove("managed_delete_pending").apply();}
+ }
+
  private void fetchClip(String id,boolean download){if(id==null||!id.matches("[a-f0-9]{32}"))return;
   new Thread(()->{HttpURLConnection con=null;try{String path=server+"/api/clips/"+id+"/video";con=(HttpURLConnection)new URL(path).openConnection();con.setConnectTimeout(15000);con.setReadTimeout(60000);con.setRequestProperty("Cookie",CookieManager.getInstance().getCookie(server));if(con.getResponseCode()!=200)throw new Exception("Arquivo não disponível");
     int length=con.getContentLength();if(length>200000000)throw new Exception("Clipe ultrapassa 200 MB");File file=new File(getCacheDir(),id+".mp4");long copied=0;
@@ -573,6 +607,25 @@ public class MainActivity extends Activity {
     if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");rememberManagedMediaUri(id,dest);try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
     else{Uri content=Uri.parse("content://br.com.cortalive.next.studio271.clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
   }catch(Exception ex){runOnUiThread(()->Toast.makeText(this,"Erro: "+ex.getMessage(),Toast.LENGTH_LONG).show());}finally{if(con!=null)con.disconnect();}}).start();
+ }
+ @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+  super.onActivityResult(requestCode,resultCode,data);
+  if(requestCode==2701){
+   String id=prefs().getString("managed_delete_pending","");
+   prefs().edit().remove("managed_delete_pending").apply();
+   if(resultCode==Activity.RESULT_OK&&id.matches("[a-f0-9]{32}")){
+    if(Build.VERSION.SDK_INT==29){
+     boolean removed=deleteManagedCopies(id);
+     Toast.makeText(this,removed?"Cópia gerenciada excluída":"O Android ainda não confirmou todas as exclusões",Toast.LENGTH_LONG).show();
+    }else{
+     String key="managed_media_"+pairingProfile()+"_"+id;
+     prefs().edit().remove(key).apply();
+     File cache=new File(getCacheDir(),id+".mp4");if(cache.exists())cache.delete();
+     Toast.makeText(this,"Exclusão autorizada pelo Android",Toast.LENGTH_LONG).show();
+    }
+   }
+   return;
+  }
  }
  @Override public void onBackPressed(){
  if(customView!=null){web.getWebChromeClient().onHideCustomView();return;}

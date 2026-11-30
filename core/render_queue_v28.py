@@ -4,6 +4,7 @@ Capture threads never wait for a multi-minute video edit.
 from __future__ import annotations
 import heapq
 import itertools
+import hashlib
 import json
 import os
 import threading
@@ -283,6 +284,28 @@ def start(engine):
         threading.Thread(target=_resource_watchdog,name='cortalive-memory-watchdog',
                          daemon=True).start()
 
+def _enqueue_hybrid_source(engine,clip_id,job_id,files,offset,duration,score):
+    try:
+        import os
+        from pathlib import Path
+        from publisher_local.queue_local import Queue
+        from publisher_local.hybrid_sync_worker import enqueue_source_candidate
+        home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+        source=Path(engine.DATA)
+        source_row=engine.qry('SELECT channel_name FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(job_id,),True)
+        q=Queue(home,source)
+        try:
+            enqueue_source_candidate(q,clip_id,files,offset,duration,{
+            'title':'Destaque de áudio da transmissão','score':float(score),
+            'duration':float(duration),'source_name':str((source_row or {}).get('channel_name') or '')[:70],
+            'media_consent':True,
+            })
+        finally:
+            q.db.close()
+    except Exception as exc:
+        _append_render_event(engine,job_id,'hybrid_source','deferred',reason=type(exc).__name__)
+
+
 def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto_with_manual=False):
     e=_engine
     if e is None:return lastclip
@@ -300,7 +323,8 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
             continue
         files,offset,duration=plan
         if duration<45 or (not final and duration<89.5):continue
-        _enqueue(0,'manual:'+m['id'],('manual',job_id,m['id'],tuple(files),offset,duration,99))
+        if _enqueue(0,'manual:'+m['id'],('manual',job_id,m['id'],tuple(files),offset,duration,99)):
+            _enqueue_hybrid_source(e,m['id'],job_id,files,offset,duration,99)
     # A requested mark always comes before automatic scoring/editing.
     if (not allow_auto_with_manual and
             e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(job_id,))):
@@ -322,8 +346,10 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
         if plan is None:continue
         files,offset,duration=plan
         if duration<89.5:continue
-        task=('auto',job_id,str(i),tuple(files),offset,duration,float(item['score']))
-        if _enqueue(10,f'auto:{job_id}:{i}',task):
+        ident=hashlib.sha256(f'{job_id}:{i}'.encode()).hexdigest()[:32]
+        task=('auto',job_id,ident,tuple(files),offset,duration,float(item['score']))
+        if _enqueue(10,f'auto:{job_id}:{ident}',task):
+            _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,float(item['score']))
             _persist_auto_candidate(e,task,'queued')
             centers.add(i)
             return anchor
@@ -381,7 +407,8 @@ def _worker():
                     continue
             result=e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,
-                                 cancel_event=cancel_event if kind=='manual' else None)
+                                 cancel_event=cancel_event if kind=='manual' else None,
+                                 clip_id=ident)
             if kind=='auto' and result is None:
                 # A queued manual mark may preempt the encoder. Keep the task and its files.
                 requeued=_requeue_interrupted_auto(task)

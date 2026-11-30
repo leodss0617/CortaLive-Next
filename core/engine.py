@@ -23,8 +23,8 @@ if not KEYFILE.exists():
     except OSError: pass
 KEY=KEYFILE.read_text(encoding='utf-8').strip()
 HOSTS={'youtube.com':'youtube','youtu.be':'youtube','twitch.tv':'twitch','kick.com':'kick','tiktok.com':'tiktok'}
-STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
-STATES=STATE_ACTIVE+('STOPPED','FAILED','DONE')
+STATE_ACTIVE=('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING')
+STATES=STATE_ACTIVE+('PAUSED','STOPPED','FAILED','DONE')
 LOCK=threading.RLock()
 HEAVY_WORK_LOCK=threading.RLock()
 RENDER_LOCK=HEAVY_WORK_LOCK
@@ -45,7 +45,7 @@ def db():
      id TEXT PRIMARY KEY,url TEXT NOT NULL,platform TEXT NOT NULL,state TEXT NOT NULL,
      message TEXT NOT NULL,created REAL NOT NULL,updated REAL NOT NULL,
      segments INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0,
-     stop INTEGER NOT NULL DEFAULT 0);
+     stop INTEGER NOT NULL DEFAULT 0,pause_requested INTEGER NOT NULL DEFAULT 0);
      CREATE TABLE IF NOT EXISTS clips (
      id TEXT PRIMARY KEY,job_id TEXT NOT NULL,filename TEXT NOT NULL,
      title TEXT NOT NULL,score REAL NOT NULL,duration REAL NOT NULL,
@@ -57,6 +57,9 @@ def db():
      clip_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
      CREATE INDEX IF NOT EXISTS marks_job_idx ON marks(job_id,created);
      CREATE TABLE IF NOT EXISTS layouts (job_id TEXT PRIMARY KEY,camera TEXT NOT NULL DEFAULT 'auto');''')
+    job_columns={row[1] for row in conn.execute('PRAGMA table_info(jobs)')}
+    if 'pause_requested' not in job_columns:
+        conn.execute('ALTER TABLE jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0')
     from .channel_monitor import ensure_schema
     ensure_schema(conn)
     columns = {row[1] for row in conn.execute('PRAGMA table_info(clips)')}
@@ -87,7 +90,10 @@ def exe(sql,params=()):
 def logjob(jid,state=None,message=None,segments=None,seconds=None):
     vals=[];par=[]
     for k,v in [('state',state),('message',message),('segments',segments),('seconds',seconds)]:
-        if v is not None: vals.append(k+'=?');par.append(v)
+        if v is not None:
+            if k=='state':
+                vals.append('state=CASE WHEN pause_requested=1 AND ?<>"PAUSED" THEN state ELSE ? END');par.extend((v,v))
+            else: vals.append(k+'=?');par.append(v)
     vals.append('updated=?');par.append(time.time());par.append(jid)
     exe('UPDATE jobs SET '+','.join(vals)+' WHERE id=?',par)
 
@@ -107,9 +113,9 @@ def normalize_url(url):
 def create(url):
     platform=normalize_url(url);j=uuid.uuid4().hex;now=time.time()
     with LOCK:
-        if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))>=MAX_STREAMS:
+        if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")'))>=MAX_STREAMS:
             raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
-        exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
+        exe('INSERT INTO jobs (id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
 
@@ -122,7 +128,7 @@ def create_auto(stream):
             j=existing
         else:
             j=uuid.uuid4().hex
-            exe('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url,platform,'QUEUED','Transmissão detectada automaticamente; aguardando vaga',now,now,0,0,0))
+            exe('INSERT INTO jobs (id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url,platform,'QUEUED','Transmissão detectada automaticamente; aguardando vaga',now,now,0,0,0))
             exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
     return j
 
@@ -165,6 +171,34 @@ def set_camera(jid,value):
     if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
     exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
     return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
+
+
+def pause_manual_job(jid):
+    job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+    if not job:raise ValueError('Monitoramento não encontrado')
+    if qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True):
+        raise ValueError('A pausa deste controle está disponível para monitoramentos manuais')
+    if job['state']=='PAUSED' and job.get('pause_requested'):
+        return {'id':jid,'state':'PAUSED','ok':True}
+    if job.get('pause_requested'):
+        return {'id':jid,'state':'PAUSING','ok':True}
+    if job['state'] not in ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING'):
+        raise ValueError('Este monitoramento não pode ser pausado agora')
+    exe('UPDATE jobs SET pause_requested=1,message=?,updated=? WHERE id=? AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING") AND pause_requested=0',
+        ('Pausa solicitada; salvando o último bloco com segurança',time.time(),jid))
+    return {'id':jid,'state':'PAUSING','ok':True}
+
+
+def resume_manual_job(jid):
+    job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+    if not job:raise ValueError('Monitoramento não encontrado')
+    if qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True):
+        raise ValueError('A retomada deste controle está disponível para monitoramentos manuais')
+    if job['state']!='PAUSED' or not job.get('pause_requested'):
+        raise ValueError('Aguarde o salvamento do bloco antes de retomar')
+    exe('UPDATE jobs SET state="QUEUED",pause_requested=0,stop=0,message=?,updated=? WHERE id=? AND state="PAUSED" AND pause_requested=1',
+        ('Retomando o mesmo monitoramento',time.time(),jid))
+    return {'id':jid,'state':'QUEUED','ok':True}
 
 
 def mark_moment(jid,note=''):
@@ -415,7 +449,7 @@ def make_ass(lines,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None):
     if not files:return None
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with _render_resource_slot(jid,cancel_event):
@@ -425,7 +459,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
         if not minimum_free_space_available(DATA,min_free_gb):
             raise RuntimeError('Reserva mínima de espaço em disco atingida')
         if cancel_event is not None and cancel_event.is_set():return None
-        cid=uuid.uuid4().hex;dest=DATA/'clips';dest.mkdir(exist_ok=True)
+        cid=clip_id or uuid.uuid4().hex
+        if not re.fullmatch(r"[a-f0-9]{32}",cid):raise ValueError("ID de clipe inválido")
+        dest=DATA/'clips';dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
         listfile=scratch/'concat.txt'
         def escfile(x):return str(x.resolve()).replace('\\','/').replace("'","'\\''")
@@ -732,14 +768,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception:links=[]
             return self.out(200, {'series': history(rows,links)})
         if path=='/api/status':
-            jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
+            jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:
                 job['camera']=layout.get(job['id'],'auto')
+                job['manual']=not bool(qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(job['id'],),True))
                 try:job['last_block_at']=(DATA/'sessions'/job['id']/'capture-timeline.json').stat().st_mtime
                 except OSError:job['last_block_at']=None
             marks=qry('SELECT * FROM marks WHERE status IN ("pending","rendering","done","error") ORDER BY created DESC LIMIT 120')
-            active_count=len(qry('SELECT id FROM jobs WHERE state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")'))
+            active_count=len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")'))
             try: channels=channel_monitor().list()
             except Exception: channels=[]
             from .clip_series import history,title_map
@@ -941,11 +978,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/delete',path):
             try:return self.out(200,delete_job(path.split('/')[3]))
             except ValueError as e:return self.out(409,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(pause|resume)',path):
+            jid,action=path.rsplit('/',1)[0].split('/')[-1],path.rsplit('/',1)[1]
+            try:return self.out(200,pause_manual_job(jid) if action=='pause' else resume_manual_job(jid))
+            except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/stop',path):
             jid=path.split('/')[3];
             stream=qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True)
             if stream: channel_monitor().stop_current(stream['channel_id'])
-            else: exe('UPDATE jobs SET stop=1,updated=? WHERE id=?',(time.time(),jid))
+            else:
+                exe('UPDATE jobs SET stop=1,state=CASE WHEN state IN ("PAUSED","PAUSING") THEN "STOPPED" ELSE state END,pause_requested=0,updated=? WHERE id=?',(time.time(),jid))
             return self.out(200,{'ok':True})
         if re.fullmatch(r'/api/marks/[a-f0-9]{32}/cancel',path):
             from . import render_queue_v28 as queue
@@ -974,10 +1016,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except ValueError as e:return self.out(409,{'error':str(e)})
                 except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
             c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
+            gallery_removed=None
+            try:
+                from publisher_local.export_registry import ensure_schema,mark_deleted,remove_export
+                src=sqlite3.connect(DB,timeout=8);ensure_schema(src)
+                with src:
+                    mark_deleted(src,cid)
+                    gallery=Path(os.environ.get('CORTALIVE_EXPORT_DIR',str(Path.home()/'storage'/'movies'/'CortaLive')))
+                    gallery_removed=remove_export(src,cid,gallery)
+                src.close()
+            except (OSError,sqlite3.Error):
+                return self.out(503,{'error':'Não foi possível registrar a exclusão definitiva.'})
             if c:
-                (DATA/'clips'/c['filename']).unlink(missing_ok=True)
+                name=c['filename']
+                if Path(name).name!=name or not name.lower().endswith('.mp4'):
+                    return self.out(409,{'error':'Nome do clipe inválido.'})
+                media=DATA/'clips'/name
+                if media.is_symlink():return self.out(409,{'error':'Arquivo simbólico não permitido.'})
+                media.unlink(missing_ok=True)
                 exe('DELETE FROM clips WHERE id=?',(cid,))
-            return self.out(200,{'ok':True})
+            return self.out(200,{'ok':True,'managed_gallery_copy_removed':gallery_removed})
         return self.out(404,{'error':'Rota não encontrada'})
     def log_message(self,fmt,*args):print('HTTP',self.address_string(),fmt%args)
 
@@ -1005,6 +1063,13 @@ def configure_service_logging():
     sys.stdout=LogStream(logging.INFO);sys.stderr=LogStream(logging.ERROR)
 
 
+def recover_jobs_after_boot():
+    """Keep explicitly paused monitorings paused across engine restarts."""
+    exe('UPDATE jobs SET state="STOPPED",message="Parado antes de reiniciar" WHERE stop=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")')
+    exe('UPDATE jobs SET state="PAUSED",message="Pausa preservada após reinício" WHERE stop=0 AND pause_requested=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")')
+    exe('UPDATE jobs SET state="QUEUED",message="Retomando captura após reinício" WHERE stop=0 AND pause_requested=0 AND state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
+
+
 def main():
     a=argparse.ArgumentParser();a.add_argument('--host',default='0.0.0.0');a.add_argument('--port',type=int,default=8766);a.add_argument('--self-test',action='store_true');a.add_argument('--sample',help='Render a local authorized file for end-to-end test');o=a.parse_args()
     if o.sample:
@@ -1012,13 +1077,12 @@ def main():
         if not p.is_file():raise SystemExit('Arquivo não encontrado')
         j=uuid.uuid4().hex
         now=time.time()
-        exe('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',(j,p.as_uri(),'local','ANALYZING','Teste com vídeo local',now,now,1,check_media(p),0))
+        exe('INSERT INTO jobs (id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES (?,?,?,?,?,?,?,?,?,?)',(j,p.as_uri(),'local','ANALYZING','Teste com vídeo local',now,now,1,check_media(p),0))
         c=render_clip(j,[p],65,offset=0,seconds=min(50,check_media(p)));logjob(j,'DONE','Teste concluído')
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
     configure_service_logging()
     # Recover interrupted live sessions after Termux:Boot or an engine restart.
-    exe('UPDATE jobs SET state="STOPPED",message="Parado antes de reiniciar" WHERE stop=1 AND state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
-    exe('UPDATE jobs SET state="QUEUED",message="Retomando captura após reinício" WHERE stop=0 AND state IN ("CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")')
+    recover_jobs_after_boot()
     from . import render_queue_v28 as queue
     queue.start(sys.modules[__name__])
     def restore_marks():

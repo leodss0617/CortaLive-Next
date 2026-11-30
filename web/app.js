@@ -1,8 +1,8 @@
 'use strict';
 const by=id=>document.getElementById(id);
 const st={authed:false,busy:false,tab:'monitor',snapshot:null,jobFingerprint:'',clipFingerprint:'',previewFingerprint:'',openedPreviews:new Set(),hasPending:false,showOldClips:false,failedRefresh:0,resumedLocal:false,clipPlayerOpen:false,clipPlayerHistory:false,clipScrollY:0,clipPlayerTrigger:null,currentClip:null,drawerOpen:false,drawerHistory:false};
-const ACTIVE=['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'];
-const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',RECONNECTING:'Reconectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado'};
+const ACTIVE=['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING'];
+const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',RECONNECTING:'Reconectando',CAPTURING:'Monitorando',ANALYZING:'Analisando',RENDERING:'Editando',DONE:'Concluído',FAILED:'Falhou',STOPPED:'Parado',PAUSING:'Pausando',PAUSED:'Pausado'};
 const fmt=x=>Math.floor((x||0)/60)+'m '+Math.round((x||0)%60)+'s';
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined&&text!==null)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(title,cls,handler)=>{const e=el('button',title,cls);e.type='button';e.addEventListener('click',handler);return e};
@@ -201,12 +201,12 @@ function closePublisherReview(){pubReviewVersion++;const root=by('publisherRevie
 async function deleteLocalClip(id,sent=false){
  if(!confirm(sent?'Excluir o arquivo do celular e remover este item do histórico? O vídeo no TikTok será mantido.':'Excluir definitivamente o clipe do celular e da fila de publicação? Vídeos já publicados no TikTok serão mantidos.'))return false;
  try{
-  await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
-  let managedCopiesRemoved=true;
-  try{if(window.CortaLiveAndroid?.deleteManagedCopies)managedCopiesRemoved=window.CortaLiveAndroid.deleteManagedCopies(id)!==false}catch(e){managedCopiesRemoved=false}
+  const deletion=await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
+  let managedCopiesRemoved=deletion.managed_gallery_copy_removed!==false;
+  try{if(window.CortaLiveAndroid?.deleteManagedCopies)managedCopiesRemoved=managedCopiesRemoved&&window.CortaLiveAndroid.deleteManagedCopies(id)!==false}catch(e){managedCopiesRemoved=false}
   pubThumbs.delete(id);pubRows=pubRows.filter(r=>r.id!==id);pubSignature='';st.clipFingerprint='';
   if(['publisher','sent'].includes(st.tab)){closePublisherReview();pubRenderRows();await loadPublisher()}
-  await refresh();notify(managedCopiesRemoved?'Clipe e cópias gerenciadas excluídos.':'Clipe excluído; uma cópia registrada no Downloads não pôde ser removida.');return true;
+  await refresh();notify(managedCopiesRemoved?'Clipe excluído; cópias sem registro não foram alteradas.':'Clipe excluído; uma cópia gerenciada foi preservada porque mudou ou exige autorização.');return true;
  }catch(e){notify(e.message,true);return false}
 }
 async function loadPublisher(){
@@ -408,7 +408,7 @@ function exitLandscape(){
 }
 document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)exitLandscape();});
 
-function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>j.state!=='QUEUED'&&ACTIVE.includes(j.state)).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
+function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>j.state==='PAUSED'||(j.state!=='QUEUED'&&ACTIVE.includes(j.state))).slice(0,3);const sig=JSON.stringify(jobs.map(j=>[j.id,j.platform,j.url,j.state,j.seconds]));
 // Keep iframes alive across 5-second status polling. Mutate only the labels and buttons.
 const root=by('livegrid');const existing=Array.from(root.querySelectorAll('[data-live-job]')).map(x=>x.dataset.liveJob);const ids=jobs.map(j=>j.id);
 if(existing.join('|')!==ids.join('|')){root.replaceChildren();if(!jobs.length){root.append(el('div','Inicie uma transmissão em Monitorar para assisti-la aqui.','empty'));return}
@@ -417,10 +417,10 @@ const actions=el('div',null,'player-actions'),embed=liveEmbed(j);
 const play=btn('▶ Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
 play.disabled=!embed;actions.append(play);actions.append(btn('⤢ Paisagem / HD','btn',()=>openLandscape(holder,embed)));
 const external=el('a','↗ Abrir na plataforma','btn');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
-const markbtn=btn('★ Marcar 1:30','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);c.append(actions);
+const markbtn=btn('★ Marcar 1:30','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);const monitorToggle=btn('Pausar monitoramento','btn',()=>{});monitorToggle.dataset.monitorToggle=j.id;actions.append(monitorToggle);c.append(actions);
 const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c)
 }}
-for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const badge=box.querySelector('.livehead .state');if(badge){badge.textContent=j.state==='CAPTURING'?'● Gravando':(STATUS[j.state]||j.state);badge.className='state '+j.state}const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados'+(j.last_block_at?' · Último bloco: '+new Date(j.last_block_at*1000).toLocaleTimeString():'');const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j)}
+for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const badge=box.querySelector('.livehead .state');if(badge){badge.textContent=j.state==='CAPTURING'?'● Gravando':(STATUS[j.state]||j.state);badge.className='state '+j.state}const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados'+(j.last_block_at?' · Último bloco: '+new Date(j.last_block_at*1000).toLocaleTimeString():'');const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j);const toggle=box.querySelector('[data-monitor-toggle]');if(toggle){toggle.hidden=!j.manual;toggle.disabled=!j.manual;toggle.textContent=j.state==='PAUSED'?'Retomar monitoramento':(j.pause_requested?'Salvando pausa…':'Pausar monitoramento');toggle.disabled=!j.manual||!!j.pause_requested;toggle.onclick=async()=>{try{await api('/api/jobs/'+j.id+'/'+(j.state==='PAUSED'?'resume':'pause'),'POST',{});await refresh()}catch(e){notify(e.message,true)}}}}
 }
 function clipPlayerStatus(message,error=false){const status=by('clipPlayerStatus');if(status){status.textContent=message||'';status.classList.toggle('error',!!error)}}
 function closeClipPlayer(fromHistory=false){

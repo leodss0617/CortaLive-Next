@@ -19,6 +19,7 @@ class EngineRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='cortalive-runtime-') as temp:
             data=Path(temp)
             job='a'*32
+            mark_id='b'*32
             session=data/'sessions'/job/'connection_01'
             session.mkdir(parents=True)
             source=session/'seg_000001.mp4'
@@ -36,8 +37,8 @@ class EngineRuntimeTests(unittest.TestCase):
             seed=subprocess.run([
                 sys.executable,'-c',
                 "from core import engine; engine.db(); "
-                f"engine.exe('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',('{job}','local://fixture','local','DONE','test',1,1,1,100,0)); "
-                f"engine.exe('INSERT INTO marks(id,job_id,offset,created,status,clip_id,note) VALUES(?,?,?,?,?,?,?)',('manual-test','{job}',50,1,'pending','','manual test')); "
+                f"engine.exe('INSERT INTO jobs(id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES(?,?,?,?,?,?,?,?,?,?)',('{job}','local://fixture','local','DONE','test',1,1,1,100,0)); "
+                f"engine.exe('INSERT INTO marks(id,job_id,offset,created,status,clip_id,note) VALUES(?,?,?,?,?,?,?)',('{mark_id}', '{job}',50,1,'pending','','manual test')); "
                 f"engine.exe('INSERT INTO layouts(job_id,camera) VALUES(?,?)',('{job}','single'))",
             ],cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
             self.assertEqual(seed.returncode,0,seed.stderr)
@@ -68,7 +69,7 @@ class EngineRuntimeTests(unittest.TestCase):
                     if current.get('kind') and (current.get('progress',0)>0 or current.get('note')):
                         saw_visible_phase=True
                     with sqlite3.connect(data/'next.sqlite3') as conn:
-                        mark=conn.execute('SELECT status FROM marks WHERE id=?',('manual-test',)).fetchone()
+                        mark=conn.execute('SELECT status FROM marks WHERE id=?',(mark_id,)).fetchone()
                         clips=conn.execute('SELECT title,filename FROM clips WHERE job_id=? ORDER BY created',(job,)).fetchall()
                     if mark and mark[0]=='done' and len(clips)>=2:break
                     time.sleep(.2)

@@ -35,7 +35,8 @@ class HybridOutbox:
                 lease_until REAL NOT NULL DEFAULT 0,
                 last_error TEXT NOT NULL DEFAULT '',
                 result_json TEXT NOT NULL DEFAULT '',
-                sent_at REAL NOT NULL DEFAULT 0
+                sent_at REAL NOT NULL DEFAULT 0,
+                source_manifest_json TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS hybrid_events_due
                 ON hybrid_events(state,next_attempt,created);
@@ -51,8 +52,11 @@ class HybridOutbox:
                 revision INTEGER NOT NULL
             );
         """)
-        if 'sent_at' not in {row[1] for row in self.db.execute("PRAGMA table_info(hybrid_events)")}:
+        columns={row[1] for row in self.db.execute("PRAGMA table_info(hybrid_events)")}
+        if 'sent_at' not in columns:
             self.db.execute("ALTER TABLE hybrid_events ADD COLUMN sent_at REAL NOT NULL DEFAULT 0")
+        if 'source_manifest_json' not in columns:
+            self.db.execute("ALTER TABLE hybrid_events ADD COLUMN source_manifest_json TEXT NOT NULL DEFAULT ''")
         self.db.commit()
 
     def retry_failed_deletions(self,now=None):
@@ -88,7 +92,7 @@ class HybridOutbox:
                 path.unlink(missing_ok=True)
         except OSError:pass
 
-    def enqueue_analysis(self, clip_id, digest, revision, payload, now=None):
+    def enqueue_analysis(self, clip_id, digest, revision, payload, now=None, source_manifest=None):
         now = time.time() if now is None else float(now)
         if not re.fullmatch(r"[a-f0-9]{32}", str(clip_id or "")):
             raise ValueError("ID de clipe inválido")
@@ -117,9 +121,10 @@ class HybridOutbox:
             event_id = uuid.uuid4().hex
             self.db.execute(
                 """INSERT INTO hybrid_events
-                   (event_id,clip_id,action,digest,revision,payload_json,state,created,updated,next_attempt)
-                   VALUES(?,?,'ANALYZE',?,?,?,'PENDING',?,?,?)""",
-                (event_id, clip_id, digest, revision, encoded, now, now, now),
+                   (event_id,clip_id,action,digest,revision,payload_json,state,created,updated,next_attempt,source_manifest_json)
+                   VALUES(?,?,'ANALYZE',?,?,?,'PENDING',?,?,?,?)""",
+                (event_id, clip_id, digest, revision, encoded, now, now, now,
+                 json.dumps(source_manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if source_manifest else ""),
             )
             self.db.execute(
                 """INSERT INTO hybrid_current(clip_id,event_id,digest,revision) VALUES(?,?,?,?)
@@ -130,7 +135,7 @@ class HybridOutbox:
         if stale_event_id:self._remove_proxy(stale_event_id)
         return event_id
 
-    def enqueue_candidate(self, clip_id, digest, payload, now=None):
+    def enqueue_candidate(self, clip_id, digest, payload, now=None, source_manifest=None):
         now = time.time() if now is None else float(now)
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         current = self.db.execute(
@@ -140,7 +145,13 @@ class HybridOutbox:
         if current and current["digest"] == digest and current["payload_json"] == encoded:
             return current["event_id"]
         revision = int(current["revision"] + 1) if current else 1
-        return self.enqueue_analysis(clip_id, digest, revision, payload, now=now)
+        return self.enqueue_analysis(clip_id, digest, revision, payload, now=now, source_manifest=source_manifest)
+
+    def has_source_candidate(self, clip_id):
+        return bool(self.db.execute(
+            "SELECT 1 FROM hybrid_current c JOIN hybrid_events e ON e.event_id=c.event_id "
+            "WHERE c.clip_id=? AND instr(e.source_manifest_json, 'files')>0", (clip_id,)
+        ).fetchone())
 
     def tombstone(self, clip_id, now=None):
         now = time.time() if now is None else float(now)

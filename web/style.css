@@ -244,3 +244,5 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 #geminiState{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:560px){.gemini-quota{grid-template-columns:repeat(2,minmax(0,1fr))}.gemini-actions>*{width:100%;flex:1 1 100%}}
 @media(max-width:360px){.gemini-quota{grid-template-columns:minmax(0,1fr)}}
+
+.state.PAUSED{background:#6b7280;color:#fff}

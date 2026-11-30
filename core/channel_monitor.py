@@ -10,7 +10,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-ACTIVE_JOBS = ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
+ACTIVE_JOBS = ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING')
 
 PLATFORMS = {'kick.com': 'kick', 'twitch.tv': 'twitch', 'youtube.com': 'youtube',
              'youtu.be': 'youtube', 'tiktok.com': 'tiktok'}

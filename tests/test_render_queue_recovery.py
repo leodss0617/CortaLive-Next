@@ -59,6 +59,35 @@ class RenderQueueRecoveryTests(unittest.TestCase):
                     queue._heap[:]=old_heap;queue._keys.clear();queue._keys.update(old_keys)
                     queue._engine=old_engine
 
+
+    def test_auto_capture_candidate_is_enqueued_for_hybrid_before_render(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data=Path(temp);source=data/'sessions'/'job-source'/'connection_01'/'seg_000001.ts'
+            source.parent.mkdir(parents=True);source.write_bytes(b'stable source segment')
+            class Engine:
+                DATA=data
+                MIN_AUTO_SCORE=86
+                def qry(self,*args,**kwargs):return []
+                def exe(self,*args,**kwargs):return 1
+            observed=[]
+            old_heap,old_keys=list(queue._heap),set(queue._keys)
+            with queue._condition:queue._heap.clear();queue._keys.clear()
+            try:
+                with patch.object(queue,'_enqueue_hybrid_source',side_effect=lambda *args:observed.append(args)), \
+                     patch.object(queue,'_persist_auto_candidate'), \
+                     patch('core.context_v27.planned_half',return_value=60), \
+                     patch('core.context_v27.clip_slice',return_value=((source,),10,90)):
+                    queue._engine=Engine()
+                    queue.schedule('job-source',[{'path':str(source),'dur':100,'score':95}],set(),-999)
+                self.assertEqual(len(observed),1)
+                self.assertEqual(observed[0][1],__import__('hashlib').sha256(b'job-source:0').hexdigest()[:32])
+                self.assertEqual(observed[0][3],(source,))
+                self.assertEqual(queue.snapshot()['tasks'][0]['kind'],'auto')
+            finally:
+                with queue._condition:
+                    queue._heap[:]=old_heap;queue._keys.clear();queue._keys.update(old_keys)
+                    queue._engine=None
+
     def test_resource_wait_uses_the_live_engine_instance_and_a_deadline(self):
         class Mode:
             def __init__(self):
