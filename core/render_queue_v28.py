@@ -292,12 +292,19 @@ def _enqueue_hybrid_source(engine,clip_id,job_id,files,offset,duration,score):
         from publisher_local.hybrid_sync_worker import enqueue_source_candidate
         home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
         source=Path(engine.DATA)
-        source_row=engine.qry('SELECT channel_name FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(job_id,),True)
+        from .clip_source import resolve_clip_source
+        from .clip_series import source_position
+        source_row=engine.qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(job_id,),True)
+        parent=engine.qry('SELECT url,platform FROM jobs WHERE id=?',(job_id,),True)
+        identity=resolve_clip_source(source_row,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+        position,connection=source_position(source/'sessions'/job_id,files,offset)
         q=Queue(home,source)
         try:
             enqueue_source_candidate(q,clip_id,files,offset,duration,{
             'title':'Destaque de áudio da transmissão','score':float(score),
-            'duration':float(duration),'source_name':str((source_row or {}).get('channel_name') or '')[:70],
+            'duration':float(duration),'source_name':identity['source_name'],
+            'source_platform':identity['source_platform'],'source_job_id':job_id,
+            'sequence_start':position,'sequence_connection':connection,
             'media_consent':True,
             })
         finally:

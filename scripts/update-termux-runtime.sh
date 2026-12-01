@@ -131,6 +131,10 @@ except Exception as exc:
 if active or marks:
     sys.exit("BLOQUEADO: há captura, renderização ou marcação pendente.")
 queue=publisher_data/'queue.sqlite3'
+sys.path.insert(0,str(sync/'scripts'))
+from termux_update_guard import hybrid_queue_is_quiescent
+if not hybrid_queue_is_quiescent(queue):
+    sys.exit("BLOQUEADO: uma transferência híbrida ainda está ativa; tente após a liberação do evento.")
 if queue.is_file():
     try:
         with sqlite3.connect("file:"+str(queue)+"?mode=ro",uri=True,timeout=5) as con:

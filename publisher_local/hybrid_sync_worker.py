@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from publisher_local.hybrid_sync import HybridOutbox
 from publisher_local.queue_local import clip_path, digest
 
 POLL_SECONDS = 30
+REMOTE_ANALYSIS_TIMEOUT_SECONDS = 3 * 60 * 60
 
 
 def _digest_sources(files):
@@ -113,6 +115,38 @@ def _proxy(q, event, source, source_manifest=None):
         concat.unlink(missing_ok=True)
 
 
+def _persist_gallery_title(q, clip, analysis):
+    """Apply an accepted VPS title only to the same unchanged generic gallery clip."""
+    clip=dict(clip)
+    from publisher_local.gemini_api import usable_for_review
+    if not usable_for_review(analysis,clip.get("duration",0),clip.get("score",0)):
+        return False
+    titles=analysis.get("titles")
+    best=analysis.get("best_title_index")
+    title=" ".join(str(titles[best]).split())[:160]
+    from publisher_local.metadata import generic
+    if generic(title,clip.get("source_name","")):
+        return False
+    try:
+        path=clip_path(q.source,clip["filename"])
+        if digest(path)!=clip["digest"]:return False
+        database=q.source/"next.sqlite3"
+        if database.is_symlink() or not database.is_file():return False
+        with sqlite3.connect(database,timeout=5) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            columns={row[1] for row in db.execute("PRAGMA table_info(clips)")}
+            if not {"id","filename","title","source_name"}<=columns:return False
+            current=db.execute("SELECT filename,title,source_name FROM clips WHERE id=?",(clip["id"],)).fetchone()
+            current_title=str(current[1] or "") if current else ""
+            normalized_title=current_title.casefold().strip()
+            auto_fallback=(normalized_title.endswith(" · momento marcado") or normalized_title.endswith(" · trecho da live"))
+            if not current or current[0]!=clip["filename"] or not (generic(current_title,current[2]) or auto_fallback):return False
+            changed=db.execute("UPDATE clips SET title=? WHERE id=? AND filename=?",(title,clip["id"],clip["filename"]))
+            return changed.rowcount==1
+    except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):
+        return False
+
+
 def _apply_result(q, event, analysis, now):
     current = q.db.execute(
         "SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
@@ -128,6 +162,7 @@ def _apply_result(q, event, analysis, now):
     init_gemini(q)
     _save(q, current, "DONE", now, result=json.dumps(
         analysis, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    _persist_gallery_title(q,current,analysis)
     return True
 
 
@@ -195,11 +230,12 @@ def sync_once(q, client=None, now=None):
         if not config.get("endpoint") or not config.get("token"):
             return "HYBRID_DISABLED" if config.get("enabled") else "HYBRID_DELETE_CONFIG_REQUIRED"
         client = client or HybridClient(config["endpoint"], config["token"])
-        sent = outbox.due_sent(limit=5, now=now) if config.get("enabled") else []
+        sent = outbox.due_sent(limit=2, now=now) if config.get("enabled") else []
         for event in sent:
-            if int(event["attempts"]) >= outbox.MAX_ATTEMPTS:
+            sent_at=float(event.get("sent_at") or now)
+            if now-sent_at >= REMOTE_ANALYSIS_TIMEOUT_SECONDS:
                 outbox.fail(event["event_id"], "REMOTE_ANALYSIS_TIMEOUT", now)
-                return "HYBRID_FALLBACK_LOCAL"
+                continue
             if not outbox.mark_attempt(event["event_id"], now=now):
                 continue
             try:
@@ -209,20 +245,20 @@ def sync_once(q, client=None, now=None):
                         or answer.get("digest") != event["digest"]
                         or answer.get("revision") != event["revision"]):
                     outbox.fail(event["event_id"], "REMOTE_REVISION_MISMATCH", now)
-                    return "HYBRID_FALLBACK_LOCAL"
+                    continue
                 if answer.get("state") == "DELETED":
                     outbox.fail(event["event_id"], "REMOTE_TOMBSTONE", now)
-                    return "HYBRID_DELETED"
+                    continue
                 if answer.get("state") == "FAILED":
                     outbox.fail(event["event_id"], str(answer.get("error_code") or "REMOTE_ANALYSIS_FAILED"), now)
-                    return "HYBRID_FALLBACK_LOCAL"
+                    continue
                 analysis = answer.get("analysis")
                 if answer.get("state") == "DONE" and isinstance(analysis, dict):
                     current = q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                                            (event["clip_id"],)).fetchone()
                     if not current:
                         outbox.defer_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
-                        return "HYBRID_WAIT_FINAL_CLIP"
+                        continue
                     outbox.update_progress(event["event_id"], "gemini", duration_ms=max(0,int((now-float(event.get("sent_at") or now))*1000)), now=now)
                     if outbox.complete_analysis(event["event_id"], event["digest"],
                                                 event["revision"], analysis, now):
@@ -231,10 +267,10 @@ def sync_once(q, client=None, now=None):
                         return "HYBRID_ANALYSIS_UPDATED"
                     return "HYBRID_RESULT_STALE"
                 outbox.defer_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
-                return "HYBRID_ANALYSIS_PENDING"
+                continue
             except HybridTransportError as exc:
                 outbox.retry(event["event_id"], now=now, error=exc.code)
-                return "HYBRID_RETRY_QUEUED"
+                continue
         pending = outbox.pending(limit=5, now=now)
         if not config.get("enabled"):
             pending = [event for event in pending if event["action"] == "DELETE"]
@@ -317,7 +353,7 @@ def sync_once(q, client=None, now=None):
                 outbox.retry(event["event_id"], now=now, error=exc.code)
                 return "HYBRID_RETRY_QUEUED"
             except BlockingIOError:
-                outbox.retry(event["event_id"], now=now, error="LOCAL_ENGINE_BUSY")
+                outbox.defer_in_flight(event["event_id"], now=now, poll_after=POLL_SECONDS)
                 return "HYBRID_WAIT_LOCAL_BUSY"
             except (OSError, ValueError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
                 outbox.fail(event["event_id"], type(exc).__name__, now)

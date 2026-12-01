@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import sqlite3
 import time
 from pathlib import Path
+from core.clip_source import resolve_clip_source
 
 SOURCE=Path(os.environ.get('CORTALIVE_DATA',str(Path.home()/'.cortalive-termux')))
 HOME=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
@@ -45,23 +46,35 @@ def channel_name_from_url(url):
         return name if re.fullmatch(r'[A-Za-z0-9_.-]{2,70}',name) else ''
     except (TypeError,ValueError):return ''
 
-def source_identity(db,row):
-    """Use only clip metadata or the exact parent job; never a global last streamer."""
+def source_details(db,row):
+    """Resolve identity only from this clip's parent job or its stream row."""
     row=dict(row)
-    name=str(row.get('source_name') or '').strip()
-    if name and name.casefold() not in ('clipe','origem não identificada'):return name[:70]
-    job=row.get('job_id')
-    if not job:return ''
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if 'channel_streams' in tables:
-        rows=db.execute("SELECT DISTINCT channel_name FROM channel_streams WHERE job_id=? AND trim(channel_name)<>''",(job,)).fetchall()
-        if len(rows)==1:return str(rows[0][0]).strip()[:70]
-    if 'jobs' in tables:
+    stream=None
+    if 'channel_streams' in tables and row.get('job_id'):
+        cols={r[1] for r in db.execute('PRAGMA table_info(channel_streams)')}
+        if {'job_id','detected_at','channel_name','platform'}<=cols:
+            found=db.execute('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(row['job_id'],)).fetchone()
+            if found:stream=dict(found)
+    parent=None
+    if 'jobs' in tables and row.get('job_id'):
         cols={r[1] for r in db.execute('PRAGMA table_info(jobs)')}
         if {'id','url'}<=cols:
-            parent=db.execute('SELECT url FROM jobs WHERE id=?',(job,)).fetchone()
-            if parent:return channel_name_from_url(parent[0])
-    return ''
+            fields=['url']+(['platform'] if 'platform' in cols else [])
+            found=db.execute('SELECT '+','.join(fields)+' FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
+            if found:parent=dict(found)
+    result=resolve_clip_source(stream,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+    old_name=str(row.get('source_name') or '').strip()
+    if not result['source_name'] and old_name.casefold() not in ('clipe','origem não identificada'):
+        result['source_name']=old_name[:70]
+    if not result['source_platform']:
+        result['source_platform']=str(row.get('source_platform') or '').strip().lower()
+    return result
+
+
+def source_identity(db,row):
+    return source_details(db,row)['source_name']
+
 
 def clip_path(source,name):
     root=(source/'clips').resolve()
@@ -88,8 +101,11 @@ class Queue:
             id TEXT PRIMARY KEY, filename TEXT NOT NULL,digest TEXT UNIQUE NOT NULL,
             score REAL NOT NULL,duration REAL NOT NULL,caption TEXT NOT NULL,
             created REAL NOT NULL,state TEXT NOT NULL DEFAULT 'REVIEW',
-            source_name TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '');
+            source_name TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '',
+            source_platform TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);''')
+        columns={row[1] for row in self.db.execute('PRAGMA table_info(clips)')}
+        if 'source_platform' not in columns:self.db.execute("ALTER TABLE clips ADD COLUMN source_platform TEXT NOT NULL DEFAULT ''")
         self.db.execute("INSERT OR IGNORE INTO settings VALUES('since',?)",(str(time.time()),))
         self.db.commit()
     def scan(self):
@@ -98,11 +114,19 @@ class Queue:
             rows=[dict(r) for r in src.execute("""SELECT *
               FROM clips WHERE created>=? AND score>=85 AND duration BETWEEN 89 AND 151
               ORDER BY created ASC,id ASC""",(since,))]
-            for row in rows:row['source_name']=source_identity(src,row)
+            present={row['id'] for row in rows}
+            existing=self.db.execute("SELECT id FROM clips WHERE state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada') OR trim(source_platform)='')").fetchall()
+            for item in existing:
+                ident=item['id']
+                if ident in present:continue
+                found=src.execute("SELECT * FROM clips WHERE id=?",(ident,)).fetchone()
+                if found:rows.append(dict(found));present.add(ident)
+            for row in rows:row.update(source_details(src,row))
         for row in rows:
             if self.db.execute('SELECT 1 FROM clips WHERE id=?',(row['id'],)).fetchone():
-                if row['source_name']:
-                    self.db.execute("UPDATE clips SET source_name=? WHERE id=? AND state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada'))",(row['source_name'],row['id']))
+                if row['source_name'] or row['source_platform']:
+                    self.db.execute("UPDATE clips SET source_name=CASE WHEN trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada') THEN coalesce(nullif(?,''),source_name) ELSE source_name END,source_platform=CASE WHEN trim(source_platform)='' THEN coalesce(nullif(?,''),source_platform) ELSE source_platform END WHERE id=? AND state IN ('REVIEW','READY')",
+                        (row['source_name'],row['source_platform'],row['id']))
                 continue
             try:
                 p=clip_path(self.source,row['filename'])
@@ -115,9 +139,9 @@ class Queue:
             name=' '.join(str(row['source_name'] or '').split())[:70]
             caption=title+(' — '+name if name else '')+' #Clipes #Lives'
             self.db.execute("""INSERT OR IGNORE INTO clips
-                (id,filename,digest,score,duration,caption,created,source_name)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (row['id'],row['filename'],sha,row['score'],row['duration'],caption,row['created'],name))
+                (id,filename,digest,score,duration,caption,created,source_name,source_platform)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (row['id'],row['filename'],sha,row['score'],row['duration'],caption,row['created'],name,row['source_platform']))
         self.db.commit()
         try:
             from publisher_local.hybrid_client import load_config
@@ -126,13 +150,14 @@ class Queue:
                 by_id={row['id']:row for row in rows}
                 outbox=HybridOutbox(self.home/'queue.sqlite3')
                 try:
-                    for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,created FROM clips WHERE state IN ('REVIEW','READY')"):
+                    for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,source_platform,created FROM clips WHERE state IN ('REVIEW','READY')"):
                         if outbox.has_source_candidate(clip['id']):continue
                         source_row=by_id.get(clip['id'])
                         if not source_row:continue
                         payload={'filename':clip['filename'],'title':str(source_row.get('title') or clip['caption']).strip()[:180],
                             'score':float(clip['score']),'duration':float(clip['duration']),
                             'source_name':str(clip['source_name'] or source_row.get('source_name') or '')[:70],
+                            'source_platform':str(clip['source_platform'] or source_row.get('source_platform') or '')[:20],
                             'transcript':str(source_row.get('transcript') or '')[:5000],
                             'source_job_id':str(source_row.get('job_id') or '')[:160],
                             'sequence_start':source_row.get('sequence_start'),

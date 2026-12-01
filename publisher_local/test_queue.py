@@ -33,10 +33,27 @@ class TestLocalQueue(unittest.TestCase):
         self.db.commit()
         self.q.scan()
         self.assertEqual(self.q.rows()[0]['source_name'],'gabepeixe')
+        self.assertEqual(self.q.rows()[0]['source_platform'],'kick')
         self.q.db.execute("UPDATE clips SET source_name=''")
         self.q.db.commit()
         self.q.scan()
         self.assertEqual(self.q.rows()[0]['source_name'],'gabepeixe')
+    def test_scan_backfills_identity_for_existing_publisher_rows_older_than_queue_start(self):
+        from publisher_local.queue_local import digest
+        self.add('old')
+        self.db.execute("ALTER TABLE clips ADD COLUMN job_id TEXT")
+        self.db.execute("ALTER TABLE clips ADD COLUMN source_platform TEXT")
+        self.db.execute("UPDATE clips SET job_id='manual-job',source_name='',source_platform='',created=1")
+        self.db.execute("CREATE TABLE jobs(id TEXT,url TEXT,platform TEXT)")
+        self.db.execute("INSERT INTO jobs VALUES('manual-job','https://twitch.tv/StreamerOne','twitch')")
+        self.db.commit()
+        media=self.source/'clips'/'old.mp4';sha=digest(media)
+        self.q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created,source_name,source_platform) VALUES(?,?,?,?,?,?,?,?,?)",
+                          ('old','old.mp4',sha,90,90,'caption',1,'',''))
+        self.q.db.commit();self.q.scan()
+        row=self.q.db.execute("SELECT source_name,source_platform FROM clips WHERE id='old'").fetchone()
+        self.assertEqual(tuple(row),('StreamerOne','twitch'))
+
     def test_channel_url_never_guesses_video_id(self):
         from publisher_local.queue_local import channel_name_from_url
         for url in ('https://youtube.com/watch?v=abc','https://youtu.be/abc','https://kick.com/video/abc','https://kick.com.evil.example/gabepeixe','https://twitch.tv/videos/123'):

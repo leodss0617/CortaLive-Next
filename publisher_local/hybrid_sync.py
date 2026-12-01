@@ -43,7 +43,9 @@ class HybridOutbox:
                 prep_ms INTEGER NOT NULL DEFAULT 0,
                 upload_ms INTEGER NOT NULL DEFAULT 0,
                 gemini_wait_ms INTEGER NOT NULL DEFAULT 0,
-                manual_retry INTEGER NOT NULL DEFAULT 0
+                manual_retry INTEGER NOT NULL DEFAULT 0,
+                polls INTEGER NOT NULL DEFAULT 0,
+                failure_attempts INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS hybrid_events_due
                 ON hybrid_events(state,next_attempt,created);
@@ -58,6 +60,10 @@ class HybridOutbox:
                 digest TEXT NOT NULL,
                 revision INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS hybrid_scheduler(
+                id INTEGER PRIMARY KEY CHECK(id=1), last_action TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO hybrid_scheduler(id,last_action) VALUES(1,'ANALYZE');
         """)
         columns={row[1] for row in self.db.execute("PRAGMA table_info(hybrid_events)")}
         if 'sent_at' not in columns:
@@ -71,13 +77,19 @@ class HybridOutbox:
             self.db.execute("ALTER TABLE hybrid_events ADD COLUMN bytes_transferred INTEGER NOT NULL DEFAULT 0")
         for field in ('prep_ms','upload_ms','gemini_wait_ms','manual_retry'):
             if field not in columns:self.db.execute(f"ALTER TABLE hybrid_events ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+        if 'polls' not in columns:
+            self.db.execute("ALTER TABLE hybrid_events ADD COLUMN polls INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE hybrid_events SET polls=attempts WHERE sent_at>0")
+        if 'failure_attempts' not in columns:
+            self.db.execute("ALTER TABLE hybrid_events ADD COLUMN failure_attempts INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE hybrid_events SET failure_attempts=CASE WHEN sent_at>0 THEN 0 ELSE attempts END")
         self.db.commit()
 
     def retry_failed_deletions(self,now=None):
         now=time.time() if now is None else float(now)
         with self.db:
             cur=self.db.execute(
-                "UPDATE hybrid_events SET state='PENDING',attempts=0,next_attempt=?,lease_until=0,updated=?,last_error='' WHERE action='DELETE' AND state='FAILED'",
+                "UPDATE hybrid_events SET state='PENDING',failure_attempts=0,next_attempt=?,lease_until=0,updated=?,last_error='',stage='queued' WHERE action='DELETE' AND state='FAILED'",
                 (now,now),
             )
             return cur.rowcount
@@ -90,7 +102,7 @@ class HybridOutbox:
         pending_analyses=sum(int(row['count']) for row in rows
                              if row['action']=='ANALYZE' and row['state'] in ('PENDING','RETRY','IN_FLIGHT','SENT'))
         failed=sum(int(row['count']) for row in rows if row['state']=='FAILED')
-        recent=self.db.execute("SELECT clip_id,state,stage,attempts,last_error,bytes_transferred,prep_ms,upload_ms,gemini_wait_ms,updated FROM hybrid_events WHERE action='ANALYZE' ORDER BY updated DESC LIMIT 12").fetchall()
+        recent=self.db.execute("SELECT action,clip_id,state,stage,attempts,failure_attempts,polls,last_error,bytes_transferred,prep_ms,upload_ms,gemini_wait_ms,updated FROM hybrid_events WHERE state NOT IN ('DONE','CANCELLED','STALE') ORDER BY updated DESC LIMIT 12").fetchall()
         return {'pending_analysis':pending_analyses,'pending_deletions':pending_deletes,
                 'failed':failed,'counts':counts,'recent':[dict(row) for row in recent]}
 
@@ -120,7 +132,7 @@ class HybridOutbox:
         row=self.db.execute("SELECT event_id FROM hybrid_current WHERE clip_id=?",(clip_id,)).fetchone()
         if not row:return 0
         with self.db:
-            return self.db.execute("UPDATE hybrid_events SET state='PENDING',attempts=0,next_attempt=?,lease_until=0,last_error='',stage='queued',bytes_transferred=0,manual_retry=1,updated=? WHERE event_id=? AND action='ANALYZE' AND state='FAILED'",
+            return self.db.execute("UPDATE hybrid_events SET state='PENDING',failure_attempts=0,next_attempt=?,lease_until=0,last_error='',stage='queued',bytes_transferred=0,manual_retry=1,updated=? WHERE event_id=? AND action='ANALYZE' AND state='FAILED'",
                                    (now,now,row['event_id'])).rowcount
 
 
@@ -235,11 +247,13 @@ class HybridOutbox:
                    WHERE state='IN_FLIGHT' AND lease_until<=?""",
                 (now, now, now),
             )
+        last_action=self.db.execute("SELECT last_action FROM hybrid_scheduler WHERE id=1").fetchone()[0]
+        preferred='ANALYZE' if last_action=='DELETE' else 'DELETE'
         rows = self.db.execute(
             """SELECT * FROM hybrid_events
                WHERE state IN ('PENDING','RETRY') AND next_attempt<=?
-               ORDER BY CASE action WHEN 'DELETE' THEN 0 ELSE 1 END,created,event_id LIMIT ?""",
-            (now, limit),
+               ORDER BY CASE WHEN action=? THEN 0 ELSE 1 END,created,event_id LIMIT ?""",
+            (now, preferred, limit),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -258,7 +272,7 @@ class HybridOutbox:
         delay=max(5,min(600,int(poll_after)))
         with self.db:
             return self.db.execute(
-                "UPDATE hybrid_events SET state='RETRY',attempts=MAX(0,attempts-1),next_attempt=?,updated=?,lease_until=0 "
+                "UPDATE hybrid_events SET state='RETRY',attempts=MAX(0,attempts-1),failure_attempts=MAX(0,failure_attempts-1),next_attempt=?,updated=?,lease_until=0 "
                 "WHERE event_id=? AND state='IN_FLIGHT'",
                 (now+delay,now,event_id),
             ).rowcount==1
@@ -268,7 +282,7 @@ class HybridOutbox:
         delay = max(5, min(600, int(poll_after)))
         with self.db:
             cur = self.db.execute(
-                "UPDATE hybrid_events SET state='SENT',sent_at=coalesce(nullif(sent_at,0),?),next_attempt=?,updated=?,lease_until=0,last_error='',manual_retry=0 WHERE event_id=? AND state='IN_FLIGHT'",
+                "UPDATE hybrid_events SET state='SENT',failure_attempts=0,sent_at=coalesce(nullif(sent_at,0),?),next_attempt=?,updated=?,lease_until=0,last_error='',manual_retry=0 WHERE event_id=? AND state='IN_FLIGHT'",
                 (now, now + delay, now, event_id),
             )
             return cur.rowcount == 1
@@ -279,13 +293,21 @@ class HybridOutbox:
     def mark_attempt(self, event_id, now=None, lease_seconds=60):
         now = time.time() if now is None else float(now)
         with self.db:
+            row=self.db.execute("SELECT action FROM hybrid_events WHERE event_id=? AND state IN ('PENDING','RETRY','SENT') AND next_attempt<=?",(event_id,now)).fetchone()
+            if not row:return False
             cur = self.db.execute(
-                """UPDATE hybrid_events SET state='IN_FLIGHT',attempts=attempts+1,
+                """UPDATE hybrid_events SET state='IN_FLIGHT',
+                   attempts=attempts+CASE WHEN state='SENT' THEN 0 ELSE 1 END,
+                   failure_attempts=failure_attempts+CASE WHEN state='SENT' THEN 0 ELSE 1 END,
+                   polls=polls+CASE WHEN state='SENT' THEN 1 ELSE 0 END,
                    lease_until=?,updated=? WHERE event_id=? AND state IN ('PENDING','RETRY','SENT')
                    AND next_attempt<=?""",
                 (now + max(5, min(600, int(lease_seconds))), now, event_id, now),
             )
-            return cur.rowcount == 1
+            if cur.rowcount==1:
+                self.db.execute("UPDATE hybrid_scheduler SET last_action=? WHERE id=1",(row['action'],))
+                return True
+            return False
 
     @staticmethod
     def _safe_error(error):
@@ -298,19 +320,20 @@ class HybridOutbox:
     def retry(self, event_id, now=None, error="remote_error"):
         now = time.time() if now is None else float(now)
         row = self.db.execute(
-            "SELECT attempts,state FROM hybrid_events WHERE event_id=?", (event_id,)
+            "SELECT attempts,failure_attempts,state,sent_at,polls FROM hybrid_events WHERE event_id=?", (event_id,)
         ).fetchone()
         if not row or row["state"] != "IN_FLIGHT":
             return None
-        if row["attempts"] >= self.MAX_ATTEMPTS:
+        sent_at=row['sent_at']
+        if row["failure_attempts"] >= self.MAX_ATTEMPTS:
             with self.db:
                 self.db.execute(
                     "UPDATE hybrid_events SET state='FAILED',stage='error',updated=?,lease_until=0,last_error=? WHERE event_id=?",
                     (now, self._safe_error(error), event_id),
                 )
             return None
-        delay = min(self.MAX_BACKOFF, 5 * (2 ** max(0, row["attempts"] - 1)))
-        sent_at=self.db.execute("SELECT sent_at FROM hybrid_events WHERE event_id=?",(event_id,)).fetchone()[0]
+        count=row['polls'] if sent_at else row['failure_attempts']
+        delay = min(self.MAX_BACKOFF, 5 * (2 ** min(6,max(0,count - 1))))
         state='SENT' if sent_at else 'RETRY'
         with self.db:
             self.db.execute(

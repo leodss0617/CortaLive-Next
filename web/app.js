@@ -171,6 +171,7 @@ function pubRenderRows(){
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
    const seconds=Math.round(Number(row.duration)||0);
    heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
+   const platform=clipPlatformName(row);if(platform!=='Plataforma desconhecida')info.append(el('small',platform,'clip-platform'));
    const description=el('p',(!row.series_title&&(row.context==='transcript_only'||row.context==='missing'))?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
    const state=el('small',pubPending(row)?(pubCanSchedule(row)?(row.analysis_state==='MANUAL'?'Descrição requer revisão':'Pronto para revisão'):''):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
@@ -206,7 +207,7 @@ async function deleteLocalClip(id,sent=false){
   try{if(window.CortaLiveAndroid?.deleteManagedCopies)managedCopiesRemoved=managedCopiesRemoved&&window.CortaLiveAndroid.deleteManagedCopies(id)!==false}catch(e){managedCopiesRemoved=false}
   pubThumbs.delete(id);pubRows=pubRows.filter(r=>r.id!==id);pubSignature='';st.clipFingerprint='';
   if(['publisher','sent'].includes(st.tab)){closePublisherReview();pubRenderRows();await loadPublisher()}
-  await refresh();notify(managedCopiesRemoved?'Clipe excluído; cópias sem registro não foram alteradas.':'Clipe excluído; uma cópia gerenciada foi preservada porque mudou ou exige autorização.');return true;
+  await refresh();const remotePending=deletion.remote_delete_state!=='DONE';const copyMessage=managedCopiesRemoved?'Cópias sem registro não foram alteradas.':'Uma cópia gerenciada foi preservada; confirme a autorização do Android para removê-la.';notify((remotePending?'Arquivo local excluído; exclusão na VPS pendente de sincronização. ':'Exclusão local e remota concluída. ')+copyMessage);return true;
  }catch(e){notify(e.message,true);return false}
 }
 async function loadPublisher(){
@@ -546,20 +547,20 @@ function update(data){st.snapshot=data;
   const active=(window.CortaLiveAndroid?.backendName?.()||'')==='Híbrido Termux + VPS';
   if(active){
    hybridNotice.replaceChildren(el('span',hybrid.enabled
-    ?'Modo híbrido ativo · Termux captura e renderiza · VPS analisa em paralelo · '+Number(sync.pending_analysis||0)+' análise(s) e '+Number(sync.pending_deletions||0)+' exclusão(ões) aguardando sincronização'+(Number(sync.failed||0)?' · '+Number(sync.failed)+' falha(s) registrada(s)':'')
+    ?'Modo híbrido ativo · Termux captura e renderiza · VPS analisa em paralelo · '+Number(sync.pending_analysis||0)+' análise(s) e '+Number(sync.pending_deletions||0)+' exclusão(ões) locais aguardando confirmação da VPS'+(Number(sync.failed||0)?' · '+Number(sync.failed)+' falha(s) registrada(s)':'')
     :'Modo híbrido selecionado · configure e autorize o envio nas opções de Motores.'+(Number(sync.pending_deletions||0)?' · '+Number(sync.pending_deletions)+' exclusão(ões) ainda aguardando VPS':' ')));
    const recent=(sync.recent||[]).find(item=>!['DONE','STALE','CANCELLED'].includes(item.state));
    if(recent){
     const stages={queued:'Na fila',preparing:'Preparando mídia',uploading:'Enviando à VPS',received:'Recebido pela VPS',gemini:'Análise Gemini',result:'Resultado pronto',fallback:'Fallback local',error:'Erro'};
-    const reasons={PREPARE_TIMEOUT:'o preparo excedeu o limite de tempo',REMOTE_UNAVAILABLE:'a VPS ou a rede está indisponível',REMOTE_PART_CONFLICT:'uma parte enviada não confere',HTTP_429:'limite temporário da VPS',HTTP_507:'espaço livre insuficiente na VPS',REMOTE_ANALYSIS_TIMEOUT:'Gemini não respondeu no prazo'};
-    const details=[];if(recent.stage)details.push(stages[recent.stage]||'Sincronização');
+    const reasons={PREPARE_TIMEOUT:'o preparo excedeu o limite de tempo',REMOTE_UNAVAILABLE:'a VPS ou a rede está indisponível',REMOTE_PART_CONFLICT:'uma parte enviada não confere',HTTP_403:'a VPS recusou a solicitação',HTTP_404:'a mídia já não existia na VPS',HTTP_429:'limite temporário da VPS',HTTP_507:'espaço livre insuficiente na VPS',REMOTE_ANALYSIS_TIMEOUT:'Gemini não respondeu no prazo'};
+    const details=[];details.push(recent.action==='DELETE'?'Exclusão remota':'Análise');if(recent.stage)details.push(stages[recent.stage]||'Sincronização');if(Number(recent.attempts)>0)details.push(Number(recent.attempts)+' tentativa(s) de envio');if(Number(recent.polls)>0)details.push(Number(recent.polls)+' consulta(s) de estado');
     if(Number(recent.bytes_transferred)>0)details.push((Number(recent.bytes_transferred)/1048576).toFixed(1)+' MiB enviados');
     if(Number(recent.prep_ms)>0)details.push('preparo '+(Number(recent.prep_ms)/1000).toFixed(1)+'s');
     if(Number(recent.upload_ms)>0)details.push('envio '+(Number(recent.upload_ms)/1000).toFixed(1)+'s');
     if(Number(recent.gemini_wait_ms)>0)details.push('espera/análise '+(Number(recent.gemini_wait_ms)/1000).toFixed(1)+'s');
-    if(recent.state==='FAILED')details.push(reasons[recent.last_error]||'falha técnica registrada');
+    if(recent.state==='FAILED'){const safeCode=/^[A-Z][A-Z0-9_]{1,63}$/.test(String(recent.last_error||''))?String(recent.last_error):'';details.push(reasons[recent.last_error]||(safeCode?'Código técnico: '+safeCode:'falha técnica registrada'))}
     hybridNotice.append(el('span',' · '+details.join(' · ')));
-    if(recent.state==='FAILED'&&hybrid.enabled&&hybrid.media_consent){
+    if(recent.state==='FAILED'&&recent.action==='ANALYZE'&&hybrid.enabled&&hybrid.media_consent){
      const retry=btn('Tentar análise novamente','btn',async()=>{retry.disabled=true;try{const result=await api('/api/hybrid/retry-analysis','POST',{clip_id:recent.clip_id});if(result.retried)notify('Análise retentada para o mesmo clipe.');else notify('A mídia original não está mais disponível para retry.',true);await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
      hybridNotice.append(retry);
     }

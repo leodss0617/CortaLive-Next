@@ -99,7 +99,7 @@ class HybridClient:
         remote_parts=state.get("parts",{})
         if not isinstance(remote_parts,dict):raise HybridTransportError("INVALID_UPLOAD_STATE",False)
         payload={key:metadata[key] for key in
-                 ("title","source_name","score","duration","transcript",
+                 ("title","source_name","source_platform","score","duration","transcript",
                   "source_job_id","sequence_start","sequence_connection") if key in metadata}
         payload["source_digest"]=source_digest
         encoded=base64.urlsafe_b64encode(json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()).decode().rstrip("=")
@@ -151,9 +151,14 @@ class HybridClient:
 
     def delete_candidate(self, clip_id):
         self._id(clip_id)
-        return self._request("POST", "/api/hybrid/candidates/" + clip_id + "/delete",
-                             b"{}", {"Content-Type": "application/json",
-                                     "Content-Length": "2"})
+        try:
+            return self._request("POST", "/api/hybrid/candidates/" + clip_id + "/delete",
+                                 b"{}", {"Content-Type": "application/json",
+                                         "Content-Length": "2"})
+        except HybridTransportError as exc:
+            if exc.code in ("HTTP_404", "HTTP_410"):
+                return {"state": "DELETED"}
+            raise
 
 
 def save_config(home, endpoint, token, enabled, media_consent):

@@ -123,7 +123,10 @@ def delete_local(ident):
                 raise ValueError('Envio ainda não confirmado. Aguarde ou confira o Zernio antes de excluir.')
             from publisher_local.hybrid_sync import HybridOutbox
             outbox=HybridOutbox(q.home/'queue.sqlite3')
-            try:outbox.tombstone(ident)
+            try:
+                delete_event=outbox.tombstone(ident)
+                remote_row=outbox.db.execute("SELECT state FROM hybrid_events WHERE event_id=? AND action='DELETE'",(delete_event,)).fetchone()
+                remote_delete_state=remote_row['state'] if remote_row else 'PENDING'
             finally:outbox.close()
             local=q.db.execute('SELECT * FROM clips WHERE id=?',(ident,)).fetchone()
             gallery_removed=None
@@ -165,7 +168,7 @@ def delete_local(ident):
                 for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
-            return {'ok':True,'local_only':True,'managed_gallery_copy_removed':gallery_removed}
+            return {'ok':True,'local_only':True,'local_delete_state':'DONE','remote_delete_state':remote_delete_state,'managed_gallery_copy_removed':gallery_removed}
     finally:q.db.close()
 
 def audio_completion(work_state,transcript):
@@ -245,6 +248,13 @@ def gallery_titles(data,clips):
                 if submission and submission['payload']:
                     try:title=caption_title(json.loads(submission['payload']).get('caption'))
                     except (ValueError,TypeError,AttributeError):pass
+            if not title and 'gemini_work' in tables:
+                hybrid=db.execute("SELECT result_json FROM gemini_work WHERE clip_id=? AND digest=? AND state='DONE' ORDER BY updated DESC LIMIT 1",(ident,q['digest'])).fetchone()
+                if hybrid and hybrid['result_json']:
+                    try:
+                        result=json.loads(hybrid['result_json'])
+                        title=caption_title(gemini_caption(result,q['score'],q['duration']))
+                    except (ValueError,TypeError,KeyError):title=''
             if not title:
                 text=clip.get('transcript') or ''
                 if 'publication_transcripts' in tables:
@@ -342,7 +352,7 @@ def listing():
     q=Queue()
     try:
         init_submissions(q.db)
-        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,
+        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,c.source_platform,
           coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()

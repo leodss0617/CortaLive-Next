@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 from .heavy_work import WorkUnavailable, heavy_work_slot
 from .resource_mode import ResourceMode
+from .clip_source import resolve_clip_source
 
 ROOT=Path(__file__).resolve().parent.parent
 try:RUNTIME_REVISION=(ROOT/'core'/'runtime_revision.txt').read_text(encoding='utf-8').strip()[:64]
@@ -612,17 +613,19 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             true_duration=check_media(output)
             if true_duration<2:raise RuntimeError('Arquivo inválido')
             source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
-            if source and not lines and (not title or title=='Destaque de áudio da transmissão'):
-                title=(source['channel_name']+' · Trecho da transmissão')[:90]
+            parent=qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
+            source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+            if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
+                title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
             from .clip_series import source_position
             position, connection = source_position(DATA/'sessions'/jid, files, start)
             queue.update_progress(96,'Salvando clipe e transcrição')
             phase_started=time.monotonic();_render_log(jid,'persist','start')
             exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
-                 source['channel_id'] if source else '',source['channel_name'] if source else '',
-                 source['platform'] if source else '',source['stream_id'] if source else '',
-                 (source['started_at'] or source['detected_at']) if source else 0, position, connection))
+                 source_meta['source_channel_id'],source_meta['source_name'],
+                 source_meta['source_platform'],source_meta['source_stream_id'],
+                 source_meta['source_date'], position, connection))
             _render_log(jid,'persist','complete',time.monotonic()-phase_started)
             queue.update_progress(100,'Corte salvo')
             return cid
@@ -800,6 +803,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             titles=title_map(history(qry('SELECT * FROM clips WHERE sequence_start IS NOT NULL AND sequence_connection IS NOT NULL')))
             for clip in clips:
                 if clip['id'] in titles:clip['series_title']=titles[clip['id']]
+                stream=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(clip['job_id'],),True)
+                parent=qry('SELECT url,platform FROM jobs WHERE id=?',(clip['job_id'],),True)
+                source_meta=resolve_clip_source(stream,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+                updates={key:source_meta[key] for key in ('source_channel_id','source_name','source_platform','source_stream_id','source_date')
+                         if key in clip and not clip.get(key) and source_meta[key]}
+                if updates:
+                    exe('UPDATE clips SET '+','.join(key+'=?' for key in updates)+' WHERE id=?',tuple(updates.values())+(clip['id'],))
+                    clip.update(updates)
                 if not clip.get('source_name'): clip['source_name']='Origem não identificada'
             try:
                 from publisher_local.ui_api import gallery_titles

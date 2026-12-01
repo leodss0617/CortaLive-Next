@@ -36,6 +36,104 @@ class HybridSyncWorkerTests(unittest.TestCase):
         finally:
             outbox.close();q.db.close();temp.cleanup()
 
+    def test_pending_remote_analysis_does_not_starve_local_deletion(self):
+        temp=tempfile.TemporaryDirectory()
+        root=Path(temp.name);home=root/"queue";source=root/"source"
+        source.mkdir();q=Queue(home,source);outbox=HybridOutbox(home/"queue.sqlite3")
+        clip="c"*32;analysis=outbox.enqueue_analysis(clip,"d"*64,1,{},now=1)
+        outbox.mark_attempt(analysis,now=1);outbox.mark_sent(analysis,now=1,poll_after=5)
+        deletion=outbox.tombstone("e"*32,now=1)
+        class FairClient:
+            def __init__(self):self.deleted=[]
+            def candidate_status(self,ident):return {"clip_id":ident,"digest":"d"*64,"revision":1,"state":"QUEUED"}
+            def delete_candidate(self,ident):self.deleted.append(ident);return {"state":"DELETED"}
+        client=FairClient();save_config(home,"https://vps.example.com","private-pairing-token",True,True)
+        try:
+            result=sync_once(q,client,now=10)
+            self.assertEqual(result,"HYBRID_DELETE_SYNCED")
+            self.assertEqual(client.deleted,["e"*32])
+            self.assertEqual(outbox.db.execute("SELECT polls,attempts FROM hybrid_events WHERE event_id=?",(analysis,)).fetchone()[:],(1,1))
+            self.assertEqual(outbox.db.execute("SELECT state FROM hybrid_events WHERE event_id=?",(deletion,)).fetchone()[0],"DONE")
+        finally:outbox.close();q.db.close();temp.cleanup()
+
+    def test_local_engine_busy_defers_without_spending_retry(self):
+        from unittest.mock import patch
+        from publisher_local.queue_local import digest
+        temp=tempfile.TemporaryDirectory();root=Path(temp.name);home=root/"queue";source=root/"source"
+        (source/"clips").mkdir(parents=True);media=source/"clips"/"one.mp4";media.write_bytes(b"synthetic")
+        q=Queue(home,source);sha=digest(media);ident="f"*32
+        q.db.execute("INSERT INTO clips(id,filename,digest,score,duration,caption,created,source_name) VALUES(?,?,?,?,?,?,?,?)",(ident,media.name,sha,90,90,"caption",1,"Streamer"));q.db.commit()
+        outbox=HybridOutbox(home/"queue.sqlite3");event=outbox.enqueue_candidate(ident,sha,{"filename":media.name,"media_consent":True},now=1)
+        save_config(home,"https://vps.example.com","private-pairing-token",True,True)
+        try:
+            with patch("publisher_local.hybrid_sync_worker._proxy",side_effect=BlockingIOError):
+                self.assertEqual(sync_once(q,now=2),"HYBRID_WAIT_LOCAL_BUSY")
+            row=outbox.db.execute("SELECT attempts,state FROM hybrid_events WHERE event_id=?",(event,)).fetchone()
+            self.assertEqual((row['attempts'],row['state']),(0,'RETRY'))
+        finally:outbox.close();q.db.close();temp.cleanup()
+
+    def test_completed_remote_title_updates_only_matching_generic_source_clip(self):
+        from publisher_local.hybrid_sync_worker import _persist_gallery_title
+        from publisher_local.queue_local import digest
+        temp=tempfile.TemporaryDirectory();root=Path(temp.name);source=root/"source";home=root/"queue"
+        (source/"clips").mkdir(parents=True);media=source/"clips"/"one.mp4";media.write_bytes(b"synthetic final clip")
+        with sqlite3.connect(source/"next.sqlite3") as db:
+            db.execute("CREATE TABLE clips(id TEXT PRIMARY KEY,filename TEXT,title TEXT,source_name TEXT)")
+            db.execute("INSERT INTO clips VALUES(?,?,?,?)",("a"*32,media.name,"Momento marcado por você","Streamer"))
+        q=Queue(home,source);row={"id":"a"*32,"filename":media.name,"digest":digest(media),"score":95,"duration":90,"source_name":"Streamer"}
+        analysis={"quality_score":90,"start_seconds":1,"end_seconds":89,"cut_incomplete":False,
+          "titles":["Resgate inesperado na ponte","Alternativa factual","Terceiro título curto"],"best_title_index":0,
+          "caption":"O streamer encontra um resgate na ponte.","hashtags":["#Games","#Live","#Clipes","#Resgate","#Momento"],
+          "evidence":[{"start_seconds":1,"end_seconds":2,"text":"início do resgate","confidence":0.95},{"start_seconds":88,"end_seconds":89,"text":"fim do resgate","confidence":0.95}]}
+        try:
+            self.assertTrue(_persist_gallery_title(q,row,analysis))
+            with sqlite3.connect(source/"next.sqlite3") as db:self.assertEqual(db.execute("SELECT title FROM clips WHERE id=?",(row['id'],)).fetchone()[0],analysis['titles'][0])
+            with sqlite3.connect(source/"next.sqlite3") as db:db.execute("UPDATE clips SET title='Streamer · Momento marcado' WHERE id=?",(row['id'],))
+            self.assertTrue(_persist_gallery_title(q,row,analysis))
+            with sqlite3.connect(source/"next.sqlite3") as db:db.execute("UPDATE clips SET title='Meu título manual' WHERE id=?",(row['id'],))
+            self.assertFalse(_persist_gallery_title(q,row,analysis))
+        finally:q.db.close();temp.cleanup()
+
+    def test_result_after_seven_remote_polls_updates_same_clip_and_publisher_review(self):
+        from unittest.mock import patch
+        from publisher_local.queue_local import digest
+        from publisher_local.hybrid_sync_worker import sync_once
+        temp=tempfile.TemporaryDirectory();root=Path(temp.name);home=root/"queue";source=root/"source"
+        (source/"clips").mkdir(parents=True);media=source/"clips"/"clip.mp4";media.write_bytes(b"synthetic final clip")
+        ident="9"*32;sha=digest(media)
+        with sqlite3.connect(source/"next.sqlite3") as db:
+            db.execute("CREATE TABLE clips(id TEXT,filename TEXT,title TEXT,score REAL,duration REAL,created REAL,source_name TEXT,source_platform TEXT,source_stream_id TEXT,source_channel_id TEXT,sequence_connection TEXT,sequence_start REAL,transcript TEXT)")
+            db.execute("INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",(ident,media.name,"Momento marcado por você",92,90,time.time()+1,"Streamer","kick","","","conn",0,""))
+        q=Queue(home,source);q.scan();outbox=HybridOutbox(home/"queue.sqlite3")
+        event=outbox.enqueue_candidate(ident,sha,{"filename":media.name,"title":"Momento marcado por você","source_name":"Streamer","source_platform":"kick","score":92,"duration":90,"media_consent":True},now=1)
+        outbox.mark_attempt(event,now=1);outbox.mark_sent(event,now=1,poll_after=5)
+        result={"quality_score":90,"start_seconds":1,"end_seconds":89,"cut_incomplete":False,
+          "titles":["Reação surpreendente no final","Alternativa contextual","Terceira opção curta"],"best_title_index":0,
+          "caption":"O streamer reage ao lance no final da partida.","hashtags":["#Games","#Live","#Clipes","#Reação","#Momento"],
+          "evidence":[{"start_seconds":1,"end_seconds":3,"text":"o lance começa","confidence":0.95},{"start_seconds":87,"end_seconds":89,"text":"reação no final","confidence":0.96}]}
+        class DelayedClient:
+            polls=0
+            def candidate_status(self,clip_id):
+                self.polls+=1
+                state="QUEUED" if self.polls<=6 else "DONE"
+                return {"clip_id":clip_id,"digest":sha,"revision":1,"state":state,"analysis":result if state=="DONE" else None}
+        client=DelayedClient();save_config(home,"https://vps.example.com","private-pairing-token",True,True)
+        try:
+            for now in (31,62,93,124,155,186):
+                sync_once(q,client,now=now)
+            self.assertEqual(sync_once(q,client,now=217),"HYBRID_ANALYSIS_UPDATED")
+            counts=outbox.db.execute("SELECT attempts,failure_attempts,polls,state FROM hybrid_events WHERE event_id=?",(event,)).fetchone()
+            self.assertEqual(tuple(counts),(1,0,7,"DONE"))
+            saved=q.db.execute("SELECT state,result_json FROM gemini_work WHERE clip_id=?",(ident,)).fetchone()
+            self.assertEqual(saved['state'],'DONE');self.assertIn(result['titles'][0],saved['result_json'])
+            with sqlite3.connect(source/"next.sqlite3") as db:self.assertEqual(db.execute("SELECT title FROM clips WHERE id=?",(ident,)).fetchone()[0],result['titles'][0])
+            from publisher_local import ui_api
+            with patch.object(ui_api,'HOME',home),patch.object(ui_api,'SOURCE',source),patch.object(ui_api,'Queue',side_effect=lambda:Queue(home,source)):
+                row=ui_api.listing()['clips'][0]
+                self.assertTrue(row['gemini_ready']);self.assertTrue(row['caption'].startswith(result['titles'][0]))
+                self.assertEqual(row['state'],'REVIEW')
+        finally:outbox.close();q.db.close();temp.cleanup()
+
     def test_missing_ffmpeg_never_uploads_original_source(self):
         import unittest.mock
         from publisher_local.hybrid_sync_worker import _proxy

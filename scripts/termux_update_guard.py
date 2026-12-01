@@ -1,4 +1,8 @@
 """Fail-closed checks for the authenticated Termux update safety gate."""
+import re
+import sqlite3
+import time
+from pathlib import Path
 
 
 def api_status_is_idle(payload):
@@ -56,14 +60,30 @@ def api_status_is_idle(payload):
         if type(hybrid["enabled"]) is not bool or type(hybrid["media_consent"]) is not bool:
             return False
         sync=hybrid["sync"]
-        if not isinstance(sync,dict) or set(sync)!={"pending_analysis","pending_deletions","failed","counts"}:
+        required_sync={"pending_analysis","pending_deletions","failed","counts"}
+        if not isinstance(sync,dict) or set(sync) not in (required_sync,required_sync|{"recent"}):
             return False
         if any(type(sync[key]) is not int or sync[key]<0 for key in ("pending_analysis","pending_deletions","failed")):
             return False
-        if not isinstance(sync["counts"],dict) or any(type(value) is not int or value<0 for value in sync["counts"].values()):
-            return False
-        if sync["pending_analysis"] or sync["pending_deletions"]:
-            return False
+        if not isinstance(sync["counts"],dict):return False
+        for key,value in sync["counts"].items():
+            if (not isinstance(key,str) or not re.fullmatch(r"(?:ANALYZE|DELETE):(?:PENDING|RETRY|IN_FLIGHT|SENT|FAILED|DONE|CANCELLED|STALE)",key)
+                    or type(value) is not int or value<0):return False
+        if "recent" in sync:
+            recent=sync["recent"]
+            fields={"action","clip_id","state","stage","attempts","failure_attempts","polls","last_error","bytes_transferred","prep_ms","upload_ms","gemini_wait_ms","updated"}
+            if not isinstance(recent,list) or len(recent)>12:return False
+            for row in recent:
+                if not isinstance(row,dict) or set(row)!=fields:return False
+                if row["action"] not in ("ANALYZE","DELETE"):return False
+                if not isinstance(row["clip_id"],str) or not re.fullmatch(r"[a-f0-9]{32}",row["clip_id"]):return False
+                if row["state"] not in ("PENDING","RETRY","IN_FLIGHT","SENT","FAILED","DONE","CANCELLED","STALE"):return False
+                if row["stage"] not in ("queued","preparing","uploading","received","gemini","result","fallback","error"):return False
+                if any(type(row[key]) is not int or row[key]<0 for key in ("attempts","failure_attempts","polls")):return False
+                if not isinstance(row["last_error"],str) or len(row["last_error"])>180:return False
+                for key in ("bytes_transferred","prep_ms","upload_ms","gemini_wait_ms"):
+                    if type(row[key]) is not int or row[key]<0:return False
+                if type(row["updated"]) not in (int,float):return False
 
     jobs=payload.get("jobs")
     if not isinstance(jobs,list) or len(jobs)>100:
@@ -114,3 +134,18 @@ def api_status_is_idle(payload):
         and type(current["cancel_requested"]) is bool
         and current["cancel_requested"] is False
     )
+
+
+def hybrid_queue_is_quiescent(path, now=None):
+    """Allow durable pending work, but block a live hybrid operation lease."""
+    path=Path(path)
+    if not path.is_file():return True
+    now=time.time() if now is None else float(now)
+    try:
+        with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hybrid_events'").fetchone():return True
+            columns={row[1] for row in db.execute("PRAGMA table_info(hybrid_events)")}
+            if not {"state","lease_until"}<=columns:return False
+            return not bool(db.execute("SELECT 1 FROM hybrid_events WHERE state='IN_FLIGHT' AND lease_until>? LIMIT 1",(now,)).fetchone())
+    except (OSError,sqlite3.Error,ValueError,TypeError):
+        return False

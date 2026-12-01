@@ -481,7 +481,9 @@ class PublicationUITests(unittest.TestCase):
     def test_delete_queued_removes_video_and_cancels_pending(self):
         self.finish_audio()
         ui_api.enqueue(self.ident,self.body)
-        self.assertTrue(ui_api.delete_local(self.ident)['ok'])
+        deletion=ui_api.delete_local(self.ident)
+        self.assertTrue(deletion['ok'])
+        self.assertEqual(deletion['remote_delete_state'],'PENDING')
         self.assertFalse((self.source/'clips'/'video.mp4').exists())
         self.assertEqual(ui_api.listing()['clips'],[])
         q=Queue(self.home,self.source)

@@ -47,7 +47,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends caddy ffmpeg git python3 python3-numpy python3-opencv python3-pip python3-venv rsync
+apt-get install -y --no-install-recommends caddy ffmpeg git python3 python3-numpy python3-opencv python3-pip python3-venv rsync util-linux
 
 if [[ "$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" != "3.14" ]]; then
   echo 'O Python padrão desta VPS precisa ser 3.14.' >&2
@@ -61,9 +61,11 @@ install -d -o root -g root -m 0755 /opt/cortalive/releases
 install -d -o cortalive -g cortalive -m 0700 /var/lib/cortalive /var/lib/cortalive/publisher
 
 if git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
-  release_id="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
+  release_revision="$(git -C "$ROOT" rev-parse HEAD)"
+  release_id="${release_revision:0:12}"
 else
-  release_id="$(date -u +%Y%m%d%H%M%S)"
+  release_revision="$(date -u +%Y%m%d%H%M%S)"
+  release_id="$release_revision"
 fi
 release="/opt/cortalive/releases/$release_id"
 active_changed=0
@@ -75,9 +77,24 @@ if [[ ! -d "$release" ]]; then
     --exclude '*.mp4' --exclude 'tests/' --exclude 'android/' --exclude '.local-backups/' \
     "$ROOT/core" "$ROOT/web" "$ROOT/assets" "$ROOT/publisher_local" "$ROOT/deploy" "$release/"
   chown -R root:root "$release"
+  printf '%s\n' "$release_revision" > "$release/core/runtime_revision.txt"
+  chmod 0644 "$release/core/runtime_revision.txt"
   python3 -m venv --system-site-packages "$release/.venv"
   "$release/.venv/bin/python" -m pip install --disable-pip-version-check -r "$release/publisher_local/requirements-vps.txt"
   active_changed=1
+fi
+
+if [[ "$(cat "$release/core/runtime_revision.txt" 2>/dev/null || true)" != "$release_revision" ]]; then
+  echo 'A revisão pinada no release não corresponde ao código; nada foi ativado.' >&2
+  exit 1
+fi
+chgrp -hR cortalive "$release/.venv"
+find "$release/.venv" -type d -exec chmod 0750 {} +
+find "$release/.venv" -type f -executable -exec chmod 0750 {} +
+find "$release/.venv" -type f ! -executable -exec chmod 0640 {} +
+if ! runuser -u cortalive -- "$release/.venv/bin/python" --version >/dev/null; then
+  echo 'O serviço cortalive não consegue executar o Python do release; nada foi ativado.' >&2
+  exit 1
 fi
 
 current_target="$(readlink -f /opt/cortalive/current 2>/dev/null || true)"

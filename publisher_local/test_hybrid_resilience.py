@@ -12,6 +12,31 @@ from publisher_local.queue_local import Queue
 
 
 class HybridRetryTests(unittest.TestCase):
+    def test_manual_capture_metadata_is_sent_with_early_hybrid_candidate(self):
+        from core.render_queue_v28 import _enqueue_hybrid_source
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);source=root/"source";home=root/"queue"
+            segment=source/"sessions"/("a"*32)/"connection"/"seg_000001.ts"
+            segment.parent.mkdir(parents=True);segment.write_bytes(b"stable synthetic segment")
+            q=Queue(home,source);save_config(home,"https://vps.example.com","private-pairing-token",True,True);q.db.close()
+            class Engine:
+                DATA=source
+                @staticmethod
+                def qry(sql,params=(),one=False):
+                    if 'channel_streams' in sql:return None
+                    if 'FROM jobs' in sql:return {'url':'https://kick.com/Gaules','platform':'kick'}
+                    return None
+            ident="b"*32
+            with patch.dict('os.environ',{'CORTALIVE_PUBLISHER_HOME':str(home)}):
+                _enqueue_hybrid_source(Engine,ident,"a"*32,[segment],0,90,90)
+            outbox=HybridOutbox(home/"queue.sqlite3")
+            try:
+                event=outbox.db.execute("SELECT payload_json FROM hybrid_events WHERE clip_id=?",(ident,)).fetchone()
+                payload=__import__('json').loads(event[0])
+                self.assertEqual((payload.get('source_name'),payload.get('source_platform'),payload.get('source_job_id')),
+                                 ('Gaules','kick',"a"*32))
+            finally:outbox.close()
+
     def test_proxy_timeout_is_stage_specific_retry_and_manual_retry_keeps_identity(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -47,7 +72,7 @@ class HybridRetryTests(unittest.TestCase):
                 retried = outbox.db.execute(
                     "SELECT event_id,state,attempts,last_error FROM hybrid_events WHERE clip_id=?", (ident,)
                 ).fetchone()
-                self.assertEqual(tuple(retried), (event_id, "PENDING", 0, ""))
+                self.assertEqual(tuple(retried), (event_id, "PENDING", 1, ""))
             finally:
                 outbox.close()
                 q.db.close()

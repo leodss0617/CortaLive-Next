@@ -30,6 +30,12 @@ class UbuntuInstallerTests(unittest.TestCase):
             self.assertIn(pin, requirements)
         self.assertIn("python3 -c", (ROOT / "scripts/install-ubuntu.sh").read_text())
 
+    def test_restricted_umask_venv_is_usable_before_release_switch(self):
+        installer=(ROOT/"scripts/install-ubuntu.sh").read_text()
+        for expected in ("chgrp -hR cortalive", "find \"$release/.venv\" -type d", "runuser -u cortalive -- \"$release/.venv/bin/python\" --version", "runtime_revision.txt"):
+            self.assertIn(expected,installer)
+        self.assertLess(installer.index("runuser -u cortalive"),installer.index('mv -Tf /opt/cortalive/current.next /opt/cortalive/current'))
+
     def test_installer_reuses_existing_swap_instead_of_adding_another_4gb_file(self):
         installer = (ROOT / "scripts/install-ubuntu.sh").read_text()
         self.assertIn("SwapTotal:", installer)

@@ -21,6 +21,7 @@ OPTIONAL_RUNTIME_FILES = frozenset({
 
 RUNTIME_FILES = (
     "core/__init__.py",
+    "core/clip_source.py",
     "core/runtime_revision.txt",
     "core/engine.py",
     "core/heavy_work.py",
@@ -74,7 +75,7 @@ RUNTIME_FILES = (
 
 
 PUBLISHER_RUNTIME_FILES = (
-    "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py",
+    "core/clip_source.py", "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py",
     "core/clip_series.py", "publisher_local/__init__.py",
     "publisher_local/queue_local.py", "publisher_local/context_worker.py",
     "publisher_local/context_audio.py", "publisher_local/metadata.py",
@@ -112,13 +113,16 @@ def wait_for_runtime_shutdown(process_alive, health_alive, timeout=15, interval=
         sleep(min(max(0.01,float(interval)),remaining))
 
 
-def validate_runtime_health(payload, expected_version="2.8.1", expected_revision=None) -> bool:
-    return (isinstance(payload, dict) and payload.get("ok") is True
-            and payload.get("version") == expected_version
+def validate_runtime_health(payload, expected_version=None, expected_revision=None) -> bool:
+    supported={"2.8.0","2.8.1"}
+    if not isinstance(payload,dict):return False
+    version_ok=(payload.get("version") in supported if expected_version is None
+                else payload.get("version")==expected_version)
+    return (payload.get("ok") is True and version_ok
             and payload.get("hybrid_protocol") == 1
             and payload.get("hybrid_config") is True
+            and isinstance(payload.get("revision"),str) and bool(payload["revision"])
             and (expected_revision is None or payload.get("revision") == expected_revision))
-
 
 def files_for(name="runtime"):
     if name in (None, "runtime"):

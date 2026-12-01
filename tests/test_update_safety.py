@@ -4,9 +4,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 try:
-    from termux_update_guard import api_status_is_idle
+    from termux_update_guard import api_status_is_idle, hybrid_queue_is_quiescent
 except ImportError:
     api_status_is_idle = None
+    hybrid_queue_is_quiescent = None
 
 
 def idle_payload():
@@ -72,17 +73,17 @@ class ApiStatusIdleGuardTests(unittest.TestCase):
         payload['resource_mode']['unknown'] = True
         self.assertFalse(self.idle(payload))
 
-    def test_current_hybrid_status_is_supported_and_pending_work_blocks(self):
+    def test_current_hybrid_status_allows_durable_pending_work(self):
         payload=idle_payload()
         payload['hybrid']={'enabled':True,'media_consent':True,'sync':{
             'pending_analysis':0,'pending_deletions':0,'failed':0,
             'counts':{'ANALYZE:DONE':1}}}
         self.assertTrue(self.idle(payload))
         payload['hybrid']['sync']['pending_analysis']=1
-        self.assertFalse(self.idle(payload))
+        self.assertTrue(self.idle(payload))
         payload['hybrid']['sync']['pending_analysis']=0
         payload['hybrid']['sync']['pending_deletions']=1
-        self.assertFalse(self.idle(payload))
+        self.assertTrue(self.idle(payload))
 
     def test_paused_manual_job_is_idle_but_unreported_active_job_blocks(self):
         payload=idle_payload();payload['jobs']=[{'state':'PAUSED'}]
@@ -110,6 +111,38 @@ class ApiStatusIdleGuardTests(unittest.TestCase):
         payload = idle_payload()
         payload["render"]["queued"] = 1
         self.assertFalse(self.idle(payload))
+
+    def test_recent_sync_telemetry_and_pending_work_do_not_block_safe_update(self):
+        payload=idle_payload()
+        payload['hybrid']={'enabled':True,'media_consent':True,'sync':{
+            'pending_analysis':1,'pending_deletions':2,'failed':3,
+            'counts':{'ANALYZE:RETRY':1,'DELETE:FAILED':2},
+            'recent':[{'action':'ANALYZE','clip_id':'a'*32,'state':'RETRY','stage':'queued','attempts':1,
+                       'failure_attempts':1,'polls':0,'last_error':'REMOTE_UNAVAILABLE','bytes_transferred':0,
+                       'prep_ms':0,'upload_ms':0,'gemini_wait_ms':0,'updated':1.0}]}}
+        self.assertTrue(self.idle(payload))
+        payload['hybrid']['sync']['recent'][0]['unexpected']='field'
+        self.assertFalse(self.idle(payload))
+
+    def test_supported_installed_280_health_schema(self):
+        from scripts.termux_runtime_sync import validate_runtime_health
+        payload={'ok':True,'version':'2.8.0','hybrid_protocol':1,'hybrid_config':True,'revision':'release-280'}
+        self.assertTrue(validate_runtime_health(payload,expected_revision='release-280'))
+        self.assertFalse(validate_runtime_health(payload,expected_revision='other'))
+
+    def test_pending_durable_hybrid_events_survive_maintenance_gate(self):
+        import sqlite3,tempfile,time
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'queue.sqlite3'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE hybrid_events(state TEXT,lease_until REAL)')
+                db.executemany('INSERT INTO hybrid_events VALUES(?,?)',[
+                    ('PENDING',0),('RETRY',0),('SENT',0),('FAILED',0)])
+            self.assertTrue(hybrid_queue_is_quiescent(path,now=100))
+            with sqlite3.connect(path) as db:db.execute('INSERT INTO hybrid_events VALUES(?,?)',('IN_FLIGHT',200))
+            self.assertFalse(hybrid_queue_is_quiescent(path,now=100))
+            self.assertTrue(hybrid_queue_is_quiescent(path,now=201))
 
     def test_unknown_schema_blocks(self):
         payload = idle_payload()
