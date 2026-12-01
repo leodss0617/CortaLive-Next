@@ -33,9 +33,10 @@ by('menuButton').addEventListener('click',()=>st.drawerOpen?closeDrawer():openDr
 document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer()}));
 
 const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho entregue · finalize no TikTok',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
-const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise adiada · aguardando renderização',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
+const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise local adiada · aguardando recursos disponíveis',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
 const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
 function pubAnalysisLabel(row){
+ if(row.gemini_review_required&&!row.audio_ready)return 'Gemini concluído · revisão complementar necessária';
  if(row.context==='gemini')return 'Sugestão Gemini pronta · revise antes de autorizar';
  const phases={EXTRACTING:'Extraindo áudio',TRANSCRIBING:'Transcrevendo áudio',FINALIZING:'Finalizando descrição',VISUAL:'Lendo textos do vídeo · etapa visual',STARTING:'Iniciando análise',WAITING_ENGINE:'Aguardando renderização de um corte',OFFLINE:'Analisador parado',PAUSED:'Análise pausada',UNKNOWN:'Estado indisponível'};
  return phases[row.analysis_phase]||PUB_ANALYSIS[row.analysis_state]||'Aguardando análise do áudio';
@@ -45,12 +46,15 @@ function pubDuration(ms){
  return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+String(seconds%60).padStart(2,'0')+'s';
 }
 function pubProgress(row){
- const percent=Math.max(0,Math.min(100,Number(row.analysis_percent)||0));
+ const geminiDone=row.gemini_analysis?.state==='DONE'&&!!row.gemini_analysis?.result;
+ const reviewRequired=geminiDone&&row.gemini_review_required&&!row.audio_ready;
+ const percent=reviewRequired?100:Math.max(0,Math.min(100,Number(row.analysis_percent)||0));
  const wrap=el('div',null,'audio-progress'),line=el('div',null,'audio-progress-label');
- const label=row.gemini_ready?'Sugestão contextual Gemini pronta · revise antes de autorizar':row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · requer revisão manual':'Áudio analisado'):pubAnalysisLabel(row);
+ const label=reviewRequired?'Gemini concluído · revisão necessária':row.gemini_ready?'Sugestão contextual Gemini pronta · revise antes de autorizar':row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · requer revisão manual':'Áudio analisado'):pubAnalysisLabel(row);
  line.append(el('span',label),el('strong',percent+'%'));
- const bar=el('progress');bar.max=100;bar.value=percent;bar.setAttribute('aria-label','Progresso da análise do áudio');
+ const bar=el('progress');bar.max=100;bar.value=percent;bar.setAttribute('aria-label',reviewRequired?'Progresso Gemini':'Progresso da análise do áudio');
  wrap.append(line,bar);
+ if(reviewRequired){wrap.append(el('small','Resultado recebido. O filtro de qualidade exige análise complementar antes de liberar a publicação.','help'));if(row.analysis_phase==='WAITING_ENGINE')wrap.append(el('small','Análise local aguardando renderização.','help'));else if(row.analysis_state==='DEFERRED')wrap.append(el('small','Análise local aguardando recursos disponíveis.','help'));}
  if(row.gemini_model||row.gemini_error||row.gemini_elapsed){
   const names={UPLOAD:'envio',FILE_PROCESSING:'processamento',GENERATION:'geração',CLEANUP:'limpeza'};
   const pieces=[];
@@ -95,7 +99,7 @@ function pubFilterRows(rows,filter,streamer){
    (filter==='context'&&pubCanSchedule(r)&&['conservative','short_speech','visual','transcript','title','local_ai'].includes(r.context))||
    (filter==='queue'&&['QUEUED','SUBMITTED'].includes(r.state))||
    (filter==='published'&&r.state==='PUBLISHED')||
-   (filter==='attention'&&(['HOLD','FAILED','DRAFT','INVALID','EXPIRED'].includes(r.state)||(pubPending(r)&&['FAILED','MANUAL'].includes(r.analysis_state))))));
+   (filter==='attention'&&(['HOLD','FAILED','DRAFT','INVALID','EXPIRED'].includes(r.state)||(pubPending(r)&&(['FAILED','MANUAL'].includes(r.analysis_state)||r.gemini_review_required))))));
 }
 async function pubThumbnail(id){
  if(pubThumbs.has(id))return pubThumbs.get(id);
@@ -178,7 +182,14 @@ function pubRenderRows(){
    info.append(heading,description);if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
-   else if(pubPending(row)){/* Progress and phase replace the redundant disabled button. */}
+   else if(pubPending(row)&&row.gemini_review_required&&row.gemini_analysis?.result){
+    const result=row.gemini_analysis.result,details=el('div');
+    details.append(el('p','Sugestões geradas pela IA. Confira o vídeo; ainda não estão aprovadas para publicação.'));
+    for(const title of (Array.isArray(result.titles)?result.titles:[]))if(typeof title==='string')details.append(el('p',title));
+    if(typeof result.caption==='string')details.append(el('p',result.caption));
+    if(Array.isArray(result.hashtags))details.append(el('p',result.hashtags.join(' ')));
+    card.append(studioHelp('Sugestões Gemini',details,'gemini-review:'+row.id));
+   }
    if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. ','help'));}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
    if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
