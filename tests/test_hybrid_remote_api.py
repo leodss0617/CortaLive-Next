@@ -70,6 +70,9 @@ class HybridRemoteApiTests(unittest.TestCase):
                     finally:q.db.close()
                     client.delete_candidate("a"*32)
                     self.assertEqual(client.candidate_status("a"*32)["state"],"DELETED")
+                    self.assertEqual(client.delete_candidate("a"*32)["state"],"DELETED")
+                    self.assertEqual(client.delete_candidate("b"*32)["state"],"DELETED")
+                    self.assertEqual(client.candidate_status("b"*32)["state"],"DELETED")
                     with self.assertRaises(Exception):
                         client.upload_candidate("a"*32,source_digest,2,path,
                             {"media_consent":True,"title":"Trecho sintético","score":92,

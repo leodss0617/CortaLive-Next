@@ -9,11 +9,12 @@ from unittest.mock import patch
 
 
 class HybridOutboxTests(unittest.TestCase):
-    def test_delete_treats_remote_not_found_as_idempotent_success(self):
+    def test_delete_does_not_treat_unknown_route_as_idempotent_success(self):
         client=HybridClient("https://hybrid.example.test","x"*32)
         response=HTTPError("https://hybrid.example.test/api/hybrid/candidates/"+"a"*32+"/delete",404,"Not Found",{},None)
         with patch("publisher_local.hybrid_client.urlopen",side_effect=response):
-            self.assertEqual(client.delete_candidate("a"*32),{"state":"DELETED"})
+            with self.assertRaisesRegex(Exception,"HTTP_404"):
+                client.delete_candidate("a"*32)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

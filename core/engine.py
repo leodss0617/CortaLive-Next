@@ -313,13 +313,13 @@ def manually_selected_camera(side,files,intermediate,start=0,duration=10):
 
 
 def ffmpeg_filter(src,box=None,with_subtitles=False,with_logo=False,
-                  layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None):
+                  layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None,brand_title=None):
     from .layout_v3 import filter_graph
     return filter_graph(src,camera=box,
                         width=int(os.environ.get('CORTALIVE_RENDER_WIDTH','720')),
                         with_logo=with_logo,with_subtitles=with_subtitles,
                         layout_mode=layout_mode,focus_tracks=focus_tracks,
-                        duration=duration,start=start,face_track=face_track)
+                        duration=duration,start=start,face_track=face_track,brand_title=brand_title)
 
 
 def _render_log(jid, phase, state, elapsed=None, reason=None):
@@ -438,6 +438,21 @@ def smart_title(lines,manual=False):
 def make_ass(lines,path):
     from .speaker import make_ass as render_speaker_captions
     return render_speaker_captions(lines,path)
+
+
+def make_brand_title(title,duration,path):
+    text=re.sub(r'[\\{}\r\n]+',' ',str(title or '')).strip()[:46]
+    if not text or text in ('Destaque de áudio da transmissão','Momento marcado por você'):
+        return False
+    end=max(2.0,float(duration))
+    stamp=f'0:{int(end//60):02d}:{end%60:05.2f}'
+    path.write_text(
+        '[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 154\n'
+        '[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n'
+        'Style: Brand,Arial,25,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,2,1,5,150,150,0,1\n'
+        '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+        f'Dialogue: 0,0:00:00.00,{stamp},Brand,,0,0,0,,{text}\n',encoding='utf-8')
+    return True
     def esc(s):return s.replace('\\','').replace('{','(').replace('}',')').replace('\n',' ')
     s='''[Script Info]\nScriptType: v4.00+\nPlayResX: 540\nPlayResY: 960\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Words,Arial,38,&H00FFFFFF,&H0000FFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,35,35,85,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
     def t(v):
@@ -538,10 +553,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if logo.is_file():shutil.copy2(logo,scratch/'logo.png')
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
+            title=smart_title(lines,manual)
+            title_file=scratch/'brand-title.ass'
+            brand_title=(title_file.name if render_mode=='reaction' and make_brand_title(title,duration,title_file) else None)
             filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
                 with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
                 focus_tracks=focus_tracks,duration=duration,start=start,
-                face_track=face_track)
+                face_track=face_track,brand_title=brand_title)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
@@ -609,7 +627,6 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             staged.replace(output)
             _render_log(jid,'encode','complete',time.monotonic()-phase_started)
             text=' '.join(x[2] for x in lines).strip()
-            title=smart_title(lines,manual)
             true_duration=check_media(output)
             if true_duration<2:raise RuntimeError('Arquivo inválido')
             source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
@@ -889,7 +906,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ident=hybrid_delete.group(1);store=HybridRemoteStore(DATA)
                 try:
                     item=store.get(ident)
-                    if not item:return self.out(404,{'error':'Candidato híbrido não encontrado'})
+                    if not item:
+                        # This path is reached only when the hybrid delete route exists.
+                        # Persist the tombstone before acknowledging an already-absent id.
+                        store.tombstone(ident)
+                        return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
                     if item.get('state')=='DELETED':return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
                     source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
                     if not source_clip or source_clip.get('source_platform')!='hybrid' or not source_clip.get('filename','').startswith('hybrid-'+ident+'-'):

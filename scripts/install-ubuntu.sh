@@ -92,8 +92,9 @@ chgrp -hR cortalive "$release/.venv"
 find "$release/.venv" -type d -exec chmod 0750 {} +
 find "$release/.venv" -type f -executable -exec chmod 0750 {} +
 find "$release/.venv" -type f ! -executable -exec chmod 0640 {} +
-if ! runuser -u cortalive -- "$release/.venv/bin/python" --version >/dev/null; then
-  echo 'O serviço cortalive não consegue executar o Python do release; nada foi ativado.' >&2
+if ! runuser -u cortalive -- "$release/.venv/bin/python" --version >/dev/null ||
+   ! runuser -u cortalive -- env PYTHONPATH="$release" "$release/.venv/bin/python" -c 'import core.engine, publisher_local.hybrid_remote' >/dev/null; then
+  echo 'O serviço cortalive não consegue executar ou importar o runtime do release; nada foi ativado.' >&2
   exit 1
 fi
 

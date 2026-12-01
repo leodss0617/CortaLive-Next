@@ -9,7 +9,7 @@ class LayoutV3Tests(unittest.TestCase):
             graph=filter_graph('test.mp4',('left',.12,.16),720,True,True,
                                layout_mode='reaction')
         self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
-        self.assertIn('movie=brand_strip.png,scale=-2:154',graph)
+        self.assertIn('movie=brand_strip.png,crop=132:52:24:18',graph)
         self.assertIn('scale=720:486:force_original_aspect_ratio=increase',graph)
         self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
         self.assertNotIn('boxblur',graph)
@@ -24,8 +24,6 @@ class LayoutV3Tests(unittest.TestCase):
 
         self.assertIn('scale=720:486:force_original_aspect_ratio=increase',graph)
         self.assertIn('crop=720:486:(iw-ow)/2:(ih-oh)/2',graph)
-        self.assertIn('scale=-2:154',graph)
-        self.assertIn('pad=720:154:(ow-iw)/2:0',graph)
         self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
         self.assertIn('pad=720:640:(ow-iw)/2:(oh-ih)/2',graph)
         self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
@@ -70,13 +68,26 @@ class LayoutV3Tests(unittest.TestCase):
         self.assertNotIn('socialicons',graph)
         self.assertNotIn('movie=logo.png',graph)
 
+    def test_reaction_brand_band_uses_icon_crops_and_optional_centered_title(self):
+        with patch('core.layout_v3.video_size',return_value=(1920,1080)):
+            graph=filter_graph('reaction.mp4',('left',.12,.16),720,True,False,
+                               layout_mode='reaction',brand_title='brand-title.ass')
+        self.assertIn('crop=132:52:24:18',graph)
+        self.assertIn('crop=60:63:30:92',graph)
+        self.assertIn('crop=60:68:30:150',graph)
+        self.assertIn('ass=brand-title.ass[brandstrip]',graph)
+        self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
+        self.assertIn('scale=720:640:force_original_aspect_ratio=decrease',graph)
+        self.assertNotIn('crop=296:260',graph)
+
     def test_reaction_layout_does_not_duplicate_socials_or_corner_logo(self):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):
             graph=filter_graph('reaction.mp4',('left',.12,.16),720,True,False,
                                layout_mode='reaction')
         self.assertIn('[top][brandstrip][bottom]vstack=inputs=3',graph)
         self.assertNotIn('socialicons',graph)
-        self.assertNotIn('movie=logo.png',graph)
+        self.assertEqual(graph.count('movie=logo.png'),1)
+        self.assertNotIn('[pre][logo]overlay',graph)
 
     def test_game_only_fills_frame(self):
         with patch('core.layout_v3.video_size',return_value=(1920,1080)):

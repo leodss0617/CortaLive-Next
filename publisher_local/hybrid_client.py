@@ -155,9 +155,9 @@ class HybridClient:
             return self._request("POST", "/api/hybrid/candidates/" + clip_id + "/delete",
                                  b"{}", {"Content-Type": "application/json",
                                          "Content-Length": "2"})
-        except HybridTransportError as exc:
-            if exc.code in ("HTTP_404", "HTTP_410"):
-                return {"state": "DELETED"}
+        except HybridTransportError:
+            # Only the authenticated hybrid delete route may acknowledge an absent id.
+            # A generic 404 can mean that a proxy or older engine lacks this route.
             raise
 
 
