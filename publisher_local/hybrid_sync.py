@@ -252,7 +252,7 @@ class HybridOutbox:
         rows = self.db.execute(
             """SELECT * FROM hybrid_events
                WHERE state IN ('PENDING','RETRY') AND next_attempt<=?
-               ORDER BY CASE WHEN action=? THEN 0 ELSE 1 END,created,event_id LIMIT ?""",
+               ORDER BY CASE WHEN action=? THEN 0 ELSE 1 END,next_attempt,created,event_id LIMIT ?""",
             (now, preferred, limit),
         ).fetchall()
         return [dict(row) for row in rows]

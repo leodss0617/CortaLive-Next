@@ -171,6 +171,11 @@ def _fallback_source_to_final(q,outbox,event,payload,now):
     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                      (event['clip_id'],)).fetchone()
     if not row:
+        # A candidate whose source expired and whose final clip never materialized
+        # must not occupy the queue forever. Retain the event for diagnostics.
+        if now - float(event.get('created') or now) >= REMOTE_ANALYSIS_TIMEOUT_SECONDS:
+            outbox.fail(event['event_id'], 'FINAL_CLIP_UNAVAILABLE', now)
+            return 'HYBRID_FALLBACK_LOCAL'
         outbox.defer_in_flight(event['event_id'],now=now,poll_after=POLL_SECONDS)
         return 'HYBRID_WAIT_FINAL_CLIP'
     try:

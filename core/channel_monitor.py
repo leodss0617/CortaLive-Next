@@ -162,7 +162,14 @@ class YtDlpProvider:
             return ydl.extract_info(url, download=False)
 
     def resolve(self, url, platform, handle):
-        info = self._extract(url)
+        try:
+            info = self._extract(url)
+        except Exception as exc:
+            classification = classify_extractor_error(exc, platform, handle)
+            if classification['kind'] == 'offline' and platform == 'kick':
+                # Kick confirms the handle exists, but has no active broadcast.
+                return {'channel_key': platform + ':' + handle.casefold(), 'name': handle[:120], 'url': url}
+            raise RuntimeError(classification['message'] or 'Não foi possível verificar este canal.') from exc
         if not isinstance(info, dict):
             raise RuntimeError('A plataforma não retornou dados de canal')
         ident = str(info.get('channel_id') or info.get('uploader_id') or handle).strip()
