@@ -48,6 +48,8 @@ class HybridRemoteApiTests(unittest.TestCase):
                         {"media_consent":True,"title":"Trecho sintético","score":92,
                          "duration":90,"source_name":"Teste"})
                     self.assertEqual(result["state"],"QUEUED")
+                    self.assertEqual(result["digest"],source_digest)
+                    self.assertEqual(result["revision"],1)
                     status=client.candidate_status("a"*32)
                     self.assertEqual(status["digest"],source_digest)
                     request=urllib.request.Request(f"http://127.0.0.1:{port}/api/status",

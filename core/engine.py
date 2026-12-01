@@ -974,7 +974,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     item=store.finalize_parts(ident,source_digest,revision,count,total_size,digest_header,metadata)
                     if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
                     source=register_source_clip(DATA,ident,item)
-                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':source_digest,'revision':revision,'state':'QUEUED'})
                 except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:
                     return self.out(400,{'error':str(e)[:180]})
                 except BlockingIOError:
@@ -1015,7 +1015,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     item=store.accept_stream(hybrid_upload.group(1),self.rfile,size,digest_header,revision,metadata)
                     if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
                     source=register_source_clip(DATA,hybrid_upload.group(1),item)
-                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':source_digest,'revision':revision,'state':'QUEUED'})
                 finally:
                     if store is not None:store.close()
                     HYBRID_UPLOAD_SLOTS.release()
