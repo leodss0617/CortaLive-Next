@@ -246,3 +246,15 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 @media(max-width:360px){.gemini-quota{grid-template-columns:minmax(0,1fr)}}
 
 .state.PAUSED{background:#6b7280;color:#fff}
+
+/* Compact hybrid status. Technical details remain collapsed until requested. */
+#hybridNotice{padding:6px 10px}
+.hybrid-details{min-width:0}
+.hybrid-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;cursor:pointer;min-height:30px;font-weight:700}
+.hybrid-summary::-webkit-details-marker{display:none}
+.hybrid-summary-label{min-width:0;overflow-wrap:anywhere;font-size:12px}
+.hybrid-question{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border:1px solid #494459;background:#272334;border-radius:50%;color:#d6caff;font-size:14px;font-weight:800}
+.hybrid-details[open] .hybrid-question{background:var(--accent-strong);color:white}
+.hybrid-detail-body{margin-top:8px;font-weight:400;line-height:1.5}
+.hybrid-detail-body p{margin:0 0 8px}
+.hybrid-detail-body .btn{margin-top:5px;max-width:100%;white-space:normal}

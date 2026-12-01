@@ -541,37 +541,52 @@ async function resumeIfFallback(data){
  }
  if(urls.length){notify('Termux: retomando '+urls.length+' live(s) do computador.');st.jobFingerprint='';setTimeout(refresh,1200);}
 }
-function update(data){st.snapshot=data;
+function renderHybridNotice(data){
  const hybrid=data.hybrid||{},sync=hybrid.sync||{},hybridNotice=by('hybridNotice');
  if(hybridNotice){
   const active=(window.CortaLiveAndroid?.backendName?.()||'')==='Híbrido Termux + VPS';
   if(active){
-   hybridNotice.replaceChildren(el('span',hybrid.enabled
+   const signature=JSON.stringify([hybrid.enabled,hybrid.media_consent,sync]);
+   if(hybridNotice.dataset.signature===signature){hybridNotice.classList.remove('hidden');return;}
+   hybridNotice.dataset.signature=signature;
+   let panel=hybridNotice.querySelector('.hybrid-details');
+   if(!panel){
+    panel=el('details',null,'hybrid-details');
+    const summary=el('summary',null,'hybrid-summary');
+    const label=el('span',null,'hybrid-summary-label'),help=el('span','?','hybrid-question');
+    help.setAttribute('aria-hidden','true');summary.setAttribute('aria-label','Detalhes do modo híbrido');
+    summary.append(label,help);panel.append(summary,el('div',null,'hybrid-detail-body studio-help-body'));hybridNotice.replaceChildren(panel);
+   }
+   panel.querySelector('.hybrid-summary-label').textContent=hybrid.enabled?'Modo híbrido ativo':'Modo híbrido selecionado';
+   const body=panel.querySelector('.hybrid-detail-body');
+   body.replaceChildren(el('p',hybrid.enabled
     ?'Modo híbrido ativo · Termux captura e renderiza · VPS analisa em paralelo · '+Number(sync.pending_analysis||0)+' análise(s) e '+Number(sync.pending_deletions||0)+' exclusão(ões) locais aguardando confirmação da VPS'+(Number(sync.failed||0)?' · '+Number(sync.failed)+' falha(s) registrada(s)':'')
     :'Modo híbrido selecionado · configure e autorize o envio nas opções de Motores.'+(Number(sync.pending_deletions||0)?' · '+Number(sync.pending_deletions)+' exclusão(ões) ainda aguardando VPS':' ')));
-   const recent=(sync.recent||[]).find(item=>!['DONE','STALE','CANCELLED'].includes(item.state));
+   const recent=(sync.recent||[]).find(item=>['PENDING','RETRY','IN_FLIGHT','SENT'].includes(item.state))||(sync.recent||[]).find(item=>item.state==='FAILED');
    if(recent){
     const stages={queued:'Na fila',preparing:'Preparando mídia',uploading:'Enviando à VPS',received:'Recebido pela VPS',gemini:'Análise Gemini',result:'Resultado pronto',fallback:'Fallback local',error:'Erro'};
-    const reasons={PREPARE_TIMEOUT:'o preparo excedeu o limite de tempo',REMOTE_UNAVAILABLE:'a VPS ou a rede está indisponível',REMOTE_PART_CONFLICT:'uma parte enviada não confere',HTTP_403:'a VPS recusou a solicitação',HTTP_404:'a mídia já não existia na VPS',HTTP_429:'limite temporário da VPS',HTTP_507:'espaço livre insuficiente na VPS',REMOTE_ANALYSIS_TIMEOUT:'Gemini não respondeu no prazo'};
+    const reasons={PREPARE_TIMEOUT:'o preparo excedeu o limite de tempo',REMOTE_UNAVAILABLE:'a VPS ou a rede está indisponível',REMOTE_PART_CONFLICT:'uma parte enviada não confere',HTTP_403:'a VPS recusou a solicitação',HTTP_404:'a mídia já não existia na VPS',HTTP_429:'limite temporário da VPS',HTTP_507:'espaço livre insuficiente na VPS',REMOTE_ANALYSIS_TIMEOUT:'Gemini não respondeu no prazo',FINAL_CLIP_UNAVAILABLE:'O arquivo deste clipe antigo não está mais disponível'};
     const details=[];details.push(recent.action==='DELETE'?'Exclusão remota':'Análise');if(recent.stage)details.push(stages[recent.stage]||'Sincronização');if(Number(recent.attempts)>0)details.push(Number(recent.attempts)+' tentativa(s) de envio');if(Number(recent.polls)>0)details.push(Number(recent.polls)+' consulta(s) de estado');
     if(Number(recent.bytes_transferred)>0)details.push((Number(recent.bytes_transferred)/1048576).toFixed(1)+' MiB enviados');
     if(Number(recent.prep_ms)>0)details.push('preparo '+(Number(recent.prep_ms)/1000).toFixed(1)+'s');
     if(Number(recent.upload_ms)>0)details.push('envio '+(Number(recent.upload_ms)/1000).toFixed(1)+'s');
     if(Number(recent.gemini_wait_ms)>0)details.push('espera/análise '+(Number(recent.gemini_wait_ms)/1000).toFixed(1)+'s');
-    if(recent.state==='FAILED'){const safeCode=/^[A-Z][A-Z0-9_]{1,63}$/.test(String(recent.last_error||''))?String(recent.last_error):'';details.push(reasons[recent.last_error]||(safeCode?'Código técnico: '+safeCode:'falha técnica registrada'))}
-    hybridNotice.append(el('span',' · '+details.join(' · ')));
-    if(recent.state==='FAILED'&&recent.action==='ANALYZE'&&hybrid.enabled&&hybrid.media_consent){
-     const retry=btn('Tentar análise novamente','btn',async()=>{retry.disabled=true;try{const result=await api('/api/hybrid/retry-analysis','POST',{clip_id:recent.clip_id});if(result.retried)notify('Análise retentada para o mesmo clipe.');else notify('A mídia original não está mais disponível para retry.',true);await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
-     hybridNotice.append(retry);
+    if(recent.state==='FAILED'){const safeCode=/^[A-Z][A-Z0-9_]{1,63}$/.test(String(recent.last_error||''))?String(recent.last_error):'';if(reasons[recent.last_error])details.push(reasons[recent.last_error]);else if(!safeCode)details.push('falha técnica registrada');if(safeCode)details.push('Código técnico: '+safeCode)}
+    body.append(el('p',details.join(' · ')));
+    if(recent.state==='FAILED'&&recent.action==='ANALYZE'&&hybrid.enabled&&hybrid.media_consent&&recent.last_error!=='FINAL_CLIP_UNAVAILABLE'){
+     const retry=btn('Tentar análise novamente','btn',async()=>{retry.disabled=true;try{const result=await api('/api/hybrid/retry-analysis','POST',{clip_id:recent.clip_id});if(result.retried)notify('Análise retentada para o mesmo clipe.');else notify('A mídia original não está mais disponível para retry.',true);await refresh()}catch(e){notify(e.message,true)}finally{retry.disabled=false}});
+     body.append(retry);
     }
    }
    if(Number(sync.pending_deletions||0)>0&&Number(sync.failed||0)>0){
     const retry=btn('Tentar exclusões pendentes','btn',async()=>{retry.disabled=true;try{await api('/api/hybrid/retry-deletions','POST',{});await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
-    hybridNotice.append(retry);
+    body.append(retry);
    }
    hybridNotice.classList.remove('hidden');
-  }else hybridNotice.classList.add('hidden');
+  }else{hybridNotice.classList.add('hidden');hybridNotice.querySelector('.hybrid-details')?.removeAttribute('open');}
  }
+}
+function update(data){st.snapshot=data;renderHybridNotice(data);
  try{
   if(window.CortaLiveAndroid?.rememberActive&&!window.CortaLiveAndroid.isFallback()){
     window.CortaLiveAndroid.rememberActive(JSON.stringify((data.jobs||[]).filter(j=>ACTIVE.includes(j.state)).map(j=>j.url).slice(0,3)));
