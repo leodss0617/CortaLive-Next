@@ -346,8 +346,8 @@ if(progress){
  }
  if(task.kind||queued)progress.classList.remove('hidden');
 }
-const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
-const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state));
+const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera,j.manual,j.pause_requested]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
+const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)||j.state==='PAUSED'),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state)&&j.state!=='PAUSED');
 const groups=activeJobs.length&&historyJobs.length?[['Ativos',activeJobs],['Histórico',historyJobs]]:[[null,jobs]];
 for(const [groupLabel,groupJobs] of groups){
  const group=groupLabel?el('section',null,'job-group'):root;
@@ -362,8 +362,9 @@ if(marks.length){
  const done=marks.filter(m=>m.status==='done').length;
  foot.append(el('span','★ '+done+' pronta(s) · '+(waiting+processing)+' na fila','tag'));
 }
-if(ACTIVE.includes(j.state)){
- const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b);
+if(ACTIVE.includes(j.state)||j.state==='PAUSED'){
+ if(ACTIVE.includes(j.state)){const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b)}
+ if(j.manual){const paused=j.state==='PAUSED';const pause=btn(paused?'Retomar monitoramento':(j.pause_requested?'Salvando pausa…':'Pausar monitoramento'),'btn',async()=>{pause.disabled=true;try{await api('/api/jobs/'+j.id+'/'+(paused?'resume':'pause'),'POST',{});st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true);pause.disabled=false}});pause.disabled=!!j.pause_requested&&!paused;foot.append(pause)}
  foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
 }else foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
 card.append(foot);
@@ -547,6 +548,22 @@ function update(data){st.snapshot=data;
    hybridNotice.replaceChildren(el('span',hybrid.enabled
     ?'Modo híbrido ativo · Termux captura e renderiza · VPS analisa em paralelo · '+Number(sync.pending_analysis||0)+' análise(s) e '+Number(sync.pending_deletions||0)+' exclusão(ões) aguardando sincronização'+(Number(sync.failed||0)?' · '+Number(sync.failed)+' falha(s) registrada(s)':'')
     :'Modo híbrido selecionado · configure e autorize o envio nas opções de Motores.'+(Number(sync.pending_deletions||0)?' · '+Number(sync.pending_deletions)+' exclusão(ões) ainda aguardando VPS':' ')));
+   const recent=(sync.recent||[]).find(item=>!['DONE','STALE','CANCELLED'].includes(item.state));
+   if(recent){
+    const stages={queued:'Na fila',preparing:'Preparando mídia',uploading:'Enviando à VPS',received:'Recebido pela VPS',gemini:'Análise Gemini',result:'Resultado pronto',fallback:'Fallback local',error:'Erro'};
+    const reasons={PREPARE_TIMEOUT:'o preparo excedeu o limite de tempo',REMOTE_UNAVAILABLE:'a VPS ou a rede está indisponível',REMOTE_PART_CONFLICT:'uma parte enviada não confere',HTTP_429:'limite temporário da VPS',HTTP_507:'espaço livre insuficiente na VPS',REMOTE_ANALYSIS_TIMEOUT:'Gemini não respondeu no prazo'};
+    const details=[];if(recent.stage)details.push(stages[recent.stage]||'Sincronização');
+    if(Number(recent.bytes_transferred)>0)details.push((Number(recent.bytes_transferred)/1048576).toFixed(1)+' MiB enviados');
+    if(Number(recent.prep_ms)>0)details.push('preparo '+(Number(recent.prep_ms)/1000).toFixed(1)+'s');
+    if(Number(recent.upload_ms)>0)details.push('envio '+(Number(recent.upload_ms)/1000).toFixed(1)+'s');
+    if(Number(recent.gemini_wait_ms)>0)details.push('espera/análise '+(Number(recent.gemini_wait_ms)/1000).toFixed(1)+'s');
+    if(recent.state==='FAILED')details.push(reasons[recent.last_error]||'falha técnica registrada');
+    hybridNotice.append(el('span',' · '+details.join(' · ')));
+    if(recent.state==='FAILED'&&hybrid.enabled&&hybrid.media_consent){
+     const retry=btn('Tentar análise novamente','btn',async()=>{retry.disabled=true;try{const result=await api('/api/hybrid/retry-analysis','POST',{clip_id:recent.clip_id});if(result.retried)notify('Análise retentada para o mesmo clipe.');else notify('A mídia original não está mais disponível para retry.',true);await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
+     hybridNotice.append(retry);
+    }
+   }
    if(Number(sync.pending_deletions||0)>0&&Number(sync.failed||0)>0){
     const retry=btn('Tentar exclusões pendentes','btn',async()=>{retry.disabled=true;try{await api('/api/hybrid/retry-deletions','POST',{});await refresh()}catch(e){notify(e.message,true);retry.disabled=false}});
     hybridNotice.append(retry);

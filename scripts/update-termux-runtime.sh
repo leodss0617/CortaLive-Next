@@ -37,6 +37,13 @@ cleanup() {
   rc=$?
   trap - EXIT
   if (( rc != 0 && STOP_ATTEMPTED )); then
+    if (( INSTALLED )); then
+      if ! bash "$LIVE/scripts/termux-server.sh" stop; then
+        echo "ROLLBACK_BLOCKED: runtime candidato ainda ativo; arquivos preservados." >&2
+        rm -rf -- "$STAGE"
+        exit "$rc"
+      fi
+    fi
     if (( PUBLISHER_INSTALLED )) && [[ -n "$PUBLISHER_BACKUP" && -d "$PUBLISHER_BACKUP" ]]; then
       python "$RUNTIME_SYNC" rollback "$PUBLISHER" "$PUBLISHER_BACKUP" || true
     fi
@@ -92,6 +99,7 @@ git -C "$SYNC" archive "$CANDIDATE_COMMIT" | tar -x -C "$STAGE/source"
 CANDIDATE="$STAGE/source"
 RUNTIME_SYNC="$CANDIDATE/scripts/termux_runtime_sync.py"
 python "$RUNTIME_SYNC" prepare "$CANDIDATE" "$STAGE/candidate"
+printf '%s\n' "$CANDIDATE_COMMIT" > "$STAGE/candidate/core/runtime_revision.txt"
 if [[ -d "$PUBLISHER" && ! -L "$PUBLISHER" && -f "$PUBLISHER/publisher_local/context_service.sh" ]]; then
   [[ -d "$PUBLISHER/core" && -d "$PUBLISHER/publisher_local" ]] || die "clone separado do worker tem estrutura inesperada."
   PUBLISHER_ENABLED=1
@@ -177,6 +185,21 @@ fi
 echo "4/6 Solicitando parada segura do motor e do worker contextual."
 STOP_ATTEMPTED=1
 bash "$LIVE/scripts/termux-server.sh" stop
+python - "$RUNTIME_SYNC" <<'PYWAIT'
+import subprocess,sys,urllib.request
+sys.path.insert(0,sys.argv[1].rsplit('/',1)[0])
+from termux_runtime_sync import wait_for_runtime_shutdown
+def process_alive():
+    try:lines=subprocess.run(["ps","-A","-o","args="],capture_output=True,text=True,timeout=3,check=True).stdout.splitlines()
+    except Exception:return True
+    return any(line.strip().startswith("python -m core.engine --host 127.0.0.1 --port 8766") for line in lines)
+def health_alive():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8766/health",timeout=2):return True
+    except OSError:return False
+if not wait_for_runtime_shutdown(process_alive,health_alive,timeout=15):
+    sys.exit("BLOQUEADO: processo antigo ou /health ainda responde; instalação não iniciada.")
+PYWAIT
 if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE )); then
   bash "$PUBLISHER/publisher_local/context_service.sh" stop
   python "$CANDIDATE/scripts/wait_context_worker.py" "$PUBLISHER_DATA" >/dev/null
@@ -192,7 +215,15 @@ if (( PUBLISHER_ENABLED )); then python -m py_compile "$PUBLISHER/publisher_loca
 echo "5/6 Restaurando somente os serviços que já estavam ativos."
 if (( ENGINE_WAS_ACTIVE )); then
   bash "$LIVE/scripts/termux-server.sh" start
-  curl -fsS --max-time 8 http://127.0.0.1:8766/health >/dev/null
+  python - "$CANDIDATE/scripts/termux_runtime_sync.py" "$CANDIDATE_COMMIT" <<'PYHEALTH'
+import json,sys,urllib.request
+sys.path.insert(0,sys.argv[1].rsplit('/',1)[0])
+from termux_runtime_sync import validate_runtime_health
+with urllib.request.urlopen("http://127.0.0.1:8766/health",timeout=8) as response:
+    payload=json.load(response)
+if not validate_runtime_health(payload, expected_revision=sys.argv[2]):
+    sys.exit("BLOQUEADO: runtime iniciado sem versão, revisão e suporte híbrido esperados.")
+PYHEALTH
 fi
 if (( PUBLISHER_ENABLED && CONTEXT_WAS_ACTIVE && ! CONTEXT_WAS_PAUSED )); then
   bash "$PUBLISHER/publisher_local/context_service.sh" start

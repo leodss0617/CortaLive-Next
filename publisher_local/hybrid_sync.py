@@ -11,6 +11,7 @@ from pathlib import Path
 
 class HybridOutbox:
     MAX_ATTEMPTS = 5
+    MAX_MEDIA_BYTES = 32 * 1024 * 1024
     MAX_BACKOFF = 300
 
     def __init__(self, path):
@@ -36,7 +37,13 @@ class HybridOutbox:
                 last_error TEXT NOT NULL DEFAULT '',
                 result_json TEXT NOT NULL DEFAULT '',
                 sent_at REAL NOT NULL DEFAULT 0,
-                source_manifest_json TEXT NOT NULL DEFAULT ''
+                source_manifest_json TEXT NOT NULL DEFAULT '',
+                stage TEXT NOT NULL DEFAULT 'queued',
+                bytes_transferred INTEGER NOT NULL DEFAULT 0,
+                prep_ms INTEGER NOT NULL DEFAULT 0,
+                upload_ms INTEGER NOT NULL DEFAULT 0,
+                gemini_wait_ms INTEGER NOT NULL DEFAULT 0,
+                manual_retry INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS hybrid_events_due
                 ON hybrid_events(state,next_attempt,created);
@@ -57,6 +64,13 @@ class HybridOutbox:
             self.db.execute("ALTER TABLE hybrid_events ADD COLUMN sent_at REAL NOT NULL DEFAULT 0")
         if 'source_manifest_json' not in columns:
             self.db.execute("ALTER TABLE hybrid_events ADD COLUMN source_manifest_json TEXT NOT NULL DEFAULT ''")
+        columns={row[1] for row in self.db.execute("PRAGMA table_info(hybrid_events)")}
+        if 'stage' not in columns:
+            self.db.execute("ALTER TABLE hybrid_events ADD COLUMN stage TEXT NOT NULL DEFAULT 'queued'")
+        if 'bytes_transferred' not in columns:
+            self.db.execute("ALTER TABLE hybrid_events ADD COLUMN bytes_transferred INTEGER NOT NULL DEFAULT 0")
+        for field in ('prep_ms','upload_ms','gemini_wait_ms','manual_retry'):
+            if field not in columns:self.db.execute(f"ALTER TABLE hybrid_events ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
         self.db.commit()
 
     def retry_failed_deletions(self,now=None):
@@ -76,11 +90,39 @@ class HybridOutbox:
         pending_analyses=sum(int(row['count']) for row in rows
                              if row['action']=='ANALYZE' and row['state'] in ('PENDING','RETRY','IN_FLIGHT','SENT'))
         failed=sum(int(row['count']) for row in rows if row['state']=='FAILED')
+        recent=self.db.execute("SELECT clip_id,state,stage,attempts,last_error,bytes_transferred,prep_ms,upload_ms,gemini_wait_ms,updated FROM hybrid_events WHERE action='ANALYZE' ORDER BY updated DESC LIMIT 12").fetchall()
         return {'pending_analysis':pending_analyses,'pending_deletions':pending_deletes,
-                'failed':failed,'counts':counts}
+                'failed':failed,'counts':counts,'recent':[dict(row) for row in recent]}
 
     def close(self):
         self.db.close()
+
+    def update_progress(self, event_id, stage, bytes_transferred=None, duration_ms=None, now=None):
+        allowed={'queued','preparing','uploading','received','gemini','result','fallback','error'}
+        if stage not in allowed:raise ValueError("Etapa híbrida inválida")
+        now=time.time() if now is None else float(now)
+        amount=None if bytes_transferred is None else max(0,min(self.MAX_MEDIA_BYTES,int(bytes_transferred)))
+        duration=None if duration_ms is None else max(0,min(24*60*60*1000,int(duration_ms)))
+        field={'preparing':'prep_ms','received':'upload_ms','gemini':'gemini_wait_ms'}.get(stage)
+        fields=['stage=?','updated=?'];params=[stage,now]
+        if amount is not None:fields.append('bytes_transferred=?');params.append(amount)
+        if duration is not None and field:fields.append(field+'=?');params.append(duration)
+        params.append(event_id)
+        with self.db:
+            return self.db.execute("UPDATE hybrid_events SET "+','.join(fields)+" WHERE event_id=? AND state='IN_FLIGHT'",params).rowcount==1
+
+    def retry_failed_analysis(self, clip_id, now=None):
+        now=time.time() if now is None else float(now)
+        if not re.fullmatch(r"[a-f0-9]{32}",str(clip_id or "")):
+            raise ValueError("ID de clipe inválido")
+        if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?",(clip_id,)).fetchone():
+            return 0
+        row=self.db.execute("SELECT event_id FROM hybrid_current WHERE clip_id=?",(clip_id,)).fetchone()
+        if not row:return 0
+        with self.db:
+            return self.db.execute("UPDATE hybrid_events SET state='PENDING',attempts=0,next_attempt=?,lease_until=0,last_error='',stage='queued',bytes_transferred=0,manual_retry=1,updated=? WHERE event_id=? AND action='ANALYZE' AND state='FAILED'",
+                                   (now,now,row['event_id'])).rowcount
+
 
     def _remove_proxy(self,event_id):
         if not re.fullmatch(r"[a-f0-9]{32}",str(event_id or "")):return
@@ -226,7 +268,7 @@ class HybridOutbox:
         delay = max(5, min(600, int(poll_after)))
         with self.db:
             cur = self.db.execute(
-                "UPDATE hybrid_events SET state='SENT',sent_at=coalesce(nullif(sent_at,0),?),next_attempt=?,updated=?,lease_until=0,last_error='' WHERE event_id=? AND state='IN_FLIGHT'",
+                "UPDATE hybrid_events SET state='SENT',sent_at=coalesce(nullif(sent_at,0),?),next_attempt=?,updated=?,lease_until=0,last_error='',manual_retry=0 WHERE event_id=? AND state='IN_FLIGHT'",
                 (now, now + delay, now, event_id),
             )
             return cur.rowcount == 1
@@ -263,7 +305,7 @@ class HybridOutbox:
         if row["attempts"] >= self.MAX_ATTEMPTS:
             with self.db:
                 self.db.execute(
-                    "UPDATE hybrid_events SET state='FAILED',updated=?,lease_until=0,last_error=? WHERE event_id=?",
+                    "UPDATE hybrid_events SET state='FAILED',stage='error',updated=?,lease_until=0,last_error=? WHERE event_id=?",
                     (now, self._safe_error(error), event_id),
                 )
             return None
@@ -272,9 +314,9 @@ class HybridOutbox:
         state='SENT' if sent_at else 'RETRY'
         with self.db:
             self.db.execute(
-                """UPDATE hybrid_events SET state=?,next_attempt=?,updated=?,lease_until=0,last_error=?
+                """UPDATE hybrid_events SET state=?,stage=CASE WHEN ? LIKE 'PREPARE_%' THEN 'preparing' ELSE 'uploading' END,next_attempt=?,updated=?,lease_until=0,last_error=?
                    WHERE event_id=? AND state='IN_FLIGHT'""",
-                (state, now + delay, now, self._safe_error(error), event_id),
+                (state, self._safe_error(error), now + delay, now, self._safe_error(error), event_id),
             )
         return delay
 
@@ -298,7 +340,7 @@ class HybridOutbox:
                     or row["digest"] != digest or row["revision"] != revision):
                 return False
             cur = self.db.execute(
-                """UPDATE hybrid_events SET state='DONE',updated=?,lease_until=0,
+                """UPDATE hybrid_events SET state='DONE',stage='result',updated=?,lease_until=0,
                    result_json=?,last_error='' WHERE event_id=? AND state IN ('PENDING','RETRY','IN_FLIGHT','SENT')""",
                 (now, encoded, event_id),
             )
@@ -308,7 +350,7 @@ class HybridOutbox:
         now = time.time() if now is None else float(now)
         with self.db:
             cur=self.db.execute(
-                "UPDATE hybrid_events SET state='FAILED',updated=?,lease_until=0,last_error=? WHERE event_id=? AND state<>'DONE'",
+                "UPDATE hybrid_events SET state='FAILED',stage='error',updated=?,lease_until=0,last_error=? WHERE event_id=? AND state<>'DONE'",
                 (now,self._safe_error(error),event_id),
             )
             return cur.rowcount == 1

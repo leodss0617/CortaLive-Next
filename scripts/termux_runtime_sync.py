@@ -8,18 +8,20 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
 OPTIONAL_RUNTIME_FILES = frozenset({
     "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
-    "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
+    "core/runtime_revision.txt", "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
     "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
     "publisher_local/hybrid_sync_worker.py", "publisher_local/export_registry.py",
 })
 
 RUNTIME_FILES = (
     "core/__init__.py",
+    "core/runtime_revision.txt",
     "core/engine.py",
     "core/heavy_work.py",
     "core/resource_mode.py",
@@ -88,10 +90,34 @@ PUBLISHER_RUNTIME_FILES = (
 )
 OPTIONAL_PUBLISHER_FILES = frozenset({
     "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
-    "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
+    "core/runtime_revision.txt", "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
     "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
     "publisher_local/hybrid_sync_worker.py", "publisher_local/export_registry.py",
 })
+
+
+
+
+def wait_for_runtime_shutdown(process_alive, health_alive, timeout=15, interval=0.25,
+                              sleep=time.sleep, monotonic=time.monotonic) -> bool:
+    deadline=monotonic()+max(0.0,float(timeout))
+    while True:
+        try:
+            process=bool(process_alive());health=bool(health_alive())
+        except Exception:
+            return False
+        if not process and not health:return True
+        remaining=deadline-monotonic()
+        if remaining<=0:return False
+        sleep(min(max(0.01,float(interval)),remaining))
+
+
+def validate_runtime_health(payload, expected_version="2.8.1", expected_revision=None) -> bool:
+    return (isinstance(payload, dict) and payload.get("ok") is True
+            and payload.get("version") == expected_version
+            and payload.get("hybrid_protocol") == 1
+            and payload.get("hybrid_config") is True
+            and (expected_revision is None or payload.get("revision") == expected_revision))
 
 
 def files_for(name="runtime"):

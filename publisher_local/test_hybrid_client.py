@@ -28,22 +28,30 @@ class HybridClientTests(unittest.TestCase):
             self.assertEqual(config["token"],"private-pairing-token")
 
     def test_upload_and_poll_use_authenticated_versioned_contract(self):
-        seen = {}
+        seen = {"parts": {}, "total": 0}
         class Server(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                seen["path"] = self.path
                 seen["auth"] = self.headers.get("Authorization")
                 seen["protocol"] = self.headers.get("X-CortaLive-Hybrid-Protocol")
                 seen["consent"] = self.headers.get("X-CortaLive-Media-Consent")
-                seen["metadata"] = json.loads(__import__("base64").urlsafe_b64decode(
-                    self.headers.get("X-CortaLive-Metadata") + "==").decode())
-                seen["media"] = self.rfile.read(int(self.headers["Content-Length"]))
-                self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+                data=self.rfile.read(int(self.headers["Content-Length"]))
+                if "/parts/" in self.path:
+                    index=int(self.path.rsplit("/",1)[1]);seen["parts"][str(index)]=data
+                else:
+                    seen["path"] = self.path
+                    seen["metadata"] = json.loads(__import__("base64").urlsafe_b64decode(
+                        self.headers.get("X-CortaLive-Metadata") + "==").decode())
+                    seen["media"] = b"".join(seen["parts"][key] for key in sorted(seen["parts"]))
+                    seen["total"] = int(self.headers["X-CortaLive-Total-Size"])
+                body=json.dumps({"clip_id":"a"*32,"digest":"b"*64,"revision":1,"state":"QUEUED"}).encode()
+                self.send_response(202);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
             def do_GET(self):
-                payload=json.dumps({"clip_id":"a"*32,"digest":"b"*64,"revision":1,
-                                    "state":"DONE","analysis":{"summary":"evidência observável"}}).encode()
-                self.send_response(200); self.send_header("Content-Length", str(len(payload)))
-                self.end_headers(); self.wfile.write(payload)
+                if "/upload" in self.path:
+                    payload=json.dumps({"complete":False,"parts":{str(i):{"sha256":hashlib.sha256(part).hexdigest(),"size":len(part)} for i,part in enumerate(seen["parts"].values())}}).encode()
+                else:
+                    payload=json.dumps({"clip_id":"a"*32,"digest":"b"*64,"revision":1,
+                                        "state":"DONE","analysis":{"summary":"evidência observável"}}).encode()
+                self.send_response(200);self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload)
             def log_message(self,*args): pass
         server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Server)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -60,6 +68,7 @@ class HybridClientTests(unittest.TestCase):
             self.assertEqual(seen["protocol"],"1")
             self.assertEqual(seen["consent"],"yes")
             self.assertEqual(seen["media"],b"synthetic")
+            self.assertEqual(seen["total"],len(b"synthetic"))
             self.assertEqual(seen["metadata"]["source_job_id"],"job-123")
             self.assertEqual(seen["metadata"]["sequence_start"],12.5)
             self.assertEqual(seen["metadata"]["sequence_connection"],"capture-1")

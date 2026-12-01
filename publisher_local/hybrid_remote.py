@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -13,31 +14,42 @@ from pathlib import Path
 
 class HybridRemoteStore:
     MAX_BYTES = 32 * 1024 * 1024
+    PART_BYTES = 4 * 1024 * 1024
+    MAX_STAGING_BYTES = 64 * 1024 * 1024
+    MAX_MANAGED_BYTES = 512 * 1024 * 1024
+    MAX_ACTIVE_UPLOADS = 1
+    UPLOAD_TTL_SECONDS = 24 * 60 * 60
+    MIN_FREE_BYTES = 512 * 1024 * 1024
 
     def __init__(self, data_dir):
+        import os
         self.data_dir = Path(data_dir).resolve()
         self.media_dir = self.data_dir / "hybrid-proxy"
         self.media_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.media_dir.is_symlink():
+            raise ValueError("Diretório de mídia simbólico")
+        self.incoming_dir = self.media_dir / "incoming"
+        self.incoming_dir.mkdir(mode=0o700, exist_ok=True)
+        if self.incoming_dir.is_symlink():raise ValueError("Diretório temporário simbólico")
+        os.chmod(self.media_dir,0o700);os.chmod(self.incoming_dir,0o700)
         self.db = sqlite3.connect(self.data_dir / "hybrid.sqlite3", timeout=8)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA busy_timeout=8000")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS hybrid_candidates(
-                clip_id TEXT PRIMARY KEY,
-                digest TEXT NOT NULL,
-                revision INTEGER NOT NULL,
-                metadata_json TEXT NOT NULL,
-                media_path TEXT NOT NULL,
-                state TEXT NOT NULL,
-                created REAL NOT NULL,
-                updated REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS hybrid_tombstones(
-                clip_id TEXT PRIMARY KEY,
-                created REAL NOT NULL
-            );
+                clip_id TEXT PRIMARY KEY, digest TEXT NOT NULL, revision INTEGER NOT NULL,
+                metadata_json TEXT NOT NULL, media_path TEXT NOT NULL, state TEXT NOT NULL,
+                created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS hybrid_tombstones(clip_id TEXT PRIMARY KEY, created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS hybrid_uploads(
+                clip_id TEXT PRIMARY KEY, source_digest TEXT NOT NULL, revision INTEGER NOT NULL,
+                part_count INTEGER NOT NULL, total_size INTEGER NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS hybrid_upload_parts(
+                clip_id TEXT NOT NULL, part_index INTEGER NOT NULL, part_digest TEXT NOT NULL,
+                size INTEGER NOT NULL, PRIMARY KEY(clip_id,part_index));
         """)
         self.db.commit()
+        self._cleanup_expired_uploads()
 
     def close(self):
         self.db.close()
@@ -50,8 +62,7 @@ class HybridRemoteStore:
         source = str(value.get("source_name", "")).strip()[:70]
         transcript = str(value.get("transcript", "")).strip()[:5000]
         try:
-            score = float(value.get("score"))
-            duration = float(value.get("duration"))
+            score = float(value.get("score")); duration = float(value.get("duration"))
         except (TypeError, ValueError, OverflowError):
             raise ValueError("Pontuação ou duração inválida")
         if not math.isfinite(score) or not 0 <= score <= 100:
@@ -76,85 +87,304 @@ class HybridRemoteStore:
                 "source_digest": source_digest, "source_job_id": source_job_id,
                 "sequence_start": sequence_start, "sequence_connection": connection}
 
-    def accept_candidate(self, clip_id, media, digest, revision, metadata, now=None):
-        now = time.time() if now is None else float(now)
+    @staticmethod
+    def _valid_identity(clip_id, source_digest, revision):
         if not re.fullmatch(r"[a-f0-9]{32}", str(clip_id or "")):
             raise ValueError("ID de clipe inválido")
+        if not re.fullmatch(r"[a-f0-9]{64}", str(source_digest or "")):
+            raise ValueError("Hash de origem inválido")
         if type(revision) is not int or revision < 1:
             raise ValueError("Revisão inválida")
-        if not isinstance(media, (bytes, bytearray)) or not 1 <= len(media) <= self.MAX_BYTES:
-            raise ValueError("Proxy fora do limite")
-        actual = hashlib.sha256(media).hexdigest()
-        if not re.fullmatch(r"[a-f0-9]{64}", str(digest or "")) or actual != digest:
-            raise ValueError("Hash do proxy não confere")
-        clean = self._metadata(metadata)
-        encoded = json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def _upload_dir(self, clip_id, source_digest, revision):
+        self._valid_identity(clip_id, source_digest, revision)
+        return self.incoming_dir / f"{clip_id}-{source_digest}-{revision}"
+
+    def _cleanup_expired_uploads(self, now=None):
+        now=time.time() if now is None else float(now)
+        stale=self.db.execute("SELECT clip_id,source_digest,revision FROM hybrid_uploads WHERE updated<?",
+                              (now-self.UPLOAD_TTL_SECONDS,)).fetchall()
+        for row in stale:
+            directory=self._upload_dir(row["clip_id"],row["source_digest"],row["revision"])
+            if not directory.is_symlink():
+                shutil.rmtree(directory,ignore_errors=True)
+        if stale:
+            with self.db:
+                self.db.execute("DELETE FROM hybrid_upload_parts WHERE clip_id IN (SELECT clip_id FROM hybrid_uploads WHERE updated<?)",
+                                (now-self.UPLOAD_TTL_SECONDS,))
+                self.db.execute("DELETE FROM hybrid_uploads WHERE updated<?",(now-self.UPLOAD_TTL_SECONDS,))
+
+    def _reserve_upload(self, clip_id, source_digest, revision, part_count, total_size, now):
+        if not 1 <= total_size <= self.MAX_BYTES or total_size > self.MAX_STAGING_BYTES:
+            raise ValueError("Proxy fora do limite de armazenamento")
+        expected=(total_size+self.PART_BYTES-1)//self.PART_BYTES
+        if not 1 <= part_count <= expected or part_count != expected:
+            raise ValueError("Quantidade de partes inválida")
+        if shutil.disk_usage(self.data_dir).free < self.MIN_FREE_BYTES:
+            raise OSError("Espaço livre abaixo da reserva híbrida")
         with self.db:
-            if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?", (clip_id,)).fetchone():
-                return None
-            old = self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?", (clip_id,)).fetchone()
+            other=self.db.execute("SELECT COALESCE(SUM(total_size),0),COUNT(*) FROM hybrid_uploads WHERE updated>=? AND clip_id<>?",
+                                  (now-self.UPLOAD_TTL_SECONDS,clip_id)).fetchone()
+            if other[1] >= self.MAX_ACTIVE_UPLOADS or int(other[0])+total_size > self.MAX_STAGING_BYTES:
+                raise BlockingIOError("Orçamento de uploads VPS ocupado")
+            if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?",(clip_id,)).fetchone():
+                raise ValueError("Clipe excluído; tombstone persistente")
+            old=self.db.execute("SELECT * FROM hybrid_uploads WHERE clip_id=?",(clip_id,)).fetchone()
+            if old and (old["source_digest"],old["revision"],old["part_count"],old["total_size"]) != (source_digest,revision,part_count,total_size):
+                directory=self._upload_dir(old["clip_id"],old["source_digest"],old["revision"])
+                if not directory.is_symlink():shutil.rmtree(directory,ignore_errors=True)
+                self.db.execute("DELETE FROM hybrid_upload_parts WHERE clip_id=?",(clip_id,))
+                self.db.execute("DELETE FROM hybrid_uploads WHERE clip_id=?",(clip_id,))
+            self.db.execute("INSERT INTO hybrid_uploads(clip_id,source_digest,revision,part_count,total_size,updated) VALUES(?,?,?,?,?,?) ON CONFLICT(clip_id) DO UPDATE SET updated=excluded.updated",
+                            (clip_id,source_digest,revision,part_count,total_size,now))
+
+    def upload_progress(self, clip_id, source_digest, revision, now=None):
+        self._valid_identity(clip_id,source_digest,revision)
+        now=time.time() if now is None else float(now)
+        candidate=self.db.execute("SELECT digest,revision,metadata_json FROM hybrid_candidates WHERE clip_id=? AND state<>'DELETED'",(clip_id,)).fetchone()
+        if candidate and candidate["revision"]==revision:
+            metadata=json.loads(candidate["metadata_json"])
+            if metadata.get("source_digest")==source_digest:
+                return {"complete":True,"parts":{}}
+        upload=self.db.execute("SELECT * FROM hybrid_uploads WHERE clip_id=?",(clip_id,)).fetchone()
+        if not upload or (upload["source_digest"],upload["revision"])!=(source_digest,revision):
+            return {"complete":False,"parts":{}}
+        parts={str(row["part_index"]):{"sha256":row["part_digest"],"size":row["size"]}
+               for row in self.db.execute("SELECT * FROM hybrid_upload_parts WHERE clip_id=? ORDER BY part_index",(clip_id,))}
+        return {"complete":False,"parts":parts}
+
+    def accept_part(self, clip_id, source_digest, revision, part_index, part_count,
+                    total_size, part_digest, stream, size, now=None):
+        now=time.time() if now is None else float(now)
+        self._valid_identity(clip_id,source_digest,revision)
+        if type(part_index) is not int or type(part_count) is not int or not 0<=part_index<part_count:
+            raise ValueError("Índice de parte inválido")
+        if not re.fullmatch(r"[a-f0-9]{64}",str(part_digest or "")):
+            raise ValueError("Hash da parte inválido")
+        expected_size=min(self.PART_BYTES,total_size-part_index*self.PART_BYTES)
+        if size!=expected_size or size<=0:
+            raise ValueError("Tamanho de parte inválido")
+        self._reserve_upload(clip_id,source_digest,revision,part_count,total_size,now)
+        directory=self._upload_dir(clip_id,source_digest,revision)
+        directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if directory.is_symlink():raise ValueError("Diretório de upload simbólico")
+        target=directory/f"part-{part_index:03d}.bin"
+        existing=self.db.execute("SELECT part_digest,size FROM hybrid_upload_parts WHERE clip_id=? AND part_index=?",(clip_id,part_index)).fetchone()
+        if existing:
+            if existing["part_digest"]!=part_digest or existing["size"]!=size:
+                raise ValueError("Parte repetida com hash diferente")
+            if target.is_file() and not target.is_symlink():return True
+        if target.is_symlink():raise ValueError("Parte simbólica")
+        temporary=directory/f".{part_index:03d}.partial"
+        digest=hashlib.sha256();remaining=size
+        try:
+            with temporary.open("xb") as output:
+                while remaining:
+                    block=stream.read(min(256*1024,remaining))
+                    if not block:raise ValueError("Parte interrompida")
+                    output.write(block);digest.update(block);remaining-=len(block)
+                output.flush();__import__("os").fsync(output.fileno())
+            if digest.hexdigest()!=part_digest:raise ValueError("Hash da parte não confere")
+            temporary.replace(target)
+            with self.db:
+                self.db.execute("INSERT INTO hybrid_upload_parts(clip_id,part_index,part_digest,size) VALUES(?,?,?,?) ON CONFLICT(clip_id,part_index) DO UPDATE SET part_digest=excluded.part_digest,size=excluded.size",
+                                (clip_id,part_index,part_digest,size))
+                self.db.execute("UPDATE hybrid_uploads SET updated=? WHERE clip_id=?",(now,clip_id))
+            return True
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    def _managed_storage_bytes(self):
+        paths=set()
+        for row in self.db.execute("SELECT media_path FROM hybrid_candidates WHERE state<>'DELETED'"):
+            path=Path(row["media_path"])
+            try:
+                if path.is_symlink():continue
+                resolved=path.resolve(strict=True)
+                if resolved.parent==self.media_dir and resolved.is_file():paths.add(resolved)
+            except OSError:pass
+        clips=self.data_dir/"clips"
+        if clips.is_dir() and not clips.is_symlink():
+            for path in clips.glob("hybrid-*.mp4"):
+                try:
+                    if not path.is_symlink() and path.resolve(strict=True).parent==clips.resolve():paths.add(path.resolve())
+                except OSError:pass
+        return sum(path.stat().st_size for path in paths if path.is_file() and not path.is_symlink())
+
+    def _check_managed_storage_budget(self, incoming_size):
+        used=self._managed_storage_bytes()
+        if used+2*int(incoming_size)>self.MAX_MANAGED_BYTES:
+            raise BlockingIOError("Orçamento de armazenamento híbrido esgotado")
+
+    def accept_candidate_file(self, clip_id, media_path, digest, revision, metadata, now=None):
+        import os
+        now=time.time() if now is None else float(now)
+        if not re.fullmatch(r"[a-f0-9]{32}",str(clip_id or "")) or type(revision) is not int or revision<1:
+            raise ValueError("ID de clipe ou revisão inválida")
+        path=Path(media_path)
+        if path.is_symlink() or not path.is_file() or not 1<=path.stat().st_size<=self.MAX_BYTES:
+            raise ValueError("Proxy fora do limite")
+        self._check_managed_storage_budget(path.stat().st_size)
+        actual=_file_sha256(path)
+        if not re.fullmatch(r"[a-f0-9]{64}",str(digest or "")) or actual!=digest:
+            raise ValueError("Hash do proxy não confere")
+        clean=self._metadata(metadata)
+        encoded=json.dumps(clean,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+        with self.db:
+            if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?",(clip_id,)).fetchone():return None
+            old=self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?",(clip_id,)).fetchone()
             if old:
-                if old["digest"] == digest and old["revision"] == revision:
-                    return dict(old)
-                if revision <= old["revision"]:
-                    raise ValueError("Revisão obsoleta")
-            path = self.media_dir / (clip_id + "-" + digest + ".mp4")
-            if path.exists() and (path.is_symlink() or not path.is_file()):
+                if old["digest"]==digest and old["revision"]==revision:
+                    path.unlink(missing_ok=True);return dict(old)
+                if revision<=old["revision"]:raise ValueError("Revisão obsoleta")
+            target=self.media_dir/(clip_id+"-"+digest+".mp4")
+            if target.is_symlink():raise ValueError("Destino de proxy irregular")
+            if target.exists() and (not target.is_file() or _file_sha256(target)!=digest):
                 raise ValueError("Destino de proxy irregular")
-            if not path.exists():
-                with tempfile.NamedTemporaryFile(dir=self.media_dir, prefix="." + clip_id + "-", delete=False) as tmp:
-                    temp = Path(tmp.name)
-                    tmp.write(media)
-                    tmp.flush()
-                    __import__("os").fsync(tmp.fileno())
-                temp.replace(path)
-            if old:
-                if Path(old["media_path"]).resolve() != path.resolve():
-                    self._remove_managed(old["media_path"])
-                self.db.execute("DELETE FROM hybrid_candidates WHERE clip_id=?", (clip_id,))
-            self.db.execute(
-                """INSERT INTO hybrid_candidates
-                   (clip_id,digest,revision,metadata_json,media_path,state,created,updated)
-                   VALUES(?,?,?,?,?,'PENDING',?,?)""",
-                (clip_id, digest, revision, encoded, str(path), now, now),
-            )
-            return dict(self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?", (clip_id,)).fetchone())
+            if path.resolve()!=target.resolve():
+                if target.exists():path.unlink(missing_ok=True)
+                else:os.replace(path,target)
+            if old and Path(old["media_path"]).resolve()!=target.resolve():self._remove_managed(old["media_path"])
+            self.db.execute("INSERT INTO hybrid_candidates(clip_id,digest,revision,metadata_json,media_path,state,created,updated) VALUES(?,?,?,?,?,'PENDING',?,?) ON CONFLICT(clip_id) DO UPDATE SET digest=excluded.digest,revision=excluded.revision,metadata_json=excluded.metadata_json,media_path=excluded.media_path,state='PENDING',updated=excluded.updated",
+                            (clip_id,digest,revision,encoded,str(target),now,now))
+            return dict(self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?",(clip_id,)).fetchone())
+
+    def finalize_parts(self, clip_id, source_digest, revision, part_count, total_size,
+                       media_digest, metadata, now=None):
+        now=time.time() if now is None else float(now)
+        self._valid_identity(clip_id,source_digest,revision)
+        clean=self._metadata(metadata)
+        if clean.get("source_digest")!=source_digest:raise ValueError("Hash de origem inválido")
+        self._reserve_upload(clip_id,source_digest,revision,part_count,total_size,now)
+        rows=self.db.execute("SELECT * FROM hybrid_upload_parts WHERE clip_id=? ORDER BY part_index",(clip_id,)).fetchall()
+        if len(rows)!=part_count or [row["part_index"] for row in rows]!=list(range(part_count)):
+            raise ValueError("Partes incompletas")
+        fd,name=tempfile.mkstemp(prefix=".assembling-",suffix=".partial",dir=self.media_dir)
+        stage=Path(name)
+        digest=hashlib.sha256();total=0
+        try:
+            with __import__("os").fdopen(fd,"wb") as output:
+                for row in rows:
+                    directory=self._upload_dir(clip_id,source_digest,revision)
+                    part=directory/f"part-{row['part_index']:03d}.bin"
+                    if part.is_symlink() or not part.is_file() or part.stat().st_size!=row["size"]:
+                        raise ValueError("Parte ausente")
+                    part_hash=hashlib.sha256()
+                    with part.open("rb") as source:
+                        while block:=source.read(256*1024):
+                            total+=len(block)
+                            if total>self.MAX_BYTES:raise ValueError("Proxy fora do limite")
+                            part_hash.update(block);digest.update(block);output.write(block)
+                    if part_hash.hexdigest()!=row["part_digest"]:raise ValueError("Hash da parte não confere")
+                output.flush();__import__("os").fsync(output.fileno())
+            if total!=total_size or digest.hexdigest()!=media_digest:raise ValueError("Hash ou tamanho total não confere")
+            candidate=self.accept_candidate_file(clip_id,stage,media_digest,revision,clean,now)
+            if candidate:
+                directory=self._upload_dir(clip_id,source_digest,revision)
+                if not directory.is_symlink():shutil.rmtree(directory,ignore_errors=True)
+                with self.db:
+                    self.db.execute("DELETE FROM hybrid_upload_parts WHERE clip_id=?",(clip_id,))
+                    self.db.execute("DELETE FROM hybrid_uploads WHERE clip_id=?",(clip_id,))
+            return candidate
+        finally:
+            stage.unlink(missing_ok=True)
+
+    def accept_stream(self, clip_id, stream, size, digest, revision, metadata, now=None):
+        import os
+        if type(size) is not int or not 1<=size<=self.MAX_BYTES:
+            raise ValueError("Proxy fora do limite")
+        fd,name=tempfile.mkstemp(prefix=".legacy-",suffix=".partial",dir=self.incoming_dir)
+        path=Path(name);hasher=hashlib.sha256();remaining=size
+        try:
+            with os.fdopen(fd,"wb") as output:
+                while remaining:
+                    block=stream.read(min(256*1024,remaining))
+                    if not block:raise ValueError("Upload interrompido")
+                    output.write(block);hasher.update(block);remaining-=len(block)
+                output.flush();os.fsync(output.fileno())
+            if hasher.hexdigest()!=digest:raise ValueError("Hash do proxy não confere")
+            return self.accept_candidate_file(clip_id,path,digest,revision,metadata,now)
+        finally:path.unlink(missing_ok=True)
+
+    def accept_candidate(self, clip_id, media, digest, revision, metadata, now=None):
+        if not isinstance(media,(bytes,bytearray)) or not 1<=len(media)<=self.MAX_BYTES:
+            raise ValueError("Proxy fora do limite")
+        fd,name=tempfile.mkstemp(prefix=".legacy-",suffix=".mp4",dir=self.media_dir)
+        path=Path(name)
+        try:
+            with __import__("os").fdopen(fd,"wb") as stream:
+                stream.write(media);stream.flush();__import__("os").fsync(stream.fileno())
+            return self.accept_candidate_file(clip_id,path,digest,revision,metadata,now)
+        finally:path.unlink(missing_ok=True)
 
     def get(self, clip_id):
-        row = self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?", (clip_id,)).fetchone()
+        row=self.db.execute("SELECT * FROM hybrid_candidates WHERE clip_id=?",(clip_id,)).fetchone()
         if row:
-            item = dict(row)
-            item["metadata"] = json.loads(item.pop("metadata_json"))
-            item["source_digest"] = item["metadata"].get("source_digest") or item["digest"]
+            item=dict(row);item["metadata"]=json.loads(item.pop("metadata_json"))
+            item["source_digest"]=item["metadata"].get("source_digest") or item["digest"]
             return item
-        if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?", (clip_id,)).fetchone():
-            return {"clip_id": clip_id, "state": "DELETED"}
+        if self.db.execute("SELECT 1 FROM hybrid_tombstones WHERE clip_id=?",(clip_id,)).fetchone():
+            return {"clip_id":clip_id,"state":"DELETED"}
         return None
 
-    def _remove_managed(self, raw_path):
-        path = Path(raw_path)
-        if path.is_symlink():
-            return
+    def retry_analysis(self, clip_id, source_digest, revision, now=None):
+        now=time.time() if now is None else float(now)
+        self._valid_identity(clip_id,source_digest,revision)
+        item=self.get(clip_id)
+        if not item:return None
+        if item.get("state")=="DELETED":raise ValueError("Clipe excluído")
+        if item.get("source_digest")!=source_digest or item.get("revision")!=revision:
+            raise ValueError("Revisão híbrida obsoleta")
+        data_dir=self.data_dir
+        publisher_home=Path(__import__("os").environ.get("CORTALIVE_PUBLISHER_HOME",str(data_dir/"publisher")))
+        from publisher_local.queue_local import Queue
+        from publisher_local.gemini_worker import init as init_gemini
+        q=Queue(publisher_home,data_dir)
         try:
-            resolved = path.resolve(strict=False)
-            if resolved.parent == self.media_dir and resolved.name.endswith(".mp4"):
-                resolved.unlink(missing_ok=True)
-        except OSError:
-            pass
+            q.scan();init_gemini(q)
+            clip=q.db.execute("SELECT digest FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(clip_id,)).fetchone()
+            if not clip:return {"clip_id":clip_id,"digest":source_digest,"revision":revision,"state":"UNAVAILABLE"}
+            row=q.db.execute("SELECT state FROM gemini_work WHERE clip_id=? AND digest=? ORDER BY updated DESC LIMIT 1",(clip_id,clip["digest"])).fetchone()
+            if row and row["state"] in ("FAILED","RETRY_WAIT"):
+                q.db.execute("UPDATE gemini_work SET state='PENDING',retry_at=0,attempts=0,updated=?,result_json='',error_code='' WHERE clip_id=? AND digest=? AND state IN ('FAILED','RETRY_WAIT')",
+                             (now,clip_id,clip["digest"]))
+                q.db.commit();state="PENDING"
+            else:state=row["state"] if row else "PENDING"
+            return {"clip_id":clip_id,"digest":source_digest,"revision":revision,"state":state}
+        finally:q.db.close()
+
+    def _remove_managed(self, raw_path):
+        path=Path(raw_path)
+        if path.is_symlink():return
+        try:
+            resolved=path.resolve(strict=False)
+            if resolved.parent==self.media_dir and resolved.name.endswith(".mp4"):resolved.unlink(missing_ok=True)
+        except OSError:pass
 
     def tombstone(self, clip_id, now=None):
-        now = time.time() if now is None else float(now)
-        if not re.fullmatch(r"[a-f0-9]{32}", str(clip_id or "")):
-            raise ValueError("ID de clipe inválido")
+        now=time.time() if now is None else float(now)
+        if not re.fullmatch(r"[a-f0-9]{32}",str(clip_id or "")):raise ValueError("ID de clipe inválido")
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO hybrid_tombstones(clip_id,created) VALUES(?,?)",
-                            (clip_id, now))
-            row = self.db.execute("SELECT media_path FROM hybrid_candidates WHERE clip_id=?", (clip_id,)).fetchone()
+            self.db.execute("INSERT OR IGNORE INTO hybrid_tombstones(clip_id,created) VALUES(?,?)",(clip_id,now))
+            row=self.db.execute("SELECT media_path FROM hybrid_candidates WHERE clip_id=?",(clip_id,)).fetchone()
             if row:
                 self._remove_managed(row["media_path"])
-                self.db.execute("UPDATE hybrid_candidates SET state='DELETED',updated=? WHERE clip_id=?",
-                                (now, clip_id))
+                self.db.execute("UPDATE hybrid_candidates SET state='DELETED',updated=? WHERE clip_id=?",(now,clip_id))
+            uploads=self.db.execute("SELECT source_digest,revision FROM hybrid_uploads WHERE clip_id=?",(clip_id,)).fetchall()
+            for upload in uploads:
+                directory=self._upload_dir(clip_id,upload["source_digest"],upload["revision"])
+                if not directory.is_symlink():shutil.rmtree(directory,ignore_errors=True)
+            self.db.execute("DELETE FROM hybrid_upload_parts WHERE clip_id=?",(clip_id,))
+            self.db.execute("DELETE FROM hybrid_uploads WHERE clip_id=?",(clip_id,))
         return True
+
+
+def _file_sha256(path):
+    digest=hashlib.sha256()
+    with Path(path).open("rb") as source:
+        while block:=source.read(256*1024):digest.update(block)
+    return digest.hexdigest()
 
 
 def register_source_clip(data_dir, clip_id, candidate):
@@ -168,7 +398,7 @@ def register_source_clip(data_dir, clip_id, candidate):
     if source.is_symlink() or not source.is_file():
         raise ValueError("Proxy gerenciado indisponível")
     metadata = candidate.get("metadata") or json.loads(candidate["metadata_json"])
-    if target.exists() and (target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != candidate["digest"]):
+    if target.exists() and (target.is_symlink() or _file_sha256(target) != candidate["digest"]):
         raise ValueError("ID já usado por outra mídia")
     if not target.exists():
         with tempfile.NamedTemporaryFile(dir=media_dir, prefix="." + clip_id + "-", delete=False) as tmp:

@@ -61,7 +61,7 @@ class HybridSyncWorkerTests(unittest.TestCase):
         q=Queue(home,source);save_config(home,'https://vps.example.com','private-pairing-token',True,True)
         class Client:
             uploaded=None
-            def upload_candidate(self,clip_id,digest,revision,media,payload):
+            def upload_candidate(self,clip_id,digest,revision,media,payload,progress=None):
                 self.uploaded=(clip_id,media.read_bytes(),payload.copy());return {'clip_id':clip_id,'digest':digest,'revision':revision,'state':'QUEUED'}
         client=Client();ident='d'*32
         try:
@@ -103,7 +103,7 @@ class HybridSyncWorkerTests(unittest.TestCase):
             outbox=HybridOutbox(home/'queue.sqlite3')
             class Client:
                 uploaded=[]
-                def upload_candidate(self,clip_id,media_digest,revision,media,metadata):
+                def upload_candidate(self,clip_id,media_digest,revision,media,metadata,progress=None):
                     self.uploaded.append((clip_id,media_digest,revision,media.read_bytes(),metadata.copy()))
                     return {'clip_id':clip_id,'digest':media_digest,'revision':revision,'state':'QUEUED'}
             client=Client()
@@ -126,11 +126,12 @@ class HybridSyncWorkerTests(unittest.TestCase):
         class Server(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body=self.rfile.read(int(self.headers["Content-Length"]))
-                state["uploads"]+=1
-                state["source_digest"]=self.headers["X-CortaLive-Source-Digest"]
-                state["revision"]=int(self.headers["X-CortaLive-Revision"])
-                payload=json.dumps({"clip_id":"a"*32,"digest":state["source_digest"],
-                    "revision":state["revision"],"state":"QUEUED"}).encode()
+                if self.path.endswith("/complete"):
+                    state["uploads"]+=1
+                    state["source_digest"]=self.headers["X-CortaLive-Source-Digest"]
+                    state["revision"]=int(self.headers["X-CortaLive-Revision"])
+                payload=json.dumps({"clip_id":"a"*32,"digest":self.headers.get("X-CortaLive-Source-Digest",state["source_digest"]),
+                    "revision":int(self.headers.get("X-CortaLive-Revision",state["revision"])),"state":"QUEUED"}).encode()
                 self.send_response(202);self.send_header("Content-Length",str(len(payload)))
                 self.end_headers();self.wfile.write(payload)
             def do_GET(self):

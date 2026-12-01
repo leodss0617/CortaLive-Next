@@ -21,6 +21,7 @@ class HybridTransportError(RuntimeError):
 
 class HybridClient:
     MAX_BYTES = 32 * 1024 * 1024
+    PART_BYTES = 4 * 1024 * 1024
 
     def __init__(self, endpoint, token, timeout=45):
         parsed = urlsplit(str(endpoint or "").rstrip("/"))
@@ -71,7 +72,7 @@ class HybridClient:
         except (UnicodeError, ValueError):
             raise HybridTransportError("INVALID_REMOTE_RESPONSE", False) from None
 
-    def upload_candidate(self, clip_id, source_digest, revision, media_path, metadata):
+    def upload_candidate(self, clip_id, source_digest, revision, media_path, metadata, progress=None):
         self._id(clip_id)
         if not re.fullmatch(r"[a-f0-9]{64}", str(source_digest or "")):
             raise ValueError("Hash de origem inválido")
@@ -79,28 +80,70 @@ class HybridClient:
             raise ValueError("Revisão inválida")
         if not isinstance(metadata, dict) or metadata.get("media_consent") is not True:
             raise ValueError("Consentimento explícito de mídia necessário")
-        path = Path(media_path)
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > self.MAX_BYTES:
-            raise ValueError("Proxy indisponível ou fora do limite")
-        media = path.read_bytes()
-        media_digest = hashlib.sha256(media).hexdigest()
-        payload = {key: metadata[key] for key in
-                   ("title", "source_name", "score", "duration", "transcript",
-                    "source_job_id", "sequence_start", "sequence_connection")
-                   if key in metadata}
-        payload["source_digest"] = source_digest
-        encoded = base64.urlsafe_b64encode(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ).decode("ascii").rstrip("=")
-        return self._request("POST", "/api/hybrid/candidates/" + clip_id, media, {
-            "Content-Type": "video/mp4",
-            "Content-Length": str(len(media)),
-            "X-CortaLive-Media-Consent": "yes",
-            "X-CortaLive-Digest": media_digest,
-            "X-CortaLive-Source-Digest": source_digest,
-            "X-CortaLive-Revision": str(revision),
-            "X-CortaLive-Metadata": encoded,
-        })
+        path=Path(media_path)
+        if path.is_symlink() or not path.is_file():raise ValueError("Proxy indisponível ou fora do limite")
+        before=path.stat();total_size=before.st_size
+        if not 1<=total_size<=self.MAX_BYTES:raise ValueError("Proxy indisponível ou fora do limite")
+        media_digest=hashlib.sha256()
+        with path.open("rb") as stream:
+            while block:=stream.read(256*1024):media_digest.update(block)
+        media_hash=media_digest.hexdigest()
+        if (path.stat().st_size,path.stat().st_mtime_ns)!=(before.st_size,before.st_mtime_ns):
+            raise HybridTransportError("LOCAL_MEDIA_CHANGED",False)
+        part_count=(total_size+self.PART_BYTES-1)//self.PART_BYTES
+        base="/api/hybrid/candidates/"+clip_id
+        query=f"?source_digest={source_digest}&revision={revision}&total_size={total_size}&part_count={part_count}"
+        state=self._request("GET",base+"/upload"+query)
+        if state.get("complete") is True:
+            return self.candidate_status(clip_id)
+        remote_parts=state.get("parts",{})
+        if not isinstance(remote_parts,dict):raise HybridTransportError("INVALID_UPLOAD_STATE",False)
+        payload={key:metadata[key] for key in
+                 ("title","source_name","score","duration","transcript",
+                  "source_job_id","sequence_start","sequence_connection") if key in metadata}
+        payload["source_digest"]=source_digest
+        encoded=base64.urlsafe_b64encode(json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()).decode().rstrip("=")
+        sent=0
+        with path.open("rb") as stream:
+            for index in range(part_count):
+                part=stream.read(min(self.PART_BYTES,total_size-index*self.PART_BYTES))
+                if not part:raise HybridTransportError("LOCAL_MEDIA_CHANGED",False)
+                part_hash=hashlib.sha256(part).hexdigest()
+                existing=remote_parts.get(str(index))
+                if isinstance(existing,dict):
+                    if existing.get("sha256")!=part_hash or existing.get("size")!=len(part):
+                        raise HybridTransportError("REMOTE_PART_CONFLICT",False)
+                    sent+=len(part)
+                    if progress:progress(sent,total_size)
+                    continue
+                headers={"Content-Type":"application/octet-stream","Content-Length":str(len(part)),
+                    "X-CortaLive-Media-Consent":"yes","X-CortaLive-Source-Digest":source_digest,
+                    "X-CortaLive-Revision":str(revision),"X-CortaLive-Part-Index":str(index),
+                    "X-CortaLive-Part-Count":str(part_count),"X-CortaLive-Total-Size":str(total_size),
+                    "X-CortaLive-Part-SHA256":part_hash}
+                self._request("POST",base+"/parts/"+str(index),part,headers)
+                sent+=len(part)
+                if progress:progress(sent,total_size)
+        if (path.stat().st_size,path.stat().st_mtime_ns)!=(before.st_size,before.st_mtime_ns):
+            raise HybridTransportError("LOCAL_MEDIA_CHANGED",False)
+        headers={"Content-Type":"application/json","Content-Length":"2",
+            "X-CortaLive-Media-Consent":"yes","X-CortaLive-Source-Digest":source_digest,
+            "X-CortaLive-Revision":str(revision),"X-CortaLive-Part-Count":str(part_count),
+            "X-CortaLive-Total-Size":str(total_size),"X-CortaLive-Digest":media_hash,
+            "X-CortaLive-Metadata":encoded}
+        return self._request("POST",base+"/complete",b"{}",headers)
+
+    def retry_candidate(self, clip_id, source_digest, revision):
+        self._id(clip_id)
+        if not re.fullmatch(r"[a-f0-9]{64}",str(source_digest or "")) or type(revision) is not int or revision<1:
+            raise ValueError("Identidade de retry inválida")
+        headers={"Content-Type":"application/json","Content-Length":"2",
+                 "X-CortaLive-Media-Consent":"yes","X-CortaLive-Source-Digest":source_digest,
+                 "X-CortaLive-Revision":str(revision)}
+        try:return self._request("POST",f"/api/hybrid/candidates/{clip_id}/retry",b"{}",headers)
+        except HybridTransportError as exc:
+            if exc.code=="HTTP_404":return None
+            raise
 
     def candidate_status(self, clip_id):
         self._id(clip_id)

@@ -23,11 +23,29 @@ start(){
  echo 'TERMUX_START_FAILED: consulte server.log'; return 1
 }
 stop(){
- local active=0 pid="" cmd=""
+ local active=0 pid="" cmd="" same=0
  if [[ -f "$DATA/next.sqlite3" ]]; then active=$(python -c "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True); s=tuple(sys.argv[2:]); q=','.join('?' for _ in s); print(c.execute('SELECT COUNT(*) FROM jobs WHERE state IN ('+q+')',s).fetchone()[0])" "$DATA/next.sqlite3" QUEUED CONNECTING CAPTURING RECONNECTING ANALYZING RENDERING 2>/dev/null || echo -1); fi
  if [[ "$active" != 0 ]]; then echo 'STOP_BLOCKED: existem capturas ou jobs ativos; finalize-os primeiro'; return 1; fi
  bash "$BASE/scripts/termux-watchdog.sh" stop >/dev/null 2>&1 || true
- if [[ -f "$PIDFILE" ]]; then pid=$(cat "$PIDFILE"); if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then cmd=$(ps -p "$pid" -o args= 2>/dev/null || true); case "$cmd" in *'python -m core.engine --host 127.0.0.1 --port 8766'*) kill "$pid" 2>/dev/null || true;; esac; fi; rm -f "$PIDFILE"; fi
+ if [[ -f "$PIDFILE" ]]; then pid=$(cat "$PIDFILE"); fi
+ if [[ ! "$pid" =~ ^[0-9]+$ ]]; then pid=$(pgrep -f '^python -m core.engine --host 127.0.0.1 --port 8766$' | head -n 1 || true); fi
+ if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+   cmd=$(ps -p "$pid" -o args= 2>/dev/null || true)
+   case "$cmd" in *'python -m core.engine --host 127.0.0.1 --port 8766'*) kill "$pid" 2>/dev/null || true;; esac
+ fi
+ # Do not replace files until both the old process identity and its listener are gone.
+ for _ in {1..15}; do
+   same=0
+   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+     cmd=$(ps -p "$pid" -o args= 2>/dev/null || true)
+     case "$cmd" in *'python -m core.engine --host 127.0.0.1 --port 8766'*) same=1;; esac
+   fi
+   (( same )) && { sleep 1; continue; }
+   ! healthy && break
+   sleep 1
+ done
+ if (( same )) || healthy; then echo 'STOP_FAILED: processo antigo ou listener ainda ativo; arquivos preservados'; return 1; fi
+ rm -f "$PIDFILE"
  termux-wake-unlock 2>/dev/null || true; echo TERMUX_STOPPED
 }
 case "${1:-start}" in start)start;; stop)stop;; restart)stop;start;; status)if healthy;then echo TERMUX_ONLINE;else echo TERMUX_OFFLINE;fi; bash "$BASE/scripts/termux-watchdog.sh" status;; *)echo 'Use start|stop|restart|status';exit 2;;esac

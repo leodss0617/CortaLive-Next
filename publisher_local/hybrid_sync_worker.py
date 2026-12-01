@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -65,8 +66,13 @@ def enqueue_source_candidate(q, clip_id, files, offset, duration, payload, now=N
 
 
 def _proxy(q, event, source, source_manifest=None):
+    if not re.fullmatch(r"[a-f0-9]{32}",str(event.get("event_id") or "")):
+        raise ValueError("ID de evento híbrido inválido")
     directory = q.home / "hybrid-proxy"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink() or directory.resolve().parent!=q.home.resolve():
+        raise ValueError("Diretório temporário híbrido irregular")
+    os.chmod(directory,0o700)
     target = directory / (event["event_id"] + ".mp4")
     if target.is_symlink():
         raise ValueError("Proxy local simbólico")
@@ -88,9 +94,10 @@ def _proxy(q, event, source, source_manifest=None):
                         "-ss", str(source_manifest["offset"]), "-t", str(source_manifest["duration"])]
         else:
             command += ["-i", str(source)]
-        command += ["-vf", "scale=640:640:force_original_aspect_ratio=decrease",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
-                    "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(stage)]
+        # Closed capture segments are already encoded. Remux only the selected
+        # window; avoid spending Termux CPU on a second video encode.
+        command += ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                    "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(stage)]
         from core.heavy_work import heavy_work_slot
         with heavy_work_slot(q.home / "heavy-work.lock", blocking=False):
             result = subprocess.run(command, capture_output=True, timeout=180)
@@ -146,6 +153,40 @@ def _fallback_source_to_final(q,outbox,event,payload,now):
     outbox.enqueue_candidate(event['clip_id'],actual,final_payload,now=now)
     return 'HYBRID_SOURCE_FALLBACK_FINAL'
 
+
+def retry_failed_analysis(q, outbox, clip_id, now=None):
+    """Requeue a failed analysis only when the exact committed source is still available."""
+    import json
+    if not re.fullmatch(r"[a-f0-9]{32}",str(clip_id or "")):
+        return 0
+    row=outbox.db.execute("SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON e.event_id=c.event_id WHERE c.clip_id=? AND e.action='ANALYZE' AND e.state='FAILED'",(clip_id,)).fetchone()
+    if not row:return 0
+    if row["source_manifest_json"]:
+        try:manifest=json.loads(row["source_manifest_json"])
+        except (ValueError,TypeError):return 0
+        files=manifest.get("files") if isinstance(manifest,dict) else None
+        if not isinstance(files,list) or not files:return 0
+        base=(q.source/"sessions").resolve()
+        stable=[]
+        for item in files:
+            try:path=Path(item["path"])
+            except (KeyError,TypeError):return 0
+            if path.is_symlink() or not path.is_file():return 0
+            resolved=path.resolve(strict=True)
+            if not resolved.is_relative_to(base):return 0
+            stat=resolved.stat()
+            if (stat.st_size,stat.st_mtime_ns)!=(item.get("size"),item.get("mtime_ns")):return 0
+            stable.append(resolved)
+        if _digest_sources(stable)!=row["digest"]:return 0
+    else:
+        try:
+            payload=json.loads(row["payload_json"])
+            path=clip_path(q.source,payload.get("filename"))
+            if digest(path)!=row["digest"]:return 0
+        except (ValueError,OSError,TypeError):return 0
+    return outbox.retry_failed_analysis(clip_id,now=now)
+
+
 def sync_once(q, client=None, now=None):
     now = time.time() if now is None else float(now)
     config = load_config(q.home)
@@ -162,6 +203,7 @@ def sync_once(q, client=None, now=None):
             if not outbox.mark_attempt(event["event_id"], now=now):
                 continue
             try:
+                outbox.update_progress(event["event_id"], "gemini", now=now)
                 answer = client.candidate_status(event["clip_id"])
                 if (answer.get("clip_id") != event["clip_id"]
                         or answer.get("digest") != event["digest"]
@@ -181,6 +223,7 @@ def sync_once(q, client=None, now=None):
                     if not current:
                         outbox.defer_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
                         return "HYBRID_WAIT_FINAL_CLIP"
+                    outbox.update_progress(event["event_id"], "gemini", duration_ms=max(0,int((now-float(event.get("sent_at") or now))*1000)), now=now)
                     if outbox.complete_analysis(event["event_id"], event["digest"],
                                                 event["revision"], analysis, now):
                         _apply_result(q, event, analysis, now)
@@ -198,11 +241,24 @@ def sync_once(q, client=None, now=None):
         for event in pending:
             if not outbox.mark_attempt(event["event_id"], now=now):
                 continue
+            prep_started=None
             try:
                 if event["action"] == "DELETE":
                     client.delete_candidate(event["clip_id"])
                     outbox.complete_delete(event["event_id"], now)
                     return "HYBRID_DELETE_SYNCED"
+                if event.get("manual_retry") and float(event.get("sent_at") or 0)>0:
+                    answer=client.retry_candidate(event["clip_id"],event["digest"],event["revision"])
+                    if answer is not None:
+                        if (answer.get("clip_id")!=event["clip_id"] or answer.get("digest")!=event["digest"]
+                                or answer.get("revision")!=event["revision"]):
+                            outbox.fail(event["event_id"],"REMOTE_REVISION_MISMATCH",now)
+                            return "HYBRID_FALLBACK_LOCAL"
+                        if answer.get("state")=="UNAVAILABLE":
+                            outbox.fail(event["event_id"],"REMOTE_SOURCE_UNAVAILABLE",now)
+                            return "HYBRID_FALLBACK_LOCAL"
+                        outbox.mark_sent(event["event_id"],now=now,poll_after=POLL_SECONDS)
+                        return "HYBRID_ANALYSIS_RETRIED"
                 payload = json.loads(event["payload_json"])
                 if payload.get("media_consent") is not True:
                     outbox.fail(event["event_id"], "MEDIA_CONSENT_REQUIRED", now)
@@ -231,16 +287,29 @@ def sync_once(q, client=None, now=None):
                         outbox.fail(event["event_id"], "SOURCE_DIGEST_CHANGED", now)
                         return "HYBRID_FALLBACK_LOCAL"
                     files=None
+                outbox.update_progress(event["event_id"], "preparing", now=now)
+                prep_started=time.monotonic()
                 proxy = _proxy(q, event, source, manifest if files else None)
+                outbox.update_progress(event["event_id"], "preparing", duration_ms=int((time.monotonic()-prep_started)*1000), now=now)
+                outbox.update_progress(event["event_id"], "uploading", 0, now=now)
+                upload_started=time.monotonic()
                 answer = client.upload_candidate(
-                    event["clip_id"], event["digest"], event["revision"], proxy, payload)
+                    event["clip_id"], event["digest"], event["revision"], proxy, payload,
+                    progress=lambda sent,total:outbox.update_progress(event["event_id"],"uploading",sent,now=now))
                 if (answer.get("clip_id") != event["clip_id"]
                         or answer.get("digest") != event["digest"]
                         or answer.get("revision") != event["revision"]):
                     outbox.fail(event["event_id"], "REMOTE_REVISION_MISMATCH", now)
                     return "HYBRID_FALLBACK_LOCAL"
+                outbox.update_progress(event["event_id"], "received", int(proxy.stat().st_size), duration_ms=int((time.monotonic()-upload_started)*1000), now=now)
                 outbox.mark_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
+                proxy.unlink(missing_ok=True)
                 return "HYBRID_UPLOAD_SENT"
+            except subprocess.TimeoutExpired:
+                if prep_started is not None:
+                    outbox.update_progress(event["event_id"],"preparing",duration_ms=int((time.monotonic()-prep_started)*1000),now=now)
+                outbox.retry(event["event_id"], now=now, error="PREPARE_TIMEOUT")
+                return "HYBRID_RETRY_QUEUED"
             except HybridTransportError as exc:
                 if not exc.retryable:
                     outbox.fail(event["event_id"], exc.code, now)

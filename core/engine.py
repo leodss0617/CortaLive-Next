@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse, concurrent.futures, hashlib, hmac, http.cookies, http.server, importlib.util, json, math, os, re, secrets, shutil, sqlite3, statistics, subprocess, sys, tempfile, threading, time, uuid
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs,urlsplit
 from .heavy_work import WorkUnavailable, heavy_work_slot
 from .resource_mode import ResourceMode
 
 ROOT=Path(__file__).resolve().parent.parent
+try:RUNTIME_REVISION=(ROOT/'core'/'runtime_revision.txt').read_text(encoding='utf-8').strip()[:64]
+except OSError:RUNTIME_REVISION='unknown'
 ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -32,6 +34,7 @@ TRANSCRIBE_LOCK=HEAVY_WORK_LOCK
 MODEL_CACHE={}
 TRANSCRIPTION_LAST_ERROR=None
 MAX_STREAMS=3
+HYBRID_UPLOAD_SLOTS=threading.BoundedSemaphore(1)
 MIN_AUTO_SCORE=86 # User requested strictly above 85
 RENDER_LOCK_TIMEOUT_SECONDS=30.0
 
@@ -697,7 +700,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if begin>=sz or end<begin:return self.send_error(416)
             status=206
         self.send_response(status);self.send_header('Content-Type',mime)
-        self.send_header('Cache-Control','no-store')
+        self.send_header('Cache-Control','no-store, max-age=0')
+        self.send_header('Pragma','no-cache');self.send_header('Expires','0')
         if seek:
             self.send_header('Accept-Ranges','bytes')
             if status==206:self.send_header('Content-Range',f'bytes {begin}-{end}/{sz}')
@@ -717,8 +721,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in ('/','/app.js','/style.css'):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
-        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.0','renderer':'stable-corner-crop-v275'})
+        if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        hybrid_upload_status=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/upload',path)
+        if hybrid_upload_status:
+            try:
+                query=parse_qs(urlsplit(self.path).query,strict_parsing=True)
+                source_digest=query.get('source_digest',[''])[0]
+                revision=int(query.get('revision',['0'])[0])
+                from publisher_local.hybrid_remote import HybridRemoteStore
+                store=HybridRemoteStore(DATA)
+                try:status=store.upload_progress(hybrid_upload_status.group(1),source_digest,revision)
+                finally:store.close()
+                return self.out(200,status)
+            except (ValueError,TypeError,sqlite3.Error):return self.out(400,{'error':'Estado de envio inválido'})
+            except OSError:return self.out(503,{'error':'Estado de envio indisponível'})
         hybrid_match=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         if hybrid_match:
             try:
@@ -849,7 +866,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
-        if hybrid_upload or hybrid_delete:
+        hybrid_part=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/parts/(\d+)',path)
+        hybrid_complete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/complete',path)
+        hybrid_retry=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/retry',path)
+        if hybrid_upload or hybrid_delete or hybrid_part or hybrid_complete or hybrid_retry:
             if not self.auth():return self.out(401,{'error':'Não autenticado'})
             if self.headers.get('X-CortaLive-Hybrid-Protocol')!='1':
                 return self.out(400,{'error':'Versão do protocolo híbrido incompatível'})
@@ -871,6 +891,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':result.get('ok') is True})
                 except ValueError as e:return self.out(409,{'error':str(e)[:160]})
                 except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+            if hybrid_retry:
+                if self.headers.get('X-CortaLive-Media-Consent')!='yes':return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
+                size=int(self.headers.get('Content-Length','0'))
+                if size!=2 or self.rfile.read(size)!=b'{}':return self.out(400,{'error':'Retry inválido'})
+                source_digest=self.headers.get('X-CortaLive-Source-Digest','')
+                revision=int(self.headers.get('X-CortaLive-Revision','0'))
+                from publisher_local.hybrid_remote import HybridRemoteStore
+                store=HybridRemoteStore(DATA)
+                try:
+                    result=store.retry_analysis(hybrid_retry.group(1),source_digest,revision)
+                    if result is None:return self.out(404,{'error':'Candidato híbrido não encontrado'})
+                    return self.out(200,result)
+                except ValueError as e:return self.out(409,{'error':str(e)[:160]})
+                except (OSError,sqlite3.Error):return self.out(503,{'error':'Retry Gemini indisponível'})
+                finally:store.close()
+            if hybrid_part or hybrid_complete:
+                if self.headers.get('X-CortaLive-Media-Consent')!='yes':
+                    return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
+                if not HYBRID_UPLOAD_SLOTS.acquire(blocking=False):
+                    return self.out(503,{'error':'Recepção híbrida ocupada; tente novamente'})
+                store=None
+                try:
+                    from publisher_local.hybrid_remote import HybridRemoteStore,register_source_clip
+                    ident=(hybrid_part or hybrid_complete).group(1)
+                    source_digest=self.headers.get('X-CortaLive-Source-Digest','')
+                    revision=int(self.headers.get('X-CortaLive-Revision','0'))
+                    total_size=int(self.headers.get('X-CortaLive-Total-Size','0'))
+                    store=HybridRemoteStore(DATA)
+                    if hybrid_part:
+                        size=int(self.headers.get('Content-Length','0'))
+                        if size<1 or size>HybridRemoteStore.PART_BYTES:
+                            raise ValueError('Parte fora do limite')
+                        if self.headers.get('Content-Type','').split(';',1)[0].strip().lower()!='application/octet-stream':
+                            raise ValueError('Formato de parte inválido')
+                        index=int(self.headers.get('X-CortaLive-Part-Index','-1'))
+                        count=int(self.headers.get('X-CortaLive-Part-Count','0'))
+                        part_digest=self.headers.get('X-CortaLive-Part-SHA256','')
+                        store.accept_part(ident,source_digest,revision,index,count,total_size,part_digest,self.rfile,size)
+                        return self.out(202,{'clip_id':ident,'revision':revision,'part':index,'state':'RECEIVED'})
+                    size=int(self.headers.get('Content-Length','0'))
+                    if size!=2 or self.rfile.read(size)!=b'{}':raise ValueError('Finalização inválida')
+                    count=int(self.headers.get('X-CortaLive-Part-Count','0'))
+                    digest_header=self.headers.get('X-CortaLive-Digest','')
+                    import base64
+                    raw=self.headers.get('X-CortaLive-Metadata','')
+                    if len(raw)>6000:raise ValueError('Metadados fora do limite')
+                    metadata=json.loads(base64.urlsafe_b64decode(raw+'='*((-len(raw))%4)).decode('utf-8'))
+                    if metadata.get('source_digest')!=source_digest:raise ValueError('Hash de origem inválido')
+                    item=store.finalize_parts(ident,source_digest,revision,count,total_size,digest_header,metadata)
+                    if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
+                    source=register_source_clip(DATA,ident,item)
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:
+                    return self.out(400,{'error':str(e)[:180]})
+                except BlockingIOError:
+                    return self.out(503,{'error':'Orçamento de armazenamento híbrido ocupado'})
+                except OSError as e:
+                    if 'reserva' in str(e).lower():return self.out(507,{'error':'Espaço livre abaixo da reserva híbrida'})
+                    return self.out(503,{'error':'Não foi possível persistir a parte híbrida'})
+                except sqlite3.Error:return self.out(503,{'error':'Não foi possível atualizar a fila híbrida'})
+                finally:
+                    if store is not None:store.close()
+                    HYBRID_UPLOAD_SLOTS.release()
             if self.headers.get('X-CortaLive-Media-Consent')!='yes':
                 return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
             try:
@@ -891,22 +974,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 metadata=json.loads(base64.urlsafe_b64decode(raw+'='*((-len(raw))%4)).decode('utf-8'))
                 if not re.fullmatch(r'[a-f0-9]{64}',source_digest) or metadata.get('source_digest')!=source_digest:
                     raise ValueError('Hash da mídia de origem inválido')
-                media=bytearray()
-                remaining=size
-                while remaining:
-                    block=self.rfile.read(min(256*1024,remaining))
-                    if not block:raise ValueError('Upload interrompido')
-                    media.extend(block);remaining-=len(block)
                 from publisher_local.hybrid_remote import HybridRemoteStore,register_source_clip
-                store=HybridRemoteStore(DATA)
+                if not HYBRID_UPLOAD_SLOTS.acquire(blocking=False):
+                    return self.out(503,{'error':'Recepção híbrida ocupada; tente novamente'})
+                store=None
                 try:
-                    item=store.accept_candidate(hybrid_upload.group(1),media,digest_header,revision,metadata)
+                    store=HybridRemoteStore(DATA)
+                    item=store.accept_stream(hybrid_upload.group(1),self.rfile,size,digest_header,revision,metadata)
                     if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
                     source=register_source_clip(DATA,hybrid_upload.group(1),item)
                     return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
-                finally:store.close()
-            except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:return self.out(400,{'error':str(e)[:180]})
-            except (OSError,sqlite3.Error):return self.out(503,{'error':'Não foi possível persistir o proxy'})
+                finally:
+                    if store is not None:store.close()
+                    HYBRID_UPLOAD_SLOTS.release()
+            except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:
+                return self.out(400,{'error':str(e)[:180]})
+            except (OSError,sqlite3.Error,BlockingIOError):
+                return self.out(503,{'error':'Não foi possível persistir o proxy'})
         try:b=self.body()
         except Exception:return self.out(400,{'error':'JSON inválido'})
         if path=='/api/login':
@@ -920,6 +1004,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/api/resource-mode':
             try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
             except ValueError as e:return self.out(400,{'error':str(e)})
+        if path=='/api/hybrid/retry-analysis':
+            if self.client_address[0] not in ('127.0.0.1','::1'):
+                return self.out(403,{'error':'Retry híbrido disponível somente no Termux local'})
+            ident=b.get('clip_id','')
+            from publisher_local.queue_local import Queue
+            from publisher_local.hybrid_client import load_config
+            from publisher_local.hybrid_sync import HybridOutbox
+            from publisher_local.hybrid_sync_worker import retry_failed_analysis
+            from publisher_local.ui_api import HOME
+            config=load_config(HOME)
+            if config.get('enabled') is not True or config.get('media_consent') is not True:
+                return self.out(409,{'error':'Habilite o modo híbrido e confirme o consentimento de mídia antes do retry'})
+            q=Queue(HOME,DATA);outbox=HybridOutbox(HOME/'queue.sqlite3')
+            try:count=retry_failed_analysis(q,outbox,ident)
+            finally:outbox.close();q.db.close()
+            return self.out(200,{'retried':count,'clip_id':ident if count else ''})
         if path=='/api/hybrid/retry-deletions':
             if self.client_address[0] not in ('127.0.0.1','::1'):
                 return self.out(403,{'error':'Sincronização híbrida disponível somente no Termux local'})

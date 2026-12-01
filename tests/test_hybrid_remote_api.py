@@ -30,7 +30,12 @@ class HybridRemoteApiTests(unittest.TestCase):
                 deadline=time.monotonic()+20
                 while time.monotonic()<deadline and proc.poll() is None:
                     try:
-                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health",timeout=1):break
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health",timeout=1) as response:
+                            health=json.loads(response.read())
+                            self.assertEqual(health["hybrid_protocol"],1)
+                            self.assertTrue(health["hybrid_config"])
+                            self.assertEqual(health["revision"],(ROOT/"core/runtime_revision.txt").read_text().strip())
+                            break
                     except Exception:time.sleep(.1)
                 else:self.fail("isolated engine did not become healthy")
                 token=(data/"token.txt").read_text(encoding="utf-8").strip()
@@ -49,6 +54,20 @@ class HybridRemoteApiTests(unittest.TestCase):
                         headers={"Authorization":"Bearer "+token})
                     with urllib.request.urlopen(request,timeout=3) as response:dashboard=json.loads(response.read())
                     self.assertNotIn("a"*32,{clip["id"] for clip in dashboard["clips"]})
+                    from publisher_local.queue_local import Queue
+                    from publisher_local.gemini_worker import VERSION,init as init_gemini
+                    q=Queue(publisher,data)
+                    try:
+                        init_gemini(q)
+                        item=q.db.execute("SELECT digest FROM clips WHERE id=?",("a"*32,)).fetchone()
+                        q.db.execute("INSERT INTO gemini_work(clip_id,digest,version,state,attempts,updated,error_code) VALUES(?,?,?,'FAILED',3,1,'QUOTA')",
+                                     ("a"*32,item["digest"],VERSION));q.db.commit()
+                    finally:q.db.close()
+                    retried=client.retry_candidate("a"*32,source_digest,1)
+                    self.assertEqual(retried["state"],"PENDING")
+                    q=Queue(publisher,data)
+                    try:self.assertEqual(q.db.execute("SELECT state FROM gemini_work WHERE clip_id=?",("a"*32,)).fetchone()["state"],"PENDING")
+                    finally:q.db.close()
                     client.delete_candidate("a"*32)
                     self.assertEqual(client.candidate_status("a"*32)["state"],"DELETED")
                     with self.assertRaises(Exception):
