@@ -95,7 +95,7 @@ def contextual_mode(local,faces,cam,advice):
         if not cam and len(faces)==1 and faces[0][2]>=.18:return 'solo',()
         return local,cam
     if mode=='reaction_large' and len(people)==1 and advice['confidence']>=.90:return mode,cam
-    if mode=='content' and advice['confidence']>=.93:return mode,cam
+    if mode=='content' and advice['confidence']>=.93:return ('reaction' if cam else 'content'),cam
     if mode=='reaction' and cam:return 'reaction',cam
     return local,cam
 
@@ -189,6 +189,83 @@ def audio_impacts(path):
         return {i for i,v in enumerate(values) if v>=max(.09,baseline*2.3)}
     except (OSError,wave.Error,ValueError,EOFError):return set()
 
+def corner_webcam(source,start,duration,cancel_event=None):
+    """Recover a real corner inset using recurring faces AND localized borders.
+
+    Search the entire corner at enlarged resolution: small faces that fail
+    the full-frame detector must not force a letterboxed export.
+    """
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return ()
+    detector=cv2.CascadeClassifier(path)
+    cap=cv2.VideoCapture(str(source));frames=[];deadline=time.monotonic()+32
+    try:
+        for fraction in (.04,.19,.35,.51,.68,.84,.95):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            if time.monotonic()>deadline:break
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+duration*fraction)*1000)
+            ok,frame=cap.read()
+            if not ok:continue
+            if frame.shape[1]<frame.shape[0]:return ()
+            frame=cv2.resize(frame,(720,406),interpolation=cv2.INTER_AREA)
+            frames.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+    finally:cap.release()
+    if len(frames)<3:return ()
+    best=None
+    for flipx,flipy in ((False,False),(True,False),(False,True),(True,True)):
+        normalized=[f[::-1 if flipy else 1,::-1 if flipx else 1] for f in frames]
+        hits=[]
+        for gray in normalized:
+            roi=gray[:162,:280]
+            upright=roi[::-1] if flipy else roi
+            zoom=cv2.resize(upright,None,fx=2,fy=2)
+            boxes=detector.detectMultiScale(cv2.equalizeHist(zoom),1.1,4,minSize=(26,26),maxSize=(150,150))
+            if flipy:boxes=[(x,324-y-h,w,h) for x,y,w,h in boxes]
+            eligible=[(x/2,y/2,w/2,h/2) for x,y,w,h in boxes if 12<=w/2<=75 and 14<=x/2+w/4<=235 and 14<=y/2+h/4<=135]
+            hits.append(eligible)
+        all_faces=[f for group in hits for f in group]
+        processed=[]
+        for anchor in all_faces:
+            ax,ay,aw,ah=anchor;cx=ax+aw/2;cy=ay+ah/2
+            matches=[min((f for f in group if abs(f[0]+f[2]/2-cx)<28 and abs(f[1]+f[3]/2-cy)<30 and .55< f[2]/aw<1.8),key=lambda f:abs(f[0]+f[2]/2-cx)+abs(f[1]+f[3]/2-cy),default=None) for group in hits]
+            found=[f for f in matches if f is not None]
+            if len(found)<max(3,math.ceil(len(frames)*.55)):continue
+            if any(abs(cx-u)<20 and abs(cy-v)<20 for u,v in processed):continue
+            processed.append((cx,cy))
+            x,y,fw,fh=np.median(found,axis=0);cx=x+fw/2;cy=y+fh/2
+            a=np.stack(normalized).astype('float32')
+            dx=np.median(np.abs(a[:,:,1:]-a[:,:,:-1]),axis=0)
+            dy=np.median(np.abs(a[:,1:,:]-a[:,:-1,:]),axis=0)
+            # Search a rectangle enclosing the face, with actual right/bottom borders.
+            lefts=[0]+list(range(2,min(36,max(3,int(x-5))),2))
+            tops=[0]+list(range(2,min(40,max(3,int(y-5))),2))
+            # Prefer real outer borders over internal furniture seams.
+            left=max(lefts,key=lambda l: float(dx[max(0,int(y-12)):min(406,int(y+fh*2)),l-1].mean()) if l else 8)
+            top=max(tops,key=lambda z: float(dy[z-1,max(0,int(x-15)):min(720,int(x+fw+15))].mean()) if z else 8)
+            right_min=max(int(x+fw+8),int(left+fw*2.2),70);right_max=min(278,int(left+fw*9))
+            bottom_min=max(int(y+fh+8),int(top+fh*1.8),45);bottom_max=min(168,int(top+fh*6))
+            for right in range(right_min,right_max+1,2):
+                for bottom in range(bottom_min,bottom_max+1,2):
+                    rw=right-left;rh=bottom-top
+                    if not 1.25<=rw/rh<=2.35:continue
+                    if not .2<=(cx-left)/rw<=.8 or not .15<=(cy-top)/rh<=.78:continue
+                    v=max(float(dx[top+4:bottom-3,k].mean()) for k in range(right-3,right+2))
+                    h=max(float(dy[k,left+4:right-3].mean()) for k in range(bottom-3,bottom+2))
+                    if min(v,h)<9:continue
+                    vout=float(dx[bottom+3:min(406,bottom+22),right-1].mean())
+                    hout=float(dy[bottom-1,right+3:min(720,right+27)].mean())
+                    localized=min(v-vout*.65,h-hout*.65)
+                    if localized<4:continue
+                    score=len(found)*10+min(v,h)+localized-abs(rw/rh-1.78)*5
+                    rect=(left/720,top/406,rw/720,rh/406)
+                    if flipx:rect=(1-rect[0]-rect[2],rect[1],rect[2],rect[3])
+                    if flipy:rect=(rect[0],1-rect[1]-rect[3],rect[2],rect[3])
+                    if best is None or score>best[0]:best=(score,rect)
+    if best is None:return ()
+    return best[1]
+
 def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
     import cv2
     import numpy as np
@@ -204,6 +281,10 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     preference=normalize_preference(preference)
     base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
     advice=validate_context(context,duration) if preference=='auto' else []
+    recovered=corner_webcam(source,start,duration,cancel_event)
+    if recovered:
+        base_candidates=[recovered]+[c for c in base_candidates if max(abs(a-b) for a,b in zip(c,recovered))>.075]
+    deadline=time.monotonic()+85
     try:
         points={min(duration-.05,duration*i/(count-1)) for i in range(count)}
         for item in advice:
@@ -211,7 +292,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             points.update((min(duration-.05,item['start']+.35),max(0,item['end']-.35)))
         for t in sorted(points):
             if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
-            if time.monotonic()>deadline:raise TimeoutError('Limite de análise de cenas')
+            if time.monotonic()>deadline:break
             hint=next((a for a in advice if a['start']<=t<a['end']),None)
             candidates=list(base_candidates)
             if hint and hint['camera'] and hint['confidence']>=.90 and (not base_candidates or hint['mode']=='group'):
@@ -254,6 +335,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             else:misses+=1
             # A persistent detected webcam rectangle can survive short facial occlusion.
             if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
+            if not cam and recovered and not any(f[2]>=.22 for f in faces) and (_edge_present(gray,recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'])):cam=recovered
 
             # Prominent faces or faces inside confirmed webcam rectangles only.
             faces=tuple(f for f in faces if f[2]>=.105 or any(_inside(f,c) for c in candidates))
@@ -277,7 +359,9 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             if h>w*1.32 and preference in ('auto','full'):mode='content'
             samples.append((max(0,t),mode,faces,cam))
     finally:cap.release()
-    if len(samples)<2:raise RuntimeError('Amostras de cena insuficientes')
+    if len(samples)<2:
+        if recovered:return [Scene(0,duration,'reaction',(),recovered)]
+        raise RuntimeError('Amostras de cena insuficientes')
     # Require repeated facial confirmation of a rectangle before its geometry
     # can be reused across temporarily missed detections.
     confirmed={}
@@ -285,7 +369,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
         if cam and any(_inside(f,cam) for f in fs):confirmed[cam]=confirmed.get(cam,0)+1
     cleaned=[]
     for t,mode,fs,cam in samples:
-        if cam and not any(n>=2 and max(abs(a-b) for a,b in zip(cam,c))<.05 for c,n in confirmed.items()):
+        if cam and not (recovered and max(abs(a-b) for a,b in zip(cam,recovered))<.035) and not any(n>=2 and max(abs(a-b) for a,b in zip(cam,c))<.05 for c,n in confirmed.items()):
             cam=();fs=tuple(f for f in fs if f[2]>=.13)
             mode=choose_mode(fs,cam)
         cleaned.append((t,mode,fs,cam))
@@ -312,7 +396,7 @@ def _fill(w,h):
 
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
-        return {'reaction':640,'group':760,'reaction_large':740,'content':440}[scene.mode]
+        return {'reaction':778,'group':818,'reaction_large':818,'content':440}[scene.mode]
     return HEIGHT-BAND
 
 def graph(plan,w,h,subtitles=False,brand=True):
@@ -329,6 +413,12 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
             g.append(f'[{p}game]'+_fit(720,HEIGHT-BAND-upper)+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
+        elif w>=h and s.mode in ('content','group') and not s.camera:
+            g.append(f'[{src}]split=2[{p}detail][{p}wide]')
+            g.append(f'[{p}detail]'+_fill(720,778)+f'[{p}top]')
+            g.append(f'[{p}wide]'+_fit(720,406)+f'[{p}bottom]')
+            g.append(f'[{p}top][{p}bottom]vstack=inputs=2[{p}joined]')
+            g.append(f'[{p}joined]pad=720:1280:0:0:color=0x0b1a2b[{out}]')
         else:
             if s.mode=='solo' and s.camera and s.faces:
                 filt=_crop(s.camera,w,h)+','+_fill(720,HEIGHT-BAND)

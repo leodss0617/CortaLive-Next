@@ -27,6 +27,17 @@ class DynamicTests(unittest.TestCase):
         self.assertEqual(d.safe_mode('group',self.faces[:1],self.camera),'reaction')
         self.assertEqual(d.safe_mode('solo',self.faces[:1],self.camera),'solo')
         self.assertEqual(d.safe_mode('reaction',(),()),'content')
+    def test_landscape_no_large_empty_fallback(self):
+        scene=d.Scene(0,5,'content')
+        g=d.graph([scene],1920,1080,brand=False)
+        self.assertIn('vstack=inputs=2',g)
+        self.assertIn('scale=720:406',g)
+        self.assertNotIn('scale=720:1184',g)
+        camera=d.Scene(0,5,'reaction',(),self.camera)
+        self.assertEqual(d.band_position(camera),778)
+        g=d.graph([camera],1920,1080,brand=False)
+        self.assertIn('scale=720:406',g)
+        self.assertIn('crop=720:778',g)
     def test_graph_all_modes_with_real_encode(self):
         root=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as td:
