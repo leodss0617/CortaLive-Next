@@ -205,6 +205,44 @@ def resume_manual_job(jid):
     return {'id':jid,'state':'QUEUED','ok':True}
 
 
+def monitoring_url_key(url):
+    from .channel_monitor import parse_channel_url
+    try:
+        parsed=parse_channel_url(url)
+        return parsed['platform'],parsed['url']
+    except ValueError:
+        # Individual broadcasts remain distinct; do not collapse video IDs.
+        parsed=urlsplit(url.strip())
+        return normalize_url(url),(parsed.hostname or '').lower(),parsed.path.rstrip('/'),parsed.query
+
+
+def restart_stopped_job(jid):
+    """User-requested fresh search; leave completed history and media untouched."""
+    with LOCK:
+        old=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+        if not old or old['state']!='STOPPED' or not old['stop']:
+            raise ValueError('Este monitoramento não está parado por você')
+        if qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True):
+            raise ValueError('Retome os canais automáticos pela aba Seguindo')
+        key=monitoring_url_key(old['url'])
+        for job in qry('SELECT * FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING","PAUSED")'):
+            try:matches=monitoring_url_key(job['url'])==key
+            except ValueError:continue
+            if matches:
+                if job['state']=='PAUSED':raise ValueError('Já existe um monitoramento pausado para esta live. Retome-o na lista de ativos.')
+                return {'ok':True,'id':job['id'],'state':job['state'],'already_active':True}
+        # A followed channel owns its capture lifecycle; avoid competing workers.
+        for channel in qry('SELECT url FROM channels WHERE enabled=1'):
+            try:matches=monitoring_url_key(channel['url'])==key
+            except ValueError:continue
+            if matches:raise ValueError('Este canal já é acompanhado automaticamente. Confira a aba Seguindo.')
+        layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
+        new=create(old['url'])
+        if layout and layout['camera'] in ('auto','single','left','right','full'):
+            set_camera(new['id'],layout['camera'])
+        return {'ok':True,'id':new['id'],'state':new['state'],'already_active':False}
+
+
 def mark_moment(jid,note=''):
     with LOCK:
         job=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
@@ -1109,6 +1147,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/delete',path):
             try:return self.out(200,delete_job(path.split('/')[3]))
+            except ValueError as e:return self.out(409,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/restart',path):
+            try:return self.out(200,restart_stopped_job(path.split('/')[3]))
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(pause|resume)',path):
             jid,action=path.rsplit('/',1)[0].split('/')[-1],path.rsplit('/',1)[1]

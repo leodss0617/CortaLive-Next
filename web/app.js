@@ -361,7 +361,7 @@ if(progress){
  }
  if(task.kind||queued)progress.classList.remove('hidden');
 }
-const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera,j.manual,j.pause_requested]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
+const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera,j.manual,j.pause_requested,j.stop]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
 const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)||j.state==='PAUSED'),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state)&&j.state!=='PAUSED');
 const groups=activeJobs.length&&historyJobs.length?[['Ativos',activeJobs],['Histórico',historyJobs]]:[[null,jobs]];
 for(const [groupLabel,groupJobs] of groups){
@@ -381,7 +381,10 @@ if(ACTIVE.includes(j.state)||j.state==='PAUSED'){
  if(ACTIVE.includes(j.state)){const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b)}
  if(j.manual){const paused=j.state==='PAUSED';const pause=btn(paused?'Retomar monitoramento':(j.pause_requested?'Salvando pausa…':'Pausar monitoramento'),'btn',async()=>{pause.disabled=true;try{await api('/api/jobs/'+j.id+'/'+(paused?'resume':'pause'),'POST',{});st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true);pause.disabled=false}});pause.disabled=!!j.pause_requested&&!paused;foot.append(pause)}
  foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
-}else foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
+}else{
+ if(j.manual&&j.state==='STOPPED'&&j.stop){const restart=btn('Retomar monitoramento','btn primary',async()=>{restart.disabled=true;try{const result=await api('/api/jobs/'+j.id+'/restart','POST',{});notify(result.already_active?'Esta live já está sendo monitorada.':'Procurando a live novamente…');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}finally{restart.disabled=false}});foot.append(restart)}
+ foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
+}
 card.append(foot);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
 const modes=[['auto','Automático'],['single','Câmera única · acompanhar rosto'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
