@@ -52,7 +52,33 @@ public class MainActivity extends Activity {
  private SharedPreferences prefs(){return getSharedPreferences("config",MODE_PRIVATE);}
  private TextView txt(String value,int size){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(Color.WHITE);t.setPadding(18,18,18,18);return t;}
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);if(!prefs().getBoolean("setup26",false))prefs().edit().putString("preferred","termux").putBoolean("setup26",true).apply();
-    server=TERMUX;routeBackend();}
+    server=TERMUX;routeBackend();
+    if(!prefs().contains("notify_enabled"))prefs().edit().putBoolean("notify_enabled",true).putLong("notify_since",System.currentTimeMillis()/1000).apply();
+    ensureNotifications(true);}
+ private void ensureNotifications(boolean ask){
+    if(!prefs().getBoolean("notify_enabled",false)){stopService(new Intent(this,LiveNotifications.class));return;}
+    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+      if(ask&&!prefs().getBoolean("notify_permission_asked",false)){prefs().edit().putBoolean("notify_permission_asked",true).apply();requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},481);}
+      return;
+    }
+    LiveNotifications.start(this);
+ }
+ @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+    super.onRequestPermissionsResult(request,permissions,results);if(request==481)ensureNotifications(false);
+ }
+ @Override protected void onResume(){super.onResume();ensureNotifications(false);}
+ private void notificationSettings(){
+    LinearLayout holder=new LinearLayout(this);holder.setOrientation(1);holder.setPadding(dp(18),dp(12),dp(18),dp(12));
+    CheckBox enabled=new CheckBox(this);enabled.setText("Ativar avisos de início de monitoramento");enabled.setChecked(prefs().getBoolean("notify_enabled",true));holder.addView(enabled);
+    CheckBox clips=new CheckBox(this);clips.setText("Avisar quando um clipe estiver pronto");clips.setChecked(prefs().getBoolean("notify_clips",false));holder.addView(clips);
+    holder.addView(line("Os avisos são do CortaLive. Funcionam em segundo plano enquanto o serviço estiver ativo; o Android pode restringi-lo. Não repetem a cada reconexão.",13,0xffb3c4d5));
+    new AlertDialog.Builder(this).setTitle("Notificações do CortaLive").setView(holder).setNegativeButton("Cancelar",null).setPositiveButton("Salvar",(d,w)->{
+       SharedPreferences.Editor edit=prefs().edit().putBoolean("notify_enabled",enabled.isChecked()).putBoolean("notify_clips",clips.isChecked());
+       if(enabled.isChecked()&&!prefs().getBoolean("notify_enabled",false))edit.putLong("notify_since",System.currentTimeMillis()/1000);
+       if(enabled.isChecked())edit.putBoolean("notify_permission_asked",false);
+       edit.apply();ensureNotifications(true);
+    }).show();
+ }
  private void setup(){
     root=new LinearLayout(this);
     root.setOrientation(1);
@@ -266,6 +292,7 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams hybridLp=new LinearLayout.LayoutParams(-1,dp(48));
   hybridLp.bottomMargin=dp(8);panel.addView(hybrid,hybridLp);
   hybrid.setOnClickListener(v->hybridSetup());
+  Button notices=styledButton("Notificações do CortaLive",false);panel.addView(notices,new LinearLayout.LayoutParams(-1,dp(48)));notices.setOnClickListener(v->notificationSettings());
   panel.addView(line("Cada motor tem chave e endereço próprios. O app preserva o pareamento de cada um.",12,0xff8397ac));
  }
  private void hybridSetup(){
@@ -605,7 +632,7 @@ public class MainActivity extends Activity {
     int length=con.getContentLength();if(length>200000000)throw new Exception("Clipe ultrapassa 200 MB");File file=new File(getCacheDir(),id+".mp4");long copied=0;
     try(InputStream in=con.getInputStream();OutputStream out=new java.io.FileOutputStream(file)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1){copied+=n;if(copied>200000000)throw new Exception("Clipe muito grande");out.write(buf,0,n);}}
     if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");rememberManagedMediaUri(id,dest);try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
-    else{Uri content=Uri.parse("content://br.com.cortalive.next.studio271.clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
+    else{Uri content=Uri.parse("content://"+getPackageName()+".clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
   }catch(Exception ex){runOnUiThread(()->Toast.makeText(this,"Erro: "+ex.getMessage(),Toast.LENGTH_LONG).show());}finally{if(con!=null)con.disconnect();}}).start();
  }
  @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){

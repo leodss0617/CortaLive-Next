@@ -73,7 +73,37 @@ def db():
         conn.execute('ALTER TABLE clips ADD COLUMN sequence_start REAL')
     if 'sequence_connection' not in columns:
         conn.execute('ALTER TABLE clips ADD COLUMN sequence_connection TEXT')
+    conn.executescript('''CREATE TABLE IF NOT EXISTS phone_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,job_id TEXT NOT NULL,name TEXT NOT NULL,platform TEXT NOT NULL,
+      created REAL NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS phone_capture_started AFTER UPDATE OF segments ON jobs
+      WHEN OLD.segments=0 AND NEW.segments>0 AND length(NEW.id)=32
+      BEGIN
+        INSERT OR IGNORE INTO phone_events(event_key,kind,job_id,name,platform,created)
+        VALUES('live:'||NEW.id,'live_started',NEW.id,
+        COALESCE((SELECT channel_name FROM channel_streams WHERE job_id=NEW.id ORDER BY detected_at DESC LIMIT 1),NEW.url),
+        NEW.platform,(julianday('now')-2440587.5)*86400.0);
+      END;
+      CREATE TRIGGER IF NOT EXISTS phone_clip_ready AFTER INSERT ON clips
+      WHEN length(NEW.id)=32 AND COALESCE(NEW.source_platform,'')<>'hybrid'
+      BEGIN
+        INSERT OR IGNORE INTO phone_events(event_key,kind,job_id,name,platform,created)
+        VALUES('clip:'||NEW.id,'clip_ready',NEW.job_id,COALESCE(NULLIF(NEW.source_name,''),(SELECT url FROM jobs WHERE id=NEW.job_id),''),
+        COALESCE(NULLIF(NEW.source_platform,''),(SELECT platform FROM jobs WHERE id=NEW.job_id),''),
+        (julianday('now')-2440587.5)*86400.0);
+      END;''')
     return conn
+
+
+def phone_events(after=0,since=0):
+    if not 0<=after<=2**63-1 or not 0<=since<=time.time()+86400:raise ValueError('Cursor inválido')
+    rows=qry('SELECT seq,kind,job_id,name,platform,created FROM phone_events WHERE seq>? AND created>=? ORDER BY seq LIMIT 100',(after,max(since,time.time()-7*86400)))
+    for row in rows:
+        if row['name'].startswith('https://'):
+            row['name']=resolve_clip_source(None,row['name'],row['platform'])['source_name']
+        row['name']=row['name'][:70] or 'Canal'
+    return {'events':rows,'next_cursor':rows[-1]['seq'] if rows else after}
 
 
 def qry(sql,params=(),one=False):
@@ -816,6 +846,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/phone-events':
+            try:
+                q=parse_qs(urlsplit(self.path).query)
+                return self.out(200,phone_events(int(q.get('after',['0'])[0]),float(q.get('since',['0'])[0])))
+            except (ValueError,OverflowError,TypeError):return self.out(400,{'error':'Cursor inválido'})
         hybrid_upload_status=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/upload',path)
         if hybrid_upload_status:
             try:

@@ -2,5 +2,5 @@ plugins { id 'com.android.application' version '9.1.1' }
 android {
  namespace 'br.com.cortalive.next'
  compileSdk 36
- defaultConfig { applicationId 'br.com.cortalive.next.studio271'; minSdk 26; targetSdk 35; versionCode 37; versionName '2.8.0' }
+ defaultConfig { applicationId 'br.com.cortalive.next.studio271'; minSdk 26; targetSdk 35; versionCode 38; versionName '2.8.2' }
 }
