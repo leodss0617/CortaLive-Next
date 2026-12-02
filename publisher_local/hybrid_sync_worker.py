@@ -57,6 +57,7 @@ def enqueue_source_candidate(q, clip_id, files, offset, duration, payload, now=N
         return None
     metadata = dict(payload)
     metadata["media_consent"] = True
+    metadata["layout_source_version"] = 1
     manifest = {"files": stable, "offset": max(0.0, float(offset)),
                 "duration": min(150.0, max(1.0, float(duration)))}
     outbox = HybridOutbox(q.home / "queue.sqlite3")
@@ -98,11 +99,18 @@ def _proxy(q, event, source, source_manifest=None):
             command += ["-i", str(source)]
         # Closed capture segments are already encoded. Remux only the selected
         # window; avoid spending Termux CPU on a second video encode.
-        command += ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-                    "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(stage)]
+        base_command=command+["-map","0:v:0","-map","0:a:0?"]
+        # Raw-source layout timestamps require an exact window, not keyframe-only remux.
+        compressed=["-vf","scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=8,setsar=1",
+                    "-c:v","libx264","-preset","ultrafast","-b:v","650k","-maxrate","800k","-bufsize","1200k","-threads","2",
+                    "-c:a","aac","-b:a","64k","-ar","24000"]
+        tail=["-avoid_negative_ts","make_zero","-movflags","+faststart",str(stage)]
+        command=base_command+(compressed if source_manifest else ["-c","copy"])+tail
         from core.heavy_work import heavy_work_slot
-        with heavy_work_slot(q.home / "heavy-work.lock", blocking=False):
+        with heavy_work_slot(q.source / "heavy-work.lock", blocking=False):
             result = subprocess.run(command, capture_output=True, timeout=180)
+            if not source_manifest and not result.returncode and stage.is_file() and stage.stat().st_size>HybridClient.MAX_BYTES:
+                result=subprocess.run(base_command+compressed+tail,capture_output=True,timeout=180)
         if result.returncode != 0 or not stage.is_file() or not stage.stat().st_size:
             raise ValueError("Não foi possível gerar proxy audiovisual")
         if stage.stat().st_size > HybridClient.MAX_BYTES:
@@ -258,6 +266,15 @@ def sync_once(q, client=None, now=None):
                     outbox.fail(event["event_id"], str(answer.get("error_code") or "REMOTE_ANALYSIS_FAILED"), now)
                     continue
                 analysis = answer.get("analysis")
+                early=answer.get("layout_scenes")
+                if early is None and isinstance(analysis,dict):early=analysis.get("layout_scenes")
+                if event.get("source_manifest_json") and early:
+                    from core.dynamic_layout import validate_context
+                    plan=validate_context(early,json.loads(event["source_manifest_json"])["duration"])
+                    if plan:
+                        with outbox.db:
+                            outbox.db.execute("UPDATE hybrid_events SET result_json=? WHERE event_id=? AND state='IN_FLIGHT' AND EXISTS(SELECT 1 FROM hybrid_current WHERE event_id=?) AND NOT EXISTS(SELECT 1 FROM hybrid_tombstones WHERE clip_id=?)",
+                                (json.dumps({"layout_scenes":plan},ensure_ascii=False),event["event_id"],event["event_id"],event["clip_id"]))
                 if answer.get("state") == "DONE" and isinstance(analysis, dict):
                     current = q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                                            (event["clip_id"],)).fetchone()

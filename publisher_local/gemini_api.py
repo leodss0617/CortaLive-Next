@@ -16,8 +16,13 @@ RESPONSE_SCHEMA={'type':'OBJECT','properties':{
  'quality_score':{'type':'INTEGER','minimum':0,'maximum':100},'engagement_score':{'type':'INTEGER','minimum':0,'maximum':100},'category':{'type':'STRING'},'main_subject':{'type':'STRING'},'summary':{'type':'STRING'},
  'start_seconds':{'type':'NUMBER','minimum':0},'end_seconds':{'type':'NUMBER','minimum':0},'cut_incomplete':{'type':'BOOLEAN'},'speaker_distinction':{'type':'STRING','enum':['discernible','uncertain']},
  'evidence':{'type':'ARRAY','items':{'type':'OBJECT','properties':{'start_seconds':{'type':'NUMBER','minimum':0},'end_seconds':{'type':'NUMBER','minimum':0},'text':{'type':'STRING'},'confidence':{'type':'NUMBER','minimum':0,'maximum':1}},'required':['start_seconds','end_seconds','text','confidence']}},
- 'continuity_candidate_ids':{'type':'ARRAY','items':{'type':'STRING'},'maxItems':3},'continuity_confidence':{'type':'NUMBER','minimum':0,'maximum':1},'continuity_reason':{'type':'STRING'}},
- 'required':['titles','best_title_index','caption','hashtags','description','quality_score','engagement_score','category','main_subject','summary','start_seconds','end_seconds','cut_incomplete','speaker_distinction','evidence','continuity_candidate_ids','continuity_confidence','continuity_reason']}
+ 'continuity_candidate_ids':{'type':'ARRAY','items':{'type':'STRING'},'maxItems':3},'continuity_confidence':{'type':'NUMBER','minimum':0,'maximum':1},'continuity_reason':{'type':'STRING'},
+ 'layout_scenes':{'type':'ARRAY','maxItems':8,'items':{'type':'OBJECT','properties':{
+ 'start':{'type':'NUMBER'},'end':{'type':'NUMBER'},'mode':{'type':'STRING','enum':['reaction','solo','group','reaction_large','content']},
+ 'confidence':{'type':'NUMBER','minimum':0,'maximum':1},'reason':{'type':'STRING'},
+ 'camera':{'type':'ARRAY','items':{'type':'NUMBER','minimum':0,'maximum':1},'maxItems':4}},
+ 'required':['start','end','mode','confidence','reason','camera']}}},
+ 'required':['titles','best_title_index','caption','hashtags','description','quality_score','engagement_score','category','main_subject','summary','start_seconds','end_seconds','cut_incomplete','speaker_distinction','evidence','continuity_candidate_ids','continuity_confidence','continuity_reason','layout_scenes']}
 
 class GeminiError(RuntimeError):
  def __init__(self,code='INTEGRATION_UNAVAILABLE',retry_after=None,reason=None): super().__init__(code); self.code=code; self.retry_after=retry_after; self.reason=reason if reason in SAFE_404_REASONS else None
@@ -308,6 +313,9 @@ def validate_analysis(data,duration,candidate_ids=()):
   if (any(v not in candidate_ids for v in data['continuity_candidate_ids'])
       or type(data['cut_incomplete']) is not bool
       or data['speaker_distinction'] not in ('discernible','uncertain')): return None
+  if 'layout_scenes' in data:
+   from core.dynamic_layout import validate_context
+   data=dict(data,layout_scenes=validate_context(data['layout_scenes'],duration))
   return data
  except (KeyError,TypeError,ValueError,json.JSONDecodeError): return None
 

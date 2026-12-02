@@ -1,6 +1,6 @@
 """Bounded scene-adaptive portrait composition; never synthesize participants."""
 from __future__ import annotations
-import math, re, time, wave
+import math, re, time, wave, json, sqlite3, os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +26,79 @@ class Scene:
     camera: tuple=()
     tracks: tuple=()
 
+def validate_context(raw,duration):
+    """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
+    if not isinstance(raw,list) or not 1<=len(raw)<=8:return []
+    result=[];last=0.
+    for item in raw:
+        if not isinstance(item,dict):return []
+        a,b,c=(item.get(k) for k in ('start','end','confidence'))
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (a,b,c)):return []
+        if not 0<=a<b<=duration+.25 or a<last-.05 or not 0<=c<=1:return []
+        mode=item.get('mode');reason=item.get('reason');cam=item.get('camera',[])
+        if mode not in MODES or not isinstance(reason,str) or not reason.strip() or len(reason)>500:return []
+        if not isinstance(cam,list) or len(cam) not in (0,4):return []
+        if cam:
+            if any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=1 for v in cam):return []
+            x,y,w,h=cam
+            if w<.08 or h<.08 or x+w>1.001 or y+h>1.001 or w*h>.7:cam=[]
+        last=b
+        if c>=.85 and b-a>=3.5:
+            result.append(dict(start=float(a),end=min(float(b),duration),mode=mode,confidence=float(c),reason=reason[:500],camera=cam))
+    return result
+
+def read_source_context(home,clip_id,files,offset,duration):
+    """Read only the current event for the same immutable original source window."""
+    if not clip_id:return 'UNAVAILABLE',[]
+    try:
+        from publisher_local.hybrid_client import load_config
+        cfg=load_config(home)
+        if cfg.get('enabled') is not True or cfg.get('media_consent') is not True:return 'UNAVAILABLE',[]
+        if (Path(home)/'context.stop').exists():return 'UNAVAILABLE',[]
+        dbpath=Path(home)/'queue.sqlite3'
+        if not dbpath.is_file():return 'MISSING',[]
+        db=sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)
+        db.row_factory=sqlite3.Row
+        try:
+            row=db.execute("""SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON c.event_id=e.event_id
+                WHERE c.clip_id=? AND e.action='ANALYZE' AND NOT EXISTS
+                (SELECT 1 FROM hybrid_tombstones t WHERE t.clip_id=c.clip_id)""",(clip_id,)).fetchone()
+        finally:db.close()
+        if not row:return 'MISSING',[]
+        if row['state'] not in ('PENDING','RETRY','IN_FLIGHT','SENT','DONE'):return 'UNAVAILABLE',[]
+        if json.loads(row['payload_json']).get('layout_source_version')!=1:return 'UNAVAILABLE',[]
+        manifest=json.loads(row['source_manifest_json'] or '{}')
+        if abs(float(manifest.get('offset',-1))-offset)>.05 or abs(float(manifest.get('duration',-1))-duration)>.25:return 'UNAVAILABLE',[]
+        expected=manifest.get('files',[])
+        if len(expected)!=len(files):return 'UNAVAILABLE',[]
+        for raw,item in zip(files,expected):
+            p=Path(raw);stat=p.stat()
+            if p.resolve()!=Path(item['path']).resolve() or stat.st_size!=item['size'] or stat.st_mtime_ns!=item['mtime_ns']:return 'UNAVAILABLE',[]
+        result=json.loads(row['result_json'] or '{}')
+        plan=validate_context(result.get('layout_scenes'),duration)
+        if plan:return 'READY',plan
+        if row['state']=='DONE' or time.time()-row['created']>180:return 'UNAVAILABLE',[]
+        return 'WAITING',[]
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return 'UNAVAILABLE',[]
+
+def contextual_mode(local,faces,cam,advice):
+    if not advice:return local,cam
+    mode=advice['mode']
+    people=[f for f in faces if cam and _inside(f,cam)]
+    # Gemini supplies meaning; local evidence controls actual cropping.
+    if mode=='group':
+        if len(people)>=2:return 'group',cam
+        if cam:return 'reaction',cam
+        return ('group' if len(faces)>=2 else 'content'),()
+    if mode=='solo':
+        if len(people)==1 and advice['confidence']>=.93:return 'solo',cam
+        if not cam and len(faces)==1 and faces[0][2]>=.18:return 'solo',()
+        return local,cam
+    if mode=='reaction_large' and len(people)==1 and advice['confidence']>=.90:return mode,cam
+    if mode=='content' and advice['confidence']>=.93:return mode,cam
+    if mode=='reaction' and cam:return 'reaction',cam
+    return local,cam
+
 def _inside(face,cam):
     x,y,w,h=face
     a,b,c,d=cam
@@ -47,7 +120,7 @@ def safe_mode(mode,faces,camera):
     if mode in ('reaction','reaction_large') and not camera:
         return 'solo' if len(faces)==1 and faces[0][2]>=.22 else 'content'
     if mode=='group' and (len(tuple(f for f in faces if _inside(f,camera)))<2 if camera else len(faces)<2):return 'reaction' if camera else 'content'
-    if mode=='solo' and (camera or not faces):return 'reaction' if camera else 'content'
+    if mode=='solo' and not faces:return 'reaction' if camera else 'content'
     return mode
 
 def _same(a,b):
@@ -116,7 +189,7 @@ def audio_impacts(path):
         return {i for i,v in enumerate(values) if v>=max(.09,baseline*2.3)}
     except (OSError,wave.Error,ValueError,EOFError):return set()
 
-def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None):
+def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
     import cv2
     import numpy as np
     from .camera_single import resolve_haar_cascade
@@ -129,12 +202,21 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     samples=[];previous=None;last_cam=();misses=0;peaks=audio_impacts(audio_path)
     count=max(3,min(32,math.ceil(duration/5)+1));deadline=time.monotonic()+85
     preference=normalize_preference(preference)
-    candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
+    base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
+    advice=validate_context(context,duration) if preference=='auto' else []
     try:
-        for i in range(count):
+        points={min(duration-.05,duration*i/(count-1)) for i in range(count)}
+        for item in advice:
+            if len(points)>=40:break
+            points.update((min(duration-.05,item['start']+.35),max(0,item['end']-.35)))
+        for t in sorted(points):
             if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
             if time.monotonic()>deadline:raise TimeoutError('Limite de análise de cenas')
-            t=min(duration-.05,duration*i/(count-1))
+            hint=next((a for a in advice if a['start']<=t<a['end']),None)
+            candidates=list(base_candidates)
+            if hint and hint['camera'] and hint['confidence']>=.90 and (not base_candidates or hint['mode']=='group'):
+                region=tuple(hint['camera'])
+                if not any(max(abs(a-b) for a,b in zip(region,c))<.035 for c in candidates):candidates.insert(0,region)
             cap.set(cv2.CAP_PROP_POS_MSEC,(start+max(0,t))*1000)
             ok,frame=cap.read()
             if not ok:continue
@@ -187,6 +269,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             speech=any(float(a)<=t<=float(b) for a,b,*_ in lines)
             impact=any(abs(t-(i*2+1))<=2.5 for i in peaks)
             mode=choose_mode(faces,cam,inside,outside,speech,impact=impact)
+            if hint:mode,cam=contextual_mode(mode,faces,cam,hint)
             if preference.startswith('layout_'):mode=safe_mode(preference[7:],faces,cam)
             elif preference=='single':mode=safe_mode('solo',faces,cam)
             elif preference=='full':mode='content'
@@ -247,7 +330,9 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{p}game]'+_fit(720,HEIGHT-BAND-upper)+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
         else:
-            if s.mode=='solo' and s.faces:
+            if s.mode=='solo' and s.camera and s.faces:
+                filt=_crop(s.camera,w,h)+','+_fill(720,HEIGHT-BAND)
+            elif s.mode=='solo' and s.faces:
                 rect=_face_rect(max(s.faces,key=lambda f:f[2]*f[3]),w,h,720,HEIGHT-BAND)
                 if s.tracks:
                     from .layout_v3 import crop_position_expression

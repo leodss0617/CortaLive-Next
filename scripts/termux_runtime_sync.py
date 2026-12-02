@@ -81,7 +81,7 @@ RUNTIME_FILES = (
 
 
 PUBLISHER_RUNTIME_FILES = (
-    "core/clip_source.py", "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py",
+    "core/dynamic_layout.py", "core/clip_source.py", "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py",
     "core/clip_series.py", "publisher_local/__init__.py",
     "publisher_local/queue_local.py", "publisher_local/context_worker.py",
     "publisher_local/context_audio.py", "publisher_local/metadata.py",
@@ -96,6 +96,7 @@ PUBLISHER_RUNTIME_FILES = (
     "publisher_local/requirements-timezone.txt",
 )
 OPTIONAL_PUBLISHER_FILES = frozenset({
+    "core/dynamic_layout.py",
     "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
     "core/runtime_revision.txt", "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
     "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
@@ -174,12 +175,12 @@ def verify_contract(engine: str, layout: str, dynamic: str | None = None) -> Non
              and node.func.id == "ffmpeg_filter"]
     if not calls and dynamic is not None:
         tree=ast.parse(dynamic,filename="core/dynamic_layout.py")
-        for name,required in (("analyze",{"source","start","duration","cameras","lines","preference","cancel_event","audio_path"}),("graph",{"plan","w","h","subtitles","brand"}),("make_brand",{"assets","scratch","plan","name","title"})):
+        for name,required in (("analyze",{"source","start","duration","cameras","lines","preference","cancel_event","audio_path","context"}),("graph",{"plan","w","h","subtitles","brand"}),("make_brand",{"assets","scratch","plan","name","title"})):
             node=function(tree,name)
             args={arg.arg for arg in node.args.posonlyargs+node.args.args+node.args.kwonlyargs}
             if not required<=args:raise ValueError("contrato dinâmico incompleto em "+name)
         dynamic_calls=[node for node in ast.walk(render_clip) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="dynamic_layout"]
-        for name,required in (("graph",{"subtitles"}),("analyze",{"audio_path"}),("make_brand",set())):
+        for name,required in (("graph",{"subtitles"}),("analyze",{"audio_path","context"}),("make_brand",set())):
             match=[n for n in dynamic_calls if n.func.attr==name]
             if len(match)!=1 or not required<={k.arg for k in match[0].keywords}:raise ValueError("render_clip não passa o contrato dinâmico: "+name)
         return

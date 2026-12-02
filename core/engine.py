@@ -535,6 +535,23 @@ def make_brand_title(title,duration,path):
 
 def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None):
     if not files:return None
+    # Give the already-authorized VPS analysis a bounded head start BEFORE
+    # acquiring the heavy rendering slot. Never block capture or manual priority.
+    semantic=[]
+    from . import dynamic_layout
+    layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
+    if clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
+        home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+        deadline=time.monotonic()+150;initial=time.monotonic()+5
+        from . import render_queue_v28 as queue
+        while True:
+            if cancel_event is not None and cancel_event.is_set():return None
+            if priority=='auto' and queue.manual_pending():return None
+            state,semantic=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
+            if state=='READY' or state=='UNAVAILABLE' or (state=='MISSING' and time.monotonic()>initial) or time.monotonic()>=deadline:break
+            queue.update_progress(3,'Aguardando contexto visual da VPS (limite de espera)')
+            time.sleep(1)
+        _render_log(jid,'semantic_layout','ready' if semantic else 'local_fallback',reason=state)
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with _render_resource_slot(jid,cancel_event):
         from .disk_guard import minimum_free_space_available
@@ -588,7 +605,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         if cancel_event is not None and cancel_event.is_set():return None
                         candidate=camera_for_render(files,intermediate,start+offset,window)
                         if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):candidates.append(candidate)
-                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None)
+                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if abs(duration-seconds)<.25 and abs(start-offset)<.05 else None)
                 # Speaker classification uses actual current scene geometry.
                 first=next((sc.camera for sc in scene_plan if sc.camera),())
                 if first:
@@ -831,6 +848,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             row=q.db.execute("SELECT state,result_json,error_code FROM gemini_work WHERE clip_id=? AND digest=? ORDER BY updated DESC LIMIT 1",(item['clip_id'],item['digest'])).fetchone()
                             if row:
                                 result['state']=row['state']
+                                raw=row['result_json']
+                                if not raw:
+                                    prior=q.db.execute("SELECT original_json FROM gemini_quality_pass WHERE clip_id=? AND digest=?",(item['clip_id'],item['digest'])).fetchone()
+                                    raw=prior[0] if prior else ''
+                                if raw:
+                                    try:
+                                        from .dynamic_layout import validate_context
+                                        result['layout_scenes']=validate_context(json.loads(raw).get('layout_scenes'),float((item.get('metadata') or json.loads(item.get('metadata_json','{}')))['duration']))
+                                    except (ValueError,TypeError,KeyError,AttributeError):pass
                                 if row['state']=='DONE' and row['result_json']:
                                     try:result['analysis']=json.loads(row['result_json'])
                                     except (ValueError,TypeError):result['analysis']=None

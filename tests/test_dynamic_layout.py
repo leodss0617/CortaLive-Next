@@ -25,7 +25,7 @@ class DynamicTests(unittest.TestCase):
         for v in d.PREFERENCES:
             self.assertIn(d.normalize_preference(v),('auto',)+tuple('layout_'+m for m in d.MODES))
         self.assertEqual(d.safe_mode('group',self.faces[:1],self.camera),'reaction')
-        self.assertEqual(d.safe_mode('solo',self.faces[:1],self.camera),'reaction')
+        self.assertEqual(d.safe_mode('solo',self.faces[:1],self.camera),'solo')
         self.assertEqual(d.safe_mode('reaction',(),()),'content')
     def test_graph_all_modes_with_real_encode(self):
         root=Path(__file__).resolve().parents[1]

@@ -279,7 +279,18 @@ def _prompt(row,candidates=()):
     # Candidate context comes only from core.clip_series' same-stream, same-session groups.
     context=json.dumps(list(candidates),ensure_ascii=False,separators=(',',':'))[:3000]
     return PROMPT.format(id=str(row['id'])[:40],duration=float(row['duration']),
-        streamer=str(row['source_name'] or 'não identificado')[:70],candidates=context)
+        streamer=str(row['source_name'] or 'não identificado')[:70],candidates=context) + (
+        " Analise também a composição do vídeo original e o sentido de cada cena. "
+        "Preencha layout_scenes com até oito intervalos contíguos em segundos relativos ao início do arquivo, de pelo menos quatro segundos quando possível. "
+        "reaction: streamer está jogando ou reagindo; é o padrão mesmo quando o jogo fica parado. "
+        "solo: conversa do streamer sem conteúdo relevante concorrente; não confunda uma face no jogo/vídeo com streamer. "
+        "group: duas ou mais pessoas reais na câmera/call do streamer, não personagens ou pessoas no vídeo reagido. "
+        "reaction_large: só reação emocional claramente central e sustentada por imagem e fala. "
+        "content: evento visual central ou ausência de webcam, nunca apenas por movimento alto. "
+        "Em camera informe [x,y,largura,altura] normalizados 0 a 1 da região inteira da webcam/call real, ou [] se não houver região confiável. "
+        "Use a mesma região ao longo de um intervalo estável. Nunca invente localização ou pessoas; se não houver certeza, reduza a confiança. "
+        "Em reason dê evidência visual/contextual concreta, não apenas volume. Não use layout_scenes como nota de qualidade ou autorização de publicação."
+    )
 
 def _result_text(response):
     values=[]
