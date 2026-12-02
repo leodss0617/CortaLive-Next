@@ -576,63 +576,28 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             phase_started=time.monotonic();queue.update_progress(40,'Analisando enquadramento')
             _render_log(jid,'framing','start')
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
-            mode=(layout or {}).get('camera','auto')
-            box=None;focus_tracks=[];face_track=None;scene_plan=None
-            if mode=='auto' or mode.startswith('layout_'):
-                try:
-                    from . import dynamic_layout
-                    from .layout_v3 import video_size
-                    source_width,source_height=video_size(intermediate)
-                    candidates=[]
-                    # Short windows allow a changed camera position; no
-                    # clip-wide consensus requirement for the new planner.
-                    if source_width>=source_height:
-                        window=min(8,duration)
-                        for offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
-                            if cancel_event is not None and cancel_event.is_set():return None
-                            candidate=camera_for_render(files,intermediate,start+offset,window)
-                            if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.025 for c in candidates):candidates.append(candidate)
-                    scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event)
-                    render_mode='reaction' if any(sc.camera for sc in scene_plan) else 'single'
-                    box=candidates[0] if candidates else None
-                    _render_log(jid,'dynamic_layout','complete',reason=','.join(sc.mode for sc in scene_plan))
-                except InterruptedError:return None
-                except Exception as exc:
-                    scene_plan=None
-                    _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
-            if scene_plan:
-                pass
-            elif mode=='single':
-                render_mode='single'
-                from .layout_v3 import video_size
-                source_width,source_height=video_size(intermediate)
-                if source_width>source_height:
-                    from .camera_single import track_video
-                    face_track=track_video(intermediate,start,duration)
-            elif mode in ('left','right'):
-                box=manually_selected_camera(mode,files,intermediate,start,duration)
-                render_mode='reaction'
-            elif mode=='full':
-                render_mode='single'
-                from .layout_v3 import detect_primary_faces
-                focus_tracks=detect_primary_faces(intermediate,start,duration)
-            else:
-                from .layout_v3 import classify_layout,video_size
-                box,face_track=automatic_camera_for_render(
-                    files,intermediate,start,duration)
-                if box is not None:
-                    render_mode='reaction'
-                elif face_track:
-                    render_mode='single'
-                    focus_tracks=[]
-                else:
-                    render_mode,box,_,focus_tracks=classify_layout(
-                        intermediate,requested='auto',start=start,duration=duration)
-                    source_width,source_height=video_size(intermediate)
-                    if render_mode=='single' and source_width>source_height:
-                        from .camera_single import track_video
-                        face_track=track_video(intermediate,start,duration)
-                        focus_tracks=[]
+            from . import dynamic_layout
+            from .layout_v3 import video_size
+            mode=dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
+            source_width,source_height=video_size(intermediate)
+            candidates=[];box=None
+            try:
+                if source_width>=source_height:
+                    window=min(8,duration)
+                    for offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
+                        if cancel_event is not None and cancel_event.is_set():return None
+                        candidate=camera_for_render(files,intermediate,start+offset,window)
+                        if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):candidates.append(candidate)
+                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None)
+                # Speaker classification uses actual current scene geometry.
+                first=next((sc.camera for sc in scene_plan if sc.camera),())
+                if first:
+                    x,y,w,h=first;box=('left' if x+w/2<.5 else 'right',x+w/2,y+h/2,x,y,w,h)
+                _render_log(jid,'dynamic_layout','complete',reason=','.join(sc.mode for sc in scene_plan))
+            except InterruptedError:return None
+            except Exception as exc:
+                scene_plan=[dynamic_layout.Scene(0,duration,'content')]
+                _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines:
                 from .speaker import classify
@@ -648,21 +613,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
             if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
                 title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
-            title_file=scratch/'brand-title.ass'
-            brand_title=(title_file.name if render_mode=='reaction' and make_brand_title(title,duration,title_file) else None)
-            def legacy_filters():
-                return ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
-                    with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
-                    focus_tracks=focus_tracks,duration=duration,start=start,
-                    face_track=face_track,brand_title=brand_title)
-            if scene_plan:
-                try:
-                    dynamic_layout.make_brand(ASSETS,scratch,scene_plan,source_meta['source_name'],title)
-                    filters=dynamic_layout.graph(scene_plan,source_width,source_height,subtitles=bool(lines))
-                except Exception as exc:
-                    _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
-                    scene_plan=None;filters=legacy_filters()
-            else:filters=legacy_filters()
+            def scene_filters(plan):
+                dynamic_layout.make_brand(ASSETS,scratch,plan,source_meta['source_name'],None)
+                return dynamic_layout.graph(plan,source_width,source_height,subtitles=bool(lines))
+            filters=scene_filters(scene_plan)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
@@ -724,7 +678,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if result in ('interrupted','cancelled'):return None
             if scene_plan and (result!=0 or check_media(staged)<2):
                 _render_log(jid,'dynamic_layout','encode_fallback')
-                scene_plan=None;filters=legacy_filters();result=encode(False)
+                scene_plan=[dynamic_layout.Scene(0,duration,'content')];filters=scene_filters(scene_plan);result=encode(False)
             if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
@@ -910,7 +864,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:
-                job['camera']=layout.get(job['id'],'auto')
+                from .dynamic_layout import normalize_preference
+                job['camera']=normalize_preference(layout.get(job['id'],'auto'))
                 job['min_score']=job_min_score(job['id'])
                 job['manual']=not bool(qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(job['id'],),True))
                 try:job['last_block_at']=(DATA/'sessions'/job['id']/'capture-timeline.json').stat().st_mtime

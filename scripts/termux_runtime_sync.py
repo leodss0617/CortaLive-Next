@@ -146,7 +146,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_contract(engine: str, layout: str) -> None:
+def verify_contract(engine: str, layout: str, dynamic: str | None = None) -> None:
     engine_tree = ast.parse(engine, filename="core/engine.py")
     layout_tree = ast.parse(layout, filename="core/layout_v3.py")
 
@@ -172,6 +172,17 @@ def verify_contract(engine: str, layout: str) -> None:
     calls = [node for node in ast.walk(render_clip)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id == "ffmpeg_filter"]
+    if not calls and dynamic is not None:
+        tree=ast.parse(dynamic,filename="core/dynamic_layout.py")
+        for name,required in (("analyze",{"source","start","duration","cameras","lines","preference","cancel_event","audio_path"}),("graph",{"plan","w","h","subtitles","brand"}),("make_brand",{"assets","scratch","plan","name","title"})):
+            node=function(tree,name)
+            args={arg.arg for arg in node.args.posonlyargs+node.args.args+node.args.kwonlyargs}
+            if not required<=args:raise ValueError("contrato dinâmico incompleto em "+name)
+        dynamic_calls=[node for node in ast.walk(render_clip) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="dynamic_layout"]
+        for name,required in (("graph",{"subtitles"}),("analyze",{"audio_path"}),("make_brand",set())):
+            match=[n for n in dynamic_calls if n.func.attr==name]
+            if len(match)!=1 or not required<={k.arg for k in match[0].keywords}:raise ValueError("render_clip não passa o contrato dinâmico: "+name)
+        return
     if len(calls) != 1:
         raise ValueError("chamada de ffmpeg_filter ausente ou ambígua em render_clip")
     keywords = {keyword.arg for keyword in calls[0].keywords}
@@ -185,7 +196,8 @@ def prepare(sync: Path, stage: Path, manifest="runtime") -> None:
     files, _, _ = files_for(manifest)
     engine = (sync / "core/engine.py").read_text(encoding="utf-8")
     layout = (sync / "core/layout_v3.py").read_text(encoding="utf-8")
-    verify_contract(engine, layout)
+    dynamic_path=sync / "core/dynamic_layout.py"
+    verify_contract(engine, layout, dynamic_path.read_text(encoding="utf-8") if dynamic_path.is_file() else None)
     stage.mkdir(parents=True, exist_ok=False)
     for relative in files:
         source = sync / relative
