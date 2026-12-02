@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101018">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2.8.1-dialog1">
+  <link rel="stylesheet" href="/style.css?v=2.8.1-diagnostics1">
 </head>
 <body>
 <div class="shell">
@@ -22,6 +22,7 @@
   </section>
   <main id="main" class="hidden">
     <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
+    <div id="connectionNotice" class="connection-notice hidden" role="status"></div>
     <section id="tab-monitor" class="tabpage">
       <div class="intro studio-heading"><h1>Monitorar lives</h1><details class="studio-help"><summary aria-label="Sobre o monitoramento" title="Sobre o monitoramento">?</summary><div class="studio-help-body">Até 3 transmissões ao mesmo tempo. O motor continua gravando em segundo plano.</div></details></div>
       <form id="startform" class="new-live">
@@ -87,6 +88,12 @@
         <p id="resourceReason" class="help" role="status"></p>
         <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
       </article>
+      <article class="cloud-panel">
+        <div class="section-title"><div><h2>Diagnóstico do sistema</h2><p>Fila, armazenamento e serviços deste motor.</p></div></div>
+        <button id="diagnosticsRefresh" class="btn" type="button">Verificar agora</button>
+        <div id="diagnosticsResults" class="resource-metrics"></div>
+        <p id="diagnosticsStatus" class="help" role="status">Consulta somente leitura. Nenhum arquivo será alterado.</p>
+      </article>
       <article class="cloud-panel gemini-panel">
         <div class="section-title"><div><h2>Gemini gratuito</h2><p>Análise de vídeo opcional. Desativada até você configurar e confirmar o projeto.</p></div><label class="resource-switch"><input id="geminiEnabled" type="checkbox"><span>Usar Gemini</span></label></div>
         <label class="gemini-field">Chave de API <input id="geminiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="Insira ou substitua a chave aqui"></label>
@@ -138,6 +145,6 @@
   </div>
 </section>
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
-<script src="/app.js?v=2.8.1-layout5"></script>
+<script src="/app.js?v=2.8.1-diagnostics1"></script>
 </body>
 </html>

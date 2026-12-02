@@ -115,7 +115,17 @@ function publisherMetrics(counts){
  }
 }
 const notify=(message,isError=false)=>{const toast=by('toast');toast.textContent=message;toast.classList.toggle('error-toast',isError);toast.classList.remove('hidden');setTimeout(()=>toast.classList.add('hidden'),3800)};
-async function api(path,method='GET',data){const r=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const out=await r.json().catch(()=>({error:'Resposta inválida do servidor'}));if(r.status===401)login();if(!r.ok)throw new Error(out.error||'Falha na comunicação');return out}
+async function api(path,method='GET',data){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),method==='GET'?12000:30000);
+ try{
+  const r=await fetch(path,{method,credentials:'same-origin',signal:controller.signal,headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
+  const out=await r.json().catch(()=>({error:'Resposta inválida do servidor'}));
+  if(r.status===401)login();
+  if(!r.ok){const err=new Error(out.error||'Falha na comunicação');err.status=r.status;throw err}
+  return out;
+ }catch(e){if(e.name==='AbortError')throw new Error(method==='GET'?'O motor demorou a responder. Tentando novamente.':'Resposta não confirmada. Confira o estado antes de repetir a ação.');throw e}
+ finally{clearTimeout(timer)}
+}
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
 const TAB_NAMES=['monitor','live','clips','channels','cloud','publisher','sent','settings'];
@@ -754,13 +764,16 @@ async function refresh(){
  catch(e){
    by('server').textContent='● Sem conexão';by('server').classList.remove('online');
    for(const id of ['countRunning','menuLiveCount','menuClipsCount','menuChannelsCount','channelCapacity'])if(by(id))by(id).textContent='—';
-   showClipsUnavailable();
+   if(!st.snapshot)showClipsUnavailable();
+   else {by('main').classList.add('snapshot-stale');}
    if(by('renderProgress')){by('renderProgress').replaceChildren(el('span','Motor offline — estado da edição indisponível.'));by('renderProgress').classList.remove('hidden')}
    if(by('channelEngineNotice')){by('channelEngineNotice').textContent='Motor offline — monitoramento automático indisponível.';by('channelEngineNotice').classList.add('offline')}
-   if(st.authed){by('formerror').textContent=e.message;st.failedRefresh++;if(st.failedRefresh>=3){st.failedRefresh=0;window.CortaLiveAndroid?.backendUnavailable?.()}}
+   if(st.authed){st.failedRefresh++;by('formerror').textContent='Sem resposta do motor. Dados anteriores preservados; tentando reconectar.';}
+   renderConnection(false);
    return;
  }finally{st.hasPending=false}
- ready();st.failedRefresh=0;by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online');update(data)
+ if(st.failedRefresh)by('formerror').textContent='';
+ ready();st.failedRefresh=0;by('main').classList.remove('snapshot-stale');renderConnection(true);by('server').textContent='● '+engineLabel();updateEngineLabels();by('server').classList.add('online');update(data)
 }
 updateEngineLabels();
 by('loginform').addEventListener('submit',async e=>{
@@ -773,7 +786,41 @@ by('loginform').addEventListener('submit',async e=>{
  }catch(err){by('loginerror').textContent=err.message}
 });
 by('startform').addEventListener('submit',async e=>{e.preventDefault();if(st.busy)return;st.busy=true;by('start').disabled=true;by('formerror').textContent='';try{await api('/api/jobs','POST',{url:by('url').value.trim(),min_score:Number(by('startMinScore').value)});by('url').value='';st.jobFingerprint='';tab('monitor');notify('Monitoramento adicionado. Aguarde os primeiros blocos.');await refresh()}catch(err){by('formerror').textContent=err.message}finally{st.busy=false;by('start').disabled=false}});
-by('refresh').addEventListener('click',refresh);refresh();setInterval(()=>{if(st.authed && !document.hidden)refresh()},5000);
+let lastRefreshOk=0;
+function renderConnection(ok){
+ const node=by('connectionNotice');if(!node)return;
+ if(ok){lastRefreshOk=Date.now();node.classList.add('hidden');return}
+ const time=lastRefreshOk?new Date(lastRefreshOk).toLocaleTimeString():'ainda não confirmado';
+ node.textContent='Reconectando · última atualização: '+time+'. Os dados exibidos podem estar desatualizados.';
+ node.classList.remove('hidden');
+}
+function diagnosticRows(d){
+ const p=d.publisher||{},h=d.hybrid||{},s=d.storage||{};
+ const label={active:'Ativo',offline:'Parado',paused:'Pausado',unknown:'Não confirmado'};
+ return [
+ ['Armazenamento do motor',Number.isFinite(s.free)?(s.free/1073741824).toFixed(1)+' GB livres':'Indisponível'],
+ ['Renderização',d.render?.active?'Em andamento':'Ociosa'],
+ ['Edições na fila',String(d.render?.queued??'—')],
+ ['Analisador',p.available?label[p.context]||'Não confirmado':'Indisponível'],
+ ['Serviço de envio',p.available?(p.paused?'Envios pausados':label[p.sender]||'Não confirmado'):'Indisponível'],
+ ['Clipes para revisão com arquivo',String(p.review_available??'—')],
+ ['Registros sem arquivo (histórico)',String(p.review_missing??'—')],
+ ['Análises híbridas pendentes',String(h.pending_analysis??'—')],
+ ['Exclusões pendentes',String(h.pending_delete??'—')],
+ ['Falhas híbridas atuais',String(h.failed??'—')],
+ ['Falhas antigas sem arquivo',String(h.historical_unavailable??'—')]
+ ];
+}
+async function runDiagnostics(){
+ const b=by('diagnosticsRefresh'),root=by('diagnosticsResults'),status=by('diagnosticsStatus');b.disabled=true;status.textContent='Consultando o motor…';
+ try{const d=await api('/api/diagnostics');root.replaceChildren(...diagnosticRows(d).map(([k,v])=>{const item=el('div',null,'resource-metric');item.append(el('span',k),el('strong',v));return item}));status.textContent='Verificado às '+new Date(d.checked_at*1000).toLocaleTimeString()+(d.queue_unavailable?' · leitura da fila indisponível':'')+'. Não testa o Gemini nem envia vídeos.'}
+ catch(e){status.textContent='Não foi possível verificar: '+e.message}
+ finally{b.disabled=false}
+}
+by('diagnosticsRefresh').addEventListener('click',runDiagnostics);
+by('refresh').addEventListener('click',refresh);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+refresh();setInterval(()=>{if(st.authed&&!document.hidden)refresh()},5000);
 
 
 let seriesView=false;

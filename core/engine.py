@@ -106,6 +106,55 @@ def phone_events(after=0,since=0):
     return {'events':rows,'next_cursor':rows[-1]['seq'] if rows else after}
 
 
+def system_diagnostics():
+    """Read-only summary: no credentials, paths, media uploads or mutations."""
+    import fcntl
+    from publisher_local.ui_api import HOME
+    from .render_queue_v28 import snapshot
+    total,used,free=shutil.disk_usage(DATA)
+    result={'checked_at':time.time(),'revision':RUNTIME_REVISION,
+            'storage':{'total':total,'free':free},
+            'render':{'active':bool(snapshot()['current']['kind']),'queued':snapshot()['queued']},
+            'publisher':{'available':False},'hybrid':{'available':False}}
+    def worker_status(lock_name,stop_name):
+        if (HOME/stop_name).exists():return 'paused'
+        path=HOME/lock_name
+        if not path.is_file():return 'offline'
+        try:
+            with path.open('rb') as f:
+                try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:return 'active'
+            return 'offline'
+        except OSError:return 'unknown'
+    dbpath=HOME/'queue.sqlite3'
+    if not dbpath.is_file():return result
+    try:
+        c=sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)
+        c.row_factory=sqlite3.Row
+        try:
+            tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'clips' in tables:
+                from publisher_local.queue_local import clip_path
+                ready=missing=0
+                for row in c.execute("SELECT id,filename FROM clips WHERE state IN ('REVIEW','READY')"):
+                    try:clip_path(DATA,row['filename']);ready+=1
+                    except (ValueError,OSError):missing+=1
+                result['publisher']={'available':True,'sender':worker_status('worker.lock','stop.request'),
+                   'context':worker_status('context-worker.lock','context.stop'),'paused':(HOME/'pause').exists(),
+                   'review_available':ready,'review_missing':missing,
+                   'queued':c.execute("SELECT count(*) FROM zernio_submissions WHERE state='QUEUED'").fetchone()[0] if 'zernio_submissions' in tables else 0}
+            if 'hybrid_events' in tables:
+                rows=c.execute("SELECT action,state,last_error,count(*) AS n FROM hybrid_events GROUP BY action,state,last_error").fetchall()
+                historical=sum(r['n'] for r in rows if r['action']=='ANALYZE' and r['state']=='FAILED' and r['last_error']=='FINAL_CLIP_UNAVAILABLE')
+                failed=sum(r['n'] for r in rows if r['state']=='FAILED')
+                result['hybrid']={'available':True,'pending_analysis':sum(r['n'] for r in rows if r['action']=='ANALYZE' and r['state'] in ('PENDING','RETRY','IN_FLIGHT','SENT')),
+                   'pending_delete':sum(r['n'] for r in rows if r['action']=='DELETE' and r['state'] not in ('DONE','CANCELLED')),
+                   'failed':failed-historical,'historical_unavailable':historical}
+        finally:c.close()
+    except (OSError,sqlite3.Error):result['queue_unavailable']=True
+    return result
+
+
 def qry(sql,params=(),one=False):
     with LOCK:
         c=db()
@@ -846,6 +895,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/diagnostics':
+            return self.out(200,system_diagnostics())
         if path=='/api/phone-events':
             try:
                 q=parse_qs(urlsplit(self.path).query)

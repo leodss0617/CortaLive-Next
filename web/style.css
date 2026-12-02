@@ -306,3 +306,8 @@ body.app-dialog-open{overflow:hidden}
 .app-dialog button:focus-visible,.app-dialog input:focus-visible,.app-dialog textarea:focus-visible{outline:2px solid #bca0ff;outline-offset:2px}
 @media(max-height:480px){.app-dialog{align-items:flex-start;padding:10px}.app-dialog-panel{max-height:calc(100dvh - 20px);padding:14px;gap:8px}}
 @media(prefers-reduced-motion:reduce){.app-dialog-panel{animation:none}}
+
+.connection-notice{padding:12px 14px;margin:0 0 12px;border:1px solid #75583b;background:#30281f;color:#f3d8b1;border-radius:12px;font-size:13px;line-height:1.4}
+.snapshot-stale .metrics,.snapshot-stale #jobs,.snapshot-stale #clips{opacity:.72}
+#diagnosticsResults{margin-top:12px}
+#diagnosticsResults:empty{display:none}
