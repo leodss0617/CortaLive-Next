@@ -40,7 +40,7 @@ def snapshot():
 
 def _task_key(task):
     kind, jid, ident = task[:3]
-    return f'{kind}:{ident}' if kind == 'manual' else f'auto:{jid}:{ident}'
+    return f'{kind}:{ident}' if kind in ('manual','edit') else f'auto:{jid}:{ident}'
 
 
 def _append_render_event(engine, jid, phase, state, elapsed=None, reason=None):
@@ -177,7 +177,7 @@ def _defer_unavailable_task(task, engine, reason='recurso temporariamente indisp
         _retry_attempts[key]=attempt
         delay=min(RETRY_MAX_SECONDS,RETRY_BASE_SECONDS*(2**min(attempt-1,10)))
         _retry_at[key]=time.monotonic()+delay
-        heapq.heappush(_heap, (0 if kind == 'manual' else 10, next(_serial), task))
+        heapq.heappush(_heap, (0 if kind == 'manual' else 5 if kind=='edit' else 10, next(_serial), task))
         _condition.notify_all()
     update_progress(1,f'Retentativa em até {round(delay)}s; candidato preservado')
     _append_render_event(engine,task[1],'retry','scheduled',reason=reason)
@@ -260,6 +260,24 @@ def _release_idle_cache(engine, state, allow_current=False):
     return True
 
 
+def enqueue_edit(engine,ident):
+    row=engine.qry("SELECT * FROM clip_edits WHERE id=? AND state='pending'",(ident,),True)
+    if not row:return False
+    window=engine.original_window(row['parent_id'])
+    if not window:
+        engine.exe("UPDATE clip_edits SET state='error',error='Gravação original indisponível',updated=? WHERE id=? AND state='pending'",(time.time(),ident))
+        return False
+    m,files=window
+    return _enqueue(5,'edit:'+ident,('edit',row['job_id'],ident,tuple(files),m['offset'],m['duration'],0))
+
+
+def recover_edits(engine,boot=False):
+    if boot:engine.exe("UPDATE clip_edits SET state='pending' WHERE state='rendering' AND attempts<3")
+    if boot:engine.exe("UPDATE clip_edits SET state='error',error='Limite de recuperação atingido' WHERE state='rendering'")
+    for row in engine.qry("SELECT id FROM clip_edits WHERE state='pending' ORDER BY created LIMIT 3"):
+        enqueue_edit(engine,row['id'])
+
+
 def _resource_watchdog():
     while True:
         time.sleep(15)
@@ -268,6 +286,8 @@ def _resource_watchdog():
             continue
         try:
             _release_idle_cache(engine, engine.RESOURCE_MODE.snapshot())
+            recover_edits(engine)
+            engine.cleanup_clip_edits()
         except Exception:
             pass
 
@@ -281,6 +301,7 @@ def start(engine):
         threading.Thread(target=_worker,name='cortalive-render-priority',
                          daemon=True).start()
         recover_all_auto_backlogs(engine)
+        recover_edits(engine,boot=True)
         threading.Thread(target=_resource_watchdog,name='cortalive-memory-watchdog',
                          daemon=True).start()
 
@@ -341,7 +362,7 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
         if sum(t[2][0]=='auto' for t in _heap)>=MAX_AUTO_PENDING:return lastclip
         if _current['kind']=='auto':return lastclip
     min_score=e.job_min_score(job_id) if hasattr(e,'job_min_score') else e.MIN_AUTO_SCORE
-    cursor=0.
+    cursor=0.;eligible=[]
     for i,item in enumerate(segments):
         anchor=cursor+float(item['dur'])/2
         cursor+=float(item['dur'])
@@ -356,11 +377,19 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
         if duration<89.5:continue
         ident=hashlib.sha256(f'{job_id}:{i}'.encode()).hexdigest()[:32]
         task=('auto',job_id,ident,tuple(files),offset,duration,float(item['score']))
-        if _enqueue(10,f'auto:{job_id}:{ident}',task):
-            _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,float(item['score']))
-            _persist_auto_candidate(e,task,'queued')
-            centers.add(i)
-            return anchor
+        if eligible and anchor-eligible[0][0]>90:break
+        eligible.append((anchor,i,task))
+    if eligible:
+        # Default remains chronological; only repeated ratings can change the order.
+        priority=getattr(e,'rated_candidate_priority',None)
+        ranked=sorted(eligible,key=lambda x:(-(priority(job_id,x[2][-1]) if priority else 0),x[0]))
+        for anchor,i,task in ranked:
+            _,_,ident,files,offset,duration,score=task
+            if _enqueue(10,f'auto:{job_id}:{ident}',task):
+                _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,score)
+                _persist_auto_candidate(e,task,'queued')
+                centers.add(i)
+                return anchor
     return lastclip
 
 def _pop_ready_task():
@@ -390,7 +419,7 @@ def _worker():
         with _condition:
             _current={'kind':kind,'task_id':ident if kind=='manual' else None,
                       'job_id':jid,'progress':0,
-                      'note':'Preparando marcação' if kind=='manual' else 'Preparando corte automático',
+                      'note':'Preparando marcação' if kind=='manual' else 'Refazendo enquadramento' if kind=='edit' else 'Preparando corte automático',
                       'cancelable':kind=='manual','cancel_requested':False,
                       'cancel_event':cancel_event}
         e=_engine
@@ -401,6 +430,18 @@ def _worker():
                     _mark_transition(e,ident,'cancelled','Cancelado pelo usuário',('pending','rendering'))
                 elif not cancel_event.is_set():
                     raise WorkUnavailable('Tempo limite aguardando recursos; tarefa preservada para nova tentativa.')
+                continue
+            if kind=='edit':
+                row=e.qry("SELECT * FROM clip_edits WHERE id=? AND state='pending'",(ident,),True)
+                if not row:continue
+                window=e.original_window(row['parent_id'])
+                if not window:raise ValueError('Gravação original indisponível')
+                parent=e.qry('SELECT score FROM clips WHERE id=?',(row['parent_id'],),True)
+                if not parent:raise ValueError('Clipe original removido')
+                if not e.exe("UPDATE clip_edits SET state='rendering',attempts=attempts+1,updated=? WHERE id=? AND state='pending'",(time.time(),ident)):continue
+                manifest,original=window
+                result=e.render_clip(jid,original,parent['score'],offset=manifest['offset'],seconds=manifest['duration'],priority='edit',clip_id=ident,edit_parent=row['parent_id'],edit_mode=row['mode'])
+                if not result:raise RuntimeError('Edição interrompida')
                 continue
             if kind=='auto' and manual_pending():
                 requeued=_defer_unavailable_task(task,e,'marcação manual aguardando prioridade')
@@ -413,7 +454,8 @@ def _worker():
                 if e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,)):
                     requeued=_defer_unavailable_task(task,e,'aguardando marcação manual prioritária')
                     continue
-            result=e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
+            existing=e.qry('SELECT id FROM clips WHERE id=?',(ident,),True)
+            result=ident if existing else e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,
                                  cancel_event=cancel_event if kind=='manual' else None,
                                  clip_id=ident)
@@ -432,7 +474,10 @@ def _worker():
                     e.exe('UPDATE marks SET status="pending",note=? WHERE id=? AND status="rendering"',
                           ('A edição foi interrompida; será tentada novamente',ident))
         except WorkUnavailable as exc:
-            if kind == 'manual' and cancel_event.is_set():
+            if kind=='edit':
+                e.exe("UPDATE clip_edits SET state='pending',updated=? WHERE id=? AND state='rendering'",(time.time(),ident))
+                requeued=_defer_unavailable_task(task,e,str(exc))
+            elif kind == 'manual' and cancel_event.is_set():
                 _mark_transition(e, ident, 'cancelled', 'Cancelado pelo usuário', ('pending', 'rendering'))
             else:
                 requeued = _defer_unavailable_task(task, e, str(exc))
@@ -440,7 +485,17 @@ def _worker():
             message=(str(exc).splitlines()[-1] if str(exc) else type(exc).__name__)[:200]
             phase=_current.get('note') or 'render'
             _append_render_event(e,jid,'render','error',reason=f'{phase}: {message}')
-            if kind=='manual' and not cancel_event.is_set():
+            # Retry transient encoder/IO failures once, using the same clip ID.
+            transient=isinstance(exc,(__import__('subprocess').TimeoutExpired,TimeoutError,BlockingIOError)) or 'tempo limite' in message.lower()
+            already_saved=e.qry('SELECT id FROM clips WHERE id=?',(ident,),True)
+            if kind=='edit':
+                row=e.qry('SELECT attempts FROM clip_edits WHERE id=?',(ident,),True)
+                retry=transient and row and row['attempts']<3
+                e.exe("UPDATE clip_edits SET state=?,error=?,updated=? WHERE id=? AND state IN ('pending','rendering')",('pending' if retry else 'error','Edição será retomada' if retry else 'Não foi possível gerar a versão alternativa',time.time(),ident))
+                if retry:requeued=_defer_unavailable_task(task,e,message)
+            elif transient and not already_saved and _retry_attempts.get(_task_key(task),0)<1 and not cancel_event.is_set():
+                requeued=_defer_unavailable_task(task,e,message)
+            elif kind=='manual' and not cancel_event.is_set():
                 e.exe('UPDATE marks SET status="error",note=? WHERE id=? AND status="rendering"',(message,ident))
             elif kind=='auto':
                 _persist_auto_candidate(e,task,message)

@@ -46,7 +46,7 @@ function appDialog(options){
   const title=el('h2',options.title);title.id='appDialogTitle';
   const desc=el('p',options.message||'');desc.id='appDialogDescription';
   const body=el('div',null,'app-dialog-body'),actions=el('footer',null,'app-dialog-actions');
-  const cancel=btn(options.kind==='copy'?'Fechar':'Cancelar','btn',()=>finishAppDialog(null));
+  const cancel=btn(['copy','tools'].includes(options.kind)?'Fechar':'Cancelar','btn',()=>finishAppDialog(null));
   let read=()=>true,focusTarget=cancel;
   const save=actionButton(options.danger?'trash':'check',options.ok||'Confirmar',options.danger?'btn danger':'btn primary',()=>{
    if(state.closing)return;
@@ -71,7 +71,8 @@ function appDialog(options){
    else{field.type=options.inputType||'text';field.maxLength=options.maxLength||2200;field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();save.click()}})}
    body.append(field);read=()=>field.value;focusTarget=field;
   }
-  if(options.kind==='copy'){actions.append(cancel)}else actions.append(cancel,save);
+  if(options.kind==='tools')options.build(body);
+  if(['copy','tools'].includes(options.kind)){actions.append(cancel)}else actions.append(cancel,save);
   panel.append(head,title,desc,body,actions);root.replaceChildren(panel);root.classList.remove('hidden');root.setAttribute('aria-hidden','false');
   document.body.classList.add('app-dialog-open');
   for(const node of document.body.children){if(node!==root&&node.tagName!=='SCRIPT'&&!node.inert){node.inert=true;state.inerted.push(node)}}
@@ -585,6 +586,58 @@ function openClipPlayer(clip,button,storyClips=null){
  const play=video.play();if(play&&typeof play.catch==='function')play.catch(()=>clipPlayerStatus('Toque em reproduzir para iniciar.',false));
  button?.focus({preventScroll:true});
 }
+const EDIT_LAYOUTS=[['reaction','Streamer + jogo/react'],['solo','Streamer conversando'],['group','Grupo + conteúdo'],['reaction_large','Reação de impacto'],['content','Conteúdo em destaque']];
+function choiceField(items,value,label){
+ const select=el('select',null,'app-dialog-field');select.setAttribute('aria-label',label);
+ for(const [id,name] of items){const o=el('option',name);o.value=String(id);select.append(o)}
+ select.value=String(value);return select;
+}
+async function showClipTools(c){
+ try{
+  const data=await api('/api/clips/'+c.id+'/tools');
+  by('clipPlayerVideo').pause();
+  await appDialog({title:'Avaliar e reeditar',message:clipSourceName(c)+' · As avaliações ajudam os próximos cortes.',kind:'tools',icon:'edit',build:body=>{
+   const moment=choiceField([[0,'Sem avaliação'],[1,'Bom momento'],[-1,'Momento ruim']],data.feedback.moment,'Qualidade do momento');
+   const layout=choiceField([['','Sem preferência'],...EDIT_LAYOUTS],data.feedback.layout,'Layout preferido');
+   const message=el('p','','help');
+   const save=actionButton('check','Salvar avaliação','btn primary',async()=>{
+    save.disabled=true;try{await api('/api/clips/'+c.id+'/feedback','POST',{moment:Number(moment.value),layout:layout.value});message.textContent='Avaliação salva. Usada nas próximas escolhas.'}catch(e){message.textContent=e.message}finally{save.disabled=false}
+   });
+   body.append(el('strong','O momento foi bom?'),moment,el('strong','Qual layout você prefere?'),layout,save,message);
+   body.append(el('strong','Nova versão do clipe'));
+   const choose=choiceField(EDIT_LAYOUTS,'reaction','Novo enquadramento');
+   const edit=actionButton('edit','Gerar nova versão','btn',async()=>{
+    edit.disabled=true;try{await api('/api/clips/'+c.id+'/edit','POST',{mode:choose.value});message.textContent='Versão na fila. O original continua intacto. Reabra este painel para conferir.'}catch(e){message.textContent=e.message;edit.disabled=false}
+   });
+   choose.disabled=edit.disabled=!data.original_available||data.edits.some(e=>['pending','rendering'].includes(e.state));
+   body.append(el('p',data.original_available?'A gravação original está disponível. A versão alternativa não entra na fila do TikTok.':'A gravação original não está disponível. Este clipe não pode ser reenquadrado com segurança.'),choose,edit);
+   for(const item of data.edits){
+    const name=EDIT_LAYOUTS.find(x=>x[0]===item.mode)?.[1]||item.mode;
+    const state=({pending:'Na fila',rendering:'Editando',done:'Pronta',error:'Falhou'})[item.state]||item.state;
+    body.append(el('p',name+' · '+state+(item.error?' · '+item.error:'')));
+    if(item.state==='done'){
+     const video=el('video');video.controls=true;video.playsInline=true;video.preload='none';video.src='/api/clip-edits/'+item.id+'/video';video.className='alternate-preview';
+     body.append(video);
+     if(window.CortaLiveAndroid?.shareClip)body.append(actionButton('share','Compartilhar versão','btn',()=>window.CortaLiveAndroid.shareClip(item.id)));
+     if(window.CortaLiveAndroid?.downloadClip)body.append(actionButton('download','Baixar versão','btn',()=>window.CortaLiveAndroid.downloadClip(item.id)));
+     else{const dl=el('a','Baixar MP4','btn');dl.href='/api/clip-edits/'+item.id+'/video';dl.download='CortaLive-'+item.id+'.mp4';body.append(dl)}
+
+    }
+    if(['done','error'].includes(item.state)){
+     let armed=false;const del=actionButton('trash','Excluir versão','btn danger',async()=>{
+      if(!armed){armed=true;actionLabel(del,'trash','Confirmar exclusão da versão');return}
+      del.disabled=true;
+      try{await api('/api/clip-edits/'+item.id+'/delete','POST',{});if(window.CortaLiveAndroid?.deleteManagedCopies)window.CortaLiveAndroid.deleteManagedCopies(item.id);message.textContent='Versão excluída do motor. Reabra o painel para atualizar.';videoCleanup(item.id,body)}
+      catch(e){message.textContent=e.message;del.disabled=false}
+     });body.append(del)
+    }
+   }
+  }});
+ }catch(e){notify(e.message,true)}
+}
+function videoCleanup(id,root){for(const v of root.querySelectorAll('video'))if(v.getAttribute('src')==='/api/clip-edits/'+id+'/video'){v.pause();v.removeAttribute('src');v.load()}}
+
+by('clipPlayerTools').addEventListener('click',()=>{if(st.currentClip)showClipTools(st.currentClip)});
 function formatVideoTime(value){if(!Number.isFinite(value)||value<0)return'0:00';const n=Math.floor(value),h=Math.floor(n/3600),m=Math.floor(n%3600/60),s=n%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`}
 function syncClipPlayer(){const v=by('clipPlayerVideo');if(!v)return;by('clipPlayerTime').textContent=formatVideoTime(v.currentTime)+' / '+formatVideoTime(v.duration);by('clipPlayerSeek').value=String(v.duration?100*v.currentTime/v.duration:0)}
 by('clipPlayerClose').addEventListener('click',()=>closeClipPlayer());
@@ -817,6 +870,19 @@ async function runDiagnostics(){
  catch(e){status.textContent='Não foi possível verificar: '+e.message}
  finally{b.disabled=false}
 }
+async function loadStreamerStats(){
+ const root=by('streamerStats'),button=by('streamerStatsRefresh');button.disabled=true;
+ try{
+  const data=await api('/api/streamer-stats');root.replaceChildren();
+  if(!data.streamers.length)root.append(el('p','Ainda não há cortes ou avaliações neste motor.','help'));
+  for(const item of data.streamers){
+   const card=el('div',null,'resource-metric');
+   card.append(el('strong',(item.source_name||'Origem desconhecida')+' · '+(item.source_platform||'').toUpperCase()),el('span',item.clips+' corte(s) salvo(s) · Nota média '+(item.avg_score===null?'—':Number(item.avg_score).toFixed(1))),el('span','Avaliações: '+(item.liked||0)+' boas · '+(item.disliked||0)+' ruins'));
+   root.append(card);
+  }
+ }catch(e){root.textContent=e.message}finally{button.disabled=false}
+}
+by('streamerStatsRefresh').addEventListener('click',loadStreamerStats);
 by('diagnosticsRefresh').addEventListener('click',runDiagnostics);
 by('refresh').addEventListener('click',refresh);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});

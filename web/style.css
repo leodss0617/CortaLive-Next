@@ -311,3 +311,6 @@ body.app-dialog-open{overflow:hidden}
 .snapshot-stale .metrics,.snapshot-stale #jobs,.snapshot-stale #clips{opacity:.72}
 #diagnosticsResults{margin-top:12px}
 #diagnosticsResults:empty{display:none}
+
+.alternate-preview{width:100%;max-height:220px;object-fit:contain;border-radius:12px;background:#09090f}
+#streamerStats:not(:empty){margin-top:12px}

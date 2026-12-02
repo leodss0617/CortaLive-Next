@@ -93,6 +93,16 @@ def db():
         COALESCE(NULLIF(NEW.source_platform,''),(SELECT platform FROM jobs WHERE id=NEW.job_id),''),
         (julianday('now')-2440587.5)*86400.0);
       END;''')
+    conn.executescript('''CREATE TABLE IF NOT EXISTS clip_feedback (
+      clip_id TEXT PRIMARY KEY,source_name TEXT NOT NULL,source_platform TEXT NOT NULL,
+      score REAL NOT NULL,moment INTEGER NOT NULL,layout TEXT NOT NULL,updated REAL NOT NULL);
+      CREATE TABLE IF NOT EXISTS clip_originals (
+      clip_id TEXT PRIMARY KEY,manifest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS clip_edits (
+      id TEXT PRIMARY KEY,parent_id TEXT NOT NULL,job_id TEXT NOT NULL,mode TEXT NOT NULL,
+      state TEXT NOT NULL,created REAL NOT NULL,updated REAL NOT NULL,error TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS clip_edits_parent ON clip_edits(parent_id,created);''')
     return conn
 
 
@@ -153,6 +163,105 @@ def system_diagnostics():
         finally:c.close()
     except (OSError,sqlite3.Error):result['queue_unavailable']=True
     return result
+
+
+def save_clip_feedback(cid,moment,layout):
+    from .dynamic_layout import MODES
+    if type(moment) is not int or moment not in (-1,0,1) or layout not in ('',*MODES):
+        raise ValueError('Avaliação inválida')
+    c=qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+    if not c:raise ValueError('Clipe não encontrado')
+    exe("""INSERT INTO clip_feedback VALUES(?,?,?,?,?,?,?) ON CONFLICT(clip_id) DO UPDATE SET
+        moment=excluded.moment,layout=excluded.layout,updated=excluded.updated""",
+        (cid,c['source_name'],c['source_platform'],c['score'],moment,layout,time.time()))
+    return {'ok':True,'moment':moment,'layout':layout}
+
+
+def learned_layout(name,platform):
+    # Only a repeated preference for the ordinary split over impact may
+    # suppress optional zooms. Never override scene safety or a manual choice.
+    rows=qry("SELECT layout FROM clip_feedback WHERE source_name=? AND source_platform=? AND layout<>'' ORDER BY updated DESC LIMIT 20",(name,platform))
+    if len(rows)>=3 and sum(r['layout']=='reaction' for r in rows)/len(rows)>=.75:return 'reaction'
+    return ''
+
+
+def rated_candidate_priority(job_id,score):
+    source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(job_id,),True)
+    parent=qry('SELECT url,platform FROM jobs WHERE id=?',(job_id,),True)
+    identity=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+    rows=qry("SELECT moment FROM clip_feedback WHERE source_name=? AND source_platform=? AND moment<>0 AND abs(score-?)<=5 ORDER BY updated DESC LIMIT 20",(identity['source_name'],identity['source_platform'],score))
+    if len(rows)<3:return 0
+    return sum(r['moment'] for r in rows)/len(rows)
+
+
+def streamer_stats():
+    rows=qry("""SELECT source_name,source_platform,count(*) AS clips,avg(score) AS avg_score,
+      sum(duration) AS seconds FROM clips WHERE coalesce(source_platform,'')<>'hybrid'
+      GROUP BY source_name,source_platform""")
+    result={(r['source_name'],r['source_platform']):r for r in rows}
+    for r in qry("""SELECT source_name,source_platform,count(*) AS rated,
+      sum(moment=1) AS liked,sum(moment=-1) AS disliked FROM clip_feedback GROUP BY source_name,source_platform"""):
+        key=(r['source_name'],r['source_platform'])
+        result.setdefault(key,{'source_name':key[0],'source_platform':key[1],'clips':0,'avg_score':None,'seconds':0}).update(r)
+    return sorted(result.values(),key=lambda x:(-x['clips'],x['source_name'] or ''))
+
+
+def original_window(cid):
+    row=qry('SELECT manifest FROM clip_originals WHERE clip_id=?',(cid,),True)
+    if not row:return None
+    try:
+        m=json.loads(row['manifest']);folder=(DATA/'sessions'/m['job_id']).resolve()
+        if not re.fullmatch(r'[a-f0-9]{32}',m['job_id']):return None
+        files=[]
+        for item in m['files']:
+            path=Path(item['path'])
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(folder):return None
+            st=path.stat()
+            if not path.is_file() or (st.st_size,st.st_mtime_ns)!=(item['size'],item['mtime_ns']):return None
+            files.append(path)
+        if not files or not 0<=m['offset'] or not 2<=m['duration']<=150:return None
+        return m,files
+    except (OSError,KeyError,TypeError,ValueError):return None
+
+
+def clip_tools(cid):
+    c=qry("SELECT id FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+    if not c:raise ValueError('Clipe não encontrado')
+    feedback=qry('SELECT moment,layout FROM clip_feedback WHERE clip_id=?',(cid,),True) or {'moment':0,'layout':''}
+    return {'feedback':feedback,'original_available':original_window(cid) is not None,
+            'edits':qry('SELECT id,mode,state,error FROM clip_edits WHERE parent_id=? ORDER BY created DESC LIMIT 8',(cid,))}
+
+
+def request_clip_edit(cid,mode):
+    from .dynamic_layout import MODES
+    from . import render_queue_v28 as queue
+    if not isinstance(mode,str) or mode not in MODES:raise ValueError('Escolha um dos cinco layouts')
+    with LOCK:
+        c=qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+        window=original_window(cid)
+        if not c or not window:raise ValueError('Gravação original não disponível para refazer o enquadramento')
+        existing=qry("SELECT id FROM clip_edits WHERE parent_id=? AND mode=? AND state IN ('pending','rendering','done')",(cid,mode),True)
+        if existing:return existing['id']
+        if qry("SELECT id FROM clip_edits WHERE parent_id=? AND state IN ('pending','rendering')",(cid,),True):raise ValueError('Já existe uma edição em andamento')
+        if len(qry("SELECT id FROM clip_edits WHERE state IN ('pending','rendering')"))>=3:raise ValueError('Fila de novas edições cheia')
+        if len(qry("SELECT id FROM clip_edits WHERE parent_id=? AND state='done'",(cid,)))>=5:raise ValueError('Limite de cinco versões alternativas por clipe')
+        ident=uuid.uuid4().hex;now=time.time()
+        exe('INSERT INTO clip_edits(id,parent_id,job_id,mode,state,created,updated) VALUES(?,?,?,?,?,?,?)',(ident,cid,c['job_id'],mode,'pending',now,now))
+        queue.enqueue_edit(sys.modules[__name__],ident)
+        return ident
+
+
+def cleanup_clip_edits():
+    # Only remove managed alternatives when the parent was deleted.
+    for row in qry("SELECT e.id FROM clip_edits e LEFT JOIN clips c ON c.id=e.parent_id WHERE c.id IS NULL AND e.state<>'rendering'"):
+        ident=row['id']
+        if re.fullmatch(r'[a-f0-9]{32}',ident):
+            p=DATA/'edits'/(ident+'.mp4')
+            if not p.is_symlink():
+                try:p.unlink(missing_ok=True)
+                except OSError:continue
+        exe('DELETE FROM clip_edits WHERE id=?',(ident,))
+    exe('DELETE FROM clip_originals WHERE clip_id NOT IN (SELECT id FROM clips)')
 
 
 def qry(sql,params=(),one=False):
@@ -612,14 +721,14 @@ def make_brand_title(title,duration,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None,edit_parent=None,edit_mode=None):
     if not files:return None
     # Give the already-authorized VPS analysis a bounded head start BEFORE
     # acquiring the heavy rendering slot. Never block capture or manual priority.
     semantic=[]
     from . import dynamic_layout
     layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
-    if clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
+    if not edit_parent and clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
         home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
         deadline=time.monotonic()+150;initial=time.monotonic()+5
         from . import render_queue_v28 as queue
@@ -641,7 +750,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
         if cancel_event is not None and cancel_event.is_set():return None
         cid=clip_id or uuid.uuid4().hex
         if not re.fullmatch(r"[a-f0-9]{32}",cid):raise ValueError("ID de clipe inválido")
-        dest=DATA/'clips';dest.mkdir(exist_ok=True)
+        dest=DATA/('edits' if edit_parent else 'clips');dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
         listfile=scratch/'concat.txt'
         def escfile(x):return str(x.resolve()).replace('\\','/').replace("'","'\\''")
@@ -674,7 +783,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             from . import dynamic_layout
             from .layout_v3 import video_size
-            mode=dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
+            mode='layout_'+edit_mode if edit_parent else dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
             source_width,source_height=video_size(intermediate)
             candidates=[];box=None
             try:
@@ -709,6 +818,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
             if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
                 title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
+            if not edit_parent and mode=='auto' and learned_layout(source_meta['source_name'],source_meta['source_platform'])=='reaction':
+                from dataclasses import replace
+                scene_plan=[replace(sc,mode='reaction') if sc.mode=='reaction_large' else sc for sc in scene_plan]
             def scene_filters(plan):
                 dynamic_layout.make_brand(ASSETS,scratch,plan,source_meta['source_name'],None)
                 return dynamic_layout.graph(plan,source_width,source_height,subtitles=bool(lines))
@@ -781,6 +893,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
             if cancel_event is not None and cancel_event.is_set():return None
+            if edit_parent:
+                with LOCK:
+                    if not qry('SELECT id FROM clips WHERE id=?',(edit_parent,),True):return None
+                    if abs(check_media(staged)-duration)>.5:raise RuntimeError('Duração da versão alternativa inválida')
+                    staged.replace(output)
+                    exe("UPDATE clip_edits SET state='done',error='',updated=? WHERE id=?",(time.time(),cid))
+                return cid
             staged.replace(output)
             _render_log(jid,'encode','complete',time.monotonic()-phase_started)
             text=' '.join(x[2] for x in lines).strip()
@@ -795,6 +914,15 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                  source_meta['source_channel_id'],source_meta['source_name'],
                  source_meta['source_platform'],source_meta['source_stream_id'],
                  source_meta['source_date'], position, connection, 1))
+            try:
+                folder=(DATA/'sessions'/jid).resolve()
+                originals=[]
+                for f in files:
+                    f=Path(f)
+                    if f.is_symlink() or not f.resolve(strict=True).is_relative_to(folder):raise ValueError('fonte não gerenciada')
+                    st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
+                exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration})))
+            except (OSError,ValueError):pass
             _render_log(jid,'persist','complete',time.monotonic()-phase_started)
             queue.update_progress(100,'Corte salvo')
             return cid
@@ -895,6 +1023,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/streamer-stats':return self.out(200,{'streamers':streamer_stats()})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/tools',path):
+            try:return self.out(200,clip_tools(path.split('/')[3]))
+            except ValueError as e:return self.out(404,{'error':str(e)})
+        if re.fullmatch(r'/api/clip-edits/[a-f0-9]{32}/video',path):
+            ident=path.split('/')[3]
+            row=qry("SELECT e.id FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(ident,),True)
+            media=DATA/'edits'/(ident+'.mp4')
+            if not row or media.is_symlink() or not media.is_file():return self.out(404,{'error':'Versão alternativa indisponível'})
+            return self.servefile(media,'video/mp4')
         if path=='/api/diagnostics':
             return self.out(200,system_diagnostics())
         if path=='/api/phone-events':
@@ -1027,7 +1165,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.out(200,cs.state())
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/video',path):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=? AND coalesce(source_platform,\'\')<>\'hybrid\'',(cid,),True)
-            if not c:return self.out(404,{'error':'Clipe não encontrado'})
+            if not c:
+                edit=qry("SELECT e.id FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(cid,),True)
+                path=DATA/'edits'/(cid+'.mp4')
+                if edit and path.is_file() and not path.is_symlink():return self.servefile(path,'video/mp4')
+                return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})
     def publisher_request(self,path,b=None):
@@ -1305,6 +1447,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not result.get('cancelled'):
                 return self.out(409,{'error':result.get('reason','Esta edição não está mais cancelável')})
             return self.out(202 if result.get('state')=='cancelling' else 200,result)
+        if re.fullmatch(r'/api/clip-edits/[a-f0-9]{32}/delete',path):
+            ident=path.split('/')[3]
+            with LOCK:
+                edit=qry("SELECT id FROM clip_edits WHERE id=? AND state IN ('done','error')",(ident,),True)
+                if not edit:return self.out(409,{'error':'Edição indisponível ou em andamento'})
+                p=DATA/'edits'/(ident+'.mp4')
+                if p.is_symlink():return self.out(409,{'error':'Arquivo inválido'})
+                p.unlink(missing_ok=True)
+                exe('DELETE FROM clip_edits WHERE id=?',(ident,))
+            return self.out(200,{'ok':True})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/feedback',path):
+            try:return self.out(200,save_clip_feedback(path.split('/')[3],b.get('moment'),b.get('layout','')))
+            except ValueError as e:return self.out(400,{'error':str(e)})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/edit',path):
+            try:return self.out(202,{'id':request_clip_edit(path.split('/')[3],b.get('mode'))})
+            except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/rename',path):
             cid=path.split('/')[3]
             title=b.get('title','')
