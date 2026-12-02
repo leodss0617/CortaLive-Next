@@ -36,6 +36,8 @@ const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',
 const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise local adiada · aguardando recursos disponíveis',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
 const PUB_SERVICE={ACTIVE:'Análise automática ativa',PAUSED:'Análise pausada',OFFLINE:'Analisador parado',UNKNOWN:'Estado do analisador indisponível'};
 function pubAnalysisLabel(row){
+ if(row.analysis_phase==='REMOTE_ANALYSIS')return 'Análise complementar na VPS';
+ if(row.analysis_phase==='REMOTE_REVIEW')return 'Gemini concluído · revisão manual necessária';
  if(row.gemini_review_required&&!row.audio_ready)return 'Gemini concluído · revisão complementar necessária';
  if(row.context==='gemini')return 'Sugestão Gemini pronta · revise antes de autorizar';
  const phases={EXTRACTING:'Extraindo áudio',TRANSCRIBING:'Transcrevendo áudio',FINALIZING:'Finalizando descrição',VISUAL:'Lendo textos do vídeo · etapa visual',STARTING:'Iniciando análise',WAITING_ENGINE:'Aguardando renderização de um corte',OFFLINE:'Analisador parado',PAUSED:'Análise pausada',UNKNOWN:'Estado indisponível'};
@@ -47,14 +49,15 @@ function pubDuration(ms){
 }
 function pubProgress(row){
  const geminiDone=row.gemini_analysis?.state==='DONE'&&!!row.gemini_analysis?.result;
- const reviewRequired=geminiDone&&row.gemini_review_required&&!row.audio_ready;
+ const remotePending=row.analysis_phase==='REMOTE_ANALYSIS';
+ const reviewRequired=geminiDone&&row.gemini_review_required&&!row.audio_ready&&!remotePending;
  const percent=reviewRequired?100:Math.max(0,Math.min(100,Number(row.analysis_percent)||0));
  const wrap=el('div',null,'audio-progress'),line=el('div',null,'audio-progress-label');
- const label=reviewRequired?'Gemini concluído · revisão necessária':row.gemini_ready?'Sugestão contextual Gemini pronta · revise antes de autorizar':row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · requer revisão manual':'Áudio analisado'):pubAnalysisLabel(row);
+ const label=remotePending?'Análise na VPS · aguardando resultado':reviewRequired?'Gemini concluído · revisão necessária':row.gemini_ready?'Sugestão contextual Gemini pronta · revise antes de autorizar':row.audio_ready?(row.analysis_state==='MANUAL'?'Áudio concluído · requer revisão manual':'Áudio analisado'):pubAnalysisLabel(row);
  line.append(el('span',label),el('strong',percent+'%'));
  const bar=el('progress');bar.max=100;bar.value=percent;bar.setAttribute('aria-label',reviewRequired?'Progresso Gemini':'Progresso da análise do áudio');
  wrap.append(line,bar);
- if(reviewRequired){wrap.append(el('small','Resultado recebido. O filtro de qualidade exige análise complementar antes de liberar a publicação.','help'));if(row.analysis_phase==='WAITING_ENGINE')wrap.append(el('small','Análise local aguardando renderização.','help'));else if(row.analysis_state==='DEFERRED')wrap.append(el('small','Análise local aguardando recursos disponíveis.','help'));}
+ if(reviewRequired){wrap.append(el('small',row.analysis_phase==='REMOTE_REVIEW'?'A análise remota terminou, mas o filtro de qualidade exige revisão manual.':'Resultado recebido. O filtro de qualidade exige análise complementar antes de liberar a publicação.','help'));if(row.analysis_phase==='WAITING_ENGINE')wrap.append(el('small','Análise local aguardando renderização.','help'));else if(row.analysis_state==='DEFERRED'&&row.analysis_phase!=='REMOTE_REVIEW')wrap.append(el('small','Análise local aguardando recursos disponíveis.','help'));}
  if(row.gemini_model||row.gemini_error||row.gemini_elapsed){
   const names={UPLOAD:'envio',FILE_PROCESSING:'processamento',GENERATION:'geração',CLEANUP:'limpeza'};
   const pieces=[];

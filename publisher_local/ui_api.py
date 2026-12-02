@@ -441,6 +441,12 @@ def listing():
                     metrics['elapsed']+=duration
                     if item['model'] in MODEL_ALLOWLIST:metrics['model']=item['model']
                     metrics['stage']=stage
+        hybrid_states={}
+        from publisher_local.hybrid_client import load_config
+        hybrid_config=load_config(q.home)
+        if hybrid_config.get('enabled') is True and hybrid_config.get('media_consent') is True:
+            try:hybrid_states={item[0]:item[1] for item in q.db.execute("SELECT h.clip_id,e.state FROM hybrid_current h JOIN hybrid_events e ON e.event_id=h.event_id WHERE e.action='ANALYZE'")}
+            except sqlite3.Error:pass
         for r in clips:
             if r['id'] in gemini_results:r['gemini_analysis']=gemini_results[r['id']]
             ga=gemini_results.get(r['id'])
@@ -497,6 +503,8 @@ def listing():
             elif busy and r['analysis_state']!='RUNNING':phase='WAITING_ENGINE'
             elif r['analysis_state']=='RUNNING':phase=p['phase'] if p else 'STARTING'
             else:phase=r['analysis_state']
+            if not r['audio_ready'] and hybrid_states.get(r['id']) in ('PENDING','RETRY','IN_FLIGHT','SENT'):phase='REMOTE_ANALYSIS'
+            elif not r['audio_ready'] and hybrid_states.get(r['id'])=='DONE' and r['gemini_review_required']:phase='REMOTE_REVIEW'
             r['analysis_phase']=phase
             if r['context'] in ('missing','transcript_only'):
                 r['fallback_caption']=fallback_caption(r['source_name'],cached.get(r['id'],'')+' '+r.get('excerpt',''))

@@ -176,6 +176,16 @@ def visual_backfill(q,visible_ids):
         with q.db:q.db.execute('INSERT OR REPLACE INTO visual_revision2 VALUES(?,?)',(row['id'],row['digest']))
         return 'VISUAL_FALHOU'
 
+def hybrid_owned_ids(q):
+    """Do not duplicate VPS-owned analysis on the RAM-constrained local device."""
+    from publisher_local.hybrid_client import load_config
+    cfg=load_config(q.home)
+    if cfg.get('enabled') is not True or cfg.get('media_consent') is not True:return set()
+    try:
+        return {r[0] for r in q.db.execute("SELECT h.clip_id FROM hybrid_current h JOIN hybrid_events e ON e.event_id=h.event_id WHERE e.action='ANALYZE' AND e.state IN ('PENDING','RETRY','IN_FLIGHT','SENT','DONE')")}
+    except sqlite3.Error:return set()
+
+
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
@@ -190,10 +200,10 @@ def tick(q,now=None):
     from publisher_local.gemini_worker import tick as gemini_tick
     gemini=gemini_tick(q,now)
     if gemini in ('GEMINI_VIDEO_ENVIADO','GEMINI_VIDEO_RECUPERADO','GEMINI_VIDEO_PRONTO',
-                  'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA'):
+                  'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA','GEMINI_REVISAO_COMPLEMENTAR','GEMINI_REVISAO_ENCERRADA'):
         return gemini
     if not audio_slot_available(q):return gemini or 'AGUARDANDO_RENDERIZACAO'
-    visible_ids=source_ids(q)
+    visible_ids=source_ids(q)-hybrid_owned_ids(q)
     row=select(q,now,visible_ids)
     if not row:
         if (q.home/'visual.full.auto').is_file():
