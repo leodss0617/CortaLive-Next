@@ -119,6 +119,8 @@ def ensure_schema(conn):
       UNIQUE(channel_id,stream_id));
     CREATE INDEX IF NOT EXISTS channel_stream_job_idx ON channel_streams(job_id);
     ''')
+    channel_columns={r[1] for r in conn.execute('PRAGMA table_info(channels)')}
+    if 'min_score' not in channel_columns:conn.execute('ALTER TABLE channels ADD COLUMN min_score INTEGER NOT NULL DEFAULT 86')
     clip_columns = {r[1] for r in conn.execute('PRAGMA table_info(clips)')}
     for name, declaration in (
         ('source_channel_id', "TEXT NOT NULL DEFAULT ''"),
@@ -212,7 +214,8 @@ class ChannelMonitor:
     def _dict(self, row):
         return dict(row) if row else None
 
-    def add(self, url, display_name=None, poll_interval=180):
+    def add(self, url, display_name=None, poll_interval=180, min_score=86):
+        if type(min_score) is not int or not 0<=min_score<=100:raise ValueError('Escolha uma nota inteira entre 0 e 100')
         parsed = parse_channel_url(url)
         if not isinstance(poll_interval, int) or not 60 <= poll_interval <= 1800:
             raise ValueError('Intervalo de verificação deve ser entre 60 e 1800 segundos')
@@ -224,8 +227,8 @@ class ChannelMonitor:
         now = time.time()
         cid = uuid.uuid4().hex
         try:
-            self.conn.execute('INSERT INTO channels(id,platform,channel_key,handle,url,display_name,enabled,state,poll_interval,next_poll,created,updated) VALUES(?,?,?,?,?,?,1,\'WAITING\',?,?,?,?)',
-                              (cid, parsed['platform'], channel_key, parsed['handle'], parsed['url'], name, poll_interval, now, now, now))
+            self.conn.execute('INSERT INTO channels(id,platform,channel_key,handle,url,display_name,enabled,state,poll_interval,next_poll,created,updated,min_score) VALUES(?,?,?,?,?,?,1,\'WAITING\',?,?,?,?,?)',
+                              (cid, parsed['platform'], channel_key, parsed['handle'], parsed['url'], name, poll_interval, now, now, now,min_score))
             self.conn.commit()
         except sqlite3.IntegrityError:
             self.conn.rollback()

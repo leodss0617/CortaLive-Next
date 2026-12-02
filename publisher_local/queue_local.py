@@ -105,15 +105,16 @@ class Queue:
             source_platform TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);''')
         columns={row[1] for row in self.db.execute('PRAGMA table_info(clips)')}
+        if 'capture_accepted' not in columns:self.db.execute('ALTER TABLE clips ADD COLUMN capture_accepted INTEGER NOT NULL DEFAULT 0')
         if 'source_platform' not in columns:self.db.execute("ALTER TABLE clips ADD COLUMN source_platform TEXT NOT NULL DEFAULT ''")
         self.db.execute("INSERT OR IGNORE INTO settings VALUES('since',?)",(str(time.time()),))
         self.db.commit()
     def scan(self):
         since=float(self.db.execute("SELECT value FROM settings WHERE key='since'").fetchone()[0])
         with contextlib.closing(connect_source(self.source)) as src:
-            rows=[dict(r) for r in src.execute("""SELECT *
-              FROM clips WHERE created>=? AND score>=85 AND duration BETWEEN 89 AND 151
-              ORDER BY created ASC,id ASC""",(since,))]
+            columns={r[1] for r in src.execute('PRAGMA table_info(clips)')}
+            admission='(score>=85 OR capture_accepted=1)' if 'capture_accepted' in columns else 'score>=85'
+            rows=[dict(r) for r in src.execute('SELECT * FROM clips WHERE created>=? AND '+admission+' AND score BETWEEN 0 AND 100 AND duration BETWEEN 89 AND 151 ORDER BY created ASC,id ASC',(since,))]
             present={row['id'] for row in rows}
             existing=self.db.execute("SELECT id FROM clips WHERE state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada') OR trim(source_platform)='')").fetchall()
             for item in existing:
@@ -139,9 +140,9 @@ class Queue:
             name=' '.join(str(row['source_name'] or '').split())[:70]
             caption=title+(' — '+name if name else '')+' #Clipes #Lives'
             self.db.execute("""INSERT OR IGNORE INTO clips
-                (id,filename,digest,score,duration,caption,created,source_name,source_platform)
-                VALUES(?,?,?,?,?,?,?,?,?)""",
-                (row['id'],row['filename'],sha,row['score'],row['duration'],caption,row['created'],name,row['source_platform']))
+                (id,filename,digest,score,duration,caption,created,source_name,source_platform,capture_accepted)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (row['id'],row['filename'],sha,row['score'],row['duration'],caption,row['created'],name,row['source_platform'],int(row.get('capture_accepted')==1)))
         self.db.commit()
         try:
             from publisher_local.hybrid_client import load_config
@@ -150,7 +151,7 @@ class Queue:
                 by_id={row['id']:row for row in rows}
                 outbox=HybridOutbox(self.home/'queue.sqlite3')
                 try:
-                    for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,source_platform,created FROM clips WHERE state IN ('REVIEW','READY')"):
+                    for clip in self.db.execute("SELECT id,filename,digest,score,duration,caption,source_name,source_platform,created,capture_accepted FROM clips WHERE state IN ('REVIEW','READY')"):
                         if outbox.has_source_candidate(clip['id']):continue
                         source_row=by_id.get(clip['id'])
                         if not source_row:continue
@@ -162,7 +163,7 @@ class Queue:
                             'source_job_id':str(source_row.get('job_id') or '')[:160],
                             'sequence_start':source_row.get('sequence_start'),
                             'sequence_connection':str(source_row.get('sequence_connection') or '')[:100],
-                            'media_consent':True}
+                            'media_consent':True,'capture_accepted':clip['capture_accepted']==1}
                         outbox.enqueue_candidate(clip['id'],clip['digest'],payload,now=time.time())
                 finally:outbox.close()
         except (OSError,sqlite3.Error,ValueError,TypeError):

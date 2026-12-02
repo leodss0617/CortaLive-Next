@@ -155,7 +155,7 @@ def _save(q,row,state,now,remote='',retry=0,attempts=None,result='',error='',usa
     # Preserve a completed first pass if the bounded complementary pass cannot improve it.
     review=q.db.execute('SELECT original_json FROM gemini_quality_pass WHERE clip_id=? AND digest=?',(row['id'],row['digest'])).fetchone()
     if review and state in ('CLEANUP','FAILED') and error not in ('CLIP_DELETED','CLIP_ALREADY_SUBMITTED'):
-        try: improved=bool(result and api.usable_for_review(json.loads(result),row['duration'],row['score']))
+        try: improved=bool(result and api.usable_for_review(json.loads(result),row['duration'],row['score'],dict(row).get('capture_accepted')==1))
         except (KeyError,TypeError,ValueError,IndexError):improved=False
         if not improved:result=review['original_json']
         if state=='FAILED' and not remote:state='DONE'
@@ -177,7 +177,7 @@ def _is_remote_proxy(q,row):
 
 def schedule_quality_pass(q,row,result,now,remote=''):
     """One additional inference per remote media digest; retain first result durably."""
-    if not isinstance(result,dict) or api.usable_for_review(result,row['duration'],row['score']):return False
+    if not isinstance(result,dict) or api.usable_for_review(result,row['duration'],row['score'],dict(row).get('capture_accepted')==1):return False
     if not _is_remote_proxy(q,row) or not _current(q,row):return False
     if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(row['id'],row['digest'])).fetchone():return False
     with q.db:

@@ -200,11 +200,11 @@ def gemini_ready_ids(q):
     if not q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():return set()
     from publisher_local.gemini_api import usable_for_review
     ready=set()
-    rows=q.db.execute("SELECT g.clip_id,g.result_json,c.score,c.duration FROM gemini_work g JOIN clips c ON c.id=g.clip_id AND c.digest=g.digest WHERE g.version='gemini-video-v1' AND g.state='DONE' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)")
+    rows=q.db.execute("SELECT g.clip_id,g.result_json,c.score,c.duration,c.capture_accepted FROM gemini_work g JOIN clips c ON c.id=g.clip_id AND c.digest=g.digest WHERE g.version='gemini-video-v1' AND g.state='DONE' AND c.state IN ('REVIEW','READY') AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id OR s.digest=c.digest)")
     for row in rows:
         try:result=json.loads(row['result_json']) if row['result_json'] else None
         except (TypeError,ValueError):result=None
-        if usable_for_review(result,row['duration'],row['score']):ready.add(row['clip_id'])
+        if usable_for_review(result,row['duration'],row['score'],row['capture_accepted']==1):ready.add(row['clip_id'])
     return ready
 
 

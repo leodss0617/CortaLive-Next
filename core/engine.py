@@ -64,9 +64,11 @@ def db():
     job_columns={row[1] for row in conn.execute('PRAGMA table_info(jobs)')}
     if 'pause_requested' not in job_columns:
         conn.execute('ALTER TABLE jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0')
+    if 'min_score' not in job_columns:conn.execute('ALTER TABLE jobs ADD COLUMN min_score INTEGER')
     from .channel_monitor import ensure_schema
     ensure_schema(conn)
     columns = {row[1] for row in conn.execute('PRAGMA table_info(clips)')}
+    if 'capture_accepted' not in columns:conn.execute('ALTER TABLE clips ADD COLUMN capture_accepted INTEGER NOT NULL DEFAULT 0')
     if 'sequence_start' not in columns:
         conn.execute('ALTER TABLE clips ADD COLUMN sequence_start REAL')
     if 'sequence_connection' not in columns:
@@ -114,13 +116,36 @@ def normalize_url(url):
     except ValueError: raise ValueError('Cole um link HTTPS válido do YouTube, Twitch, Kick ou TikTok')
 
 
-def create(url):
+def validate_min_score(value):
+    if type(value) is not int or not 0<=value<=100:raise ValueError('Escolha uma nota inteira entre 0 e 100')
+    return value
+
+
+def job_min_score(jid):
+    row=qry('SELECT j.min_score AS job_score,c.min_score AS channel_score FROM jobs j LEFT JOIN channel_streams cs ON cs.job_id=j.id LEFT JOIN channels c ON c.id=cs.channel_id WHERE j.id=? ORDER BY cs.detected_at DESC LIMIT 1',(jid,),True)
+    if row:
+        for value in (row['job_score'],row['channel_score']):
+            if type(value) is int and 0<=value<=100:return value
+    return MIN_AUTO_SCORE
+
+
+def set_min_score(kind,ident,value):
+    value=validate_min_score(value)
+    table={'jobs':'jobs','channels':'channels'}.get(kind)
+    if not table:raise ValueError('Configuração inválida')
+    if not exe('UPDATE '+table+' SET min_score=?,updated=? WHERE id=?',(value,time.time(),ident)):raise ValueError('Monitoramento não encontrado')
+    return {'ok':True,'min_score':value}
+
+
+def create(url,min_score=None):
+    if min_score is not None:validate_min_score(min_score)
     platform=normalize_url(url);j=uuid.uuid4().hex;now=time.time()
     with LOCK:
         if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")'))>=MAX_STREAMS:
             raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
         exe('INSERT INTO jobs (id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
+        if min_score is not None:exe('UPDATE jobs SET min_score=? WHERE id=?',(min_score,j))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
 
 
@@ -237,7 +262,7 @@ def restart_stopped_job(jid):
             except ValueError:continue
             if matches:raise ValueError('Este canal já é acompanhado automaticamente. Confira a aba Seguindo.')
         layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
-        new=create(old['url'])
+        new=create(old['url'],job_min_score(jid))
         if layout and layout['camera'] in ('auto','single','left','right','full'):
             set_camera(new['id'],layout['camera'])
         return {'ok':True,'id':new['id'],'state':new['state'],'already_active':False}
@@ -676,11 +701,11 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             position, connection = source_position(DATA/'sessions'/jid, files, start)
             queue.update_progress(96,'Salvando clipe e transcrição')
             phase_started=time.monotonic();_render_log(jid,'persist','start')
-            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection,capture_accepted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
                  source_meta['source_channel_id'],source_meta['source_name'],
                  source_meta['source_platform'],source_meta['source_stream_id'],
-                 source_meta['source_date'], position, connection))
+                 source_meta['source_date'], position, connection, 1))
             _render_log(jid,'persist','complete',time.monotonic()-phase_started)
             queue.update_progress(100,'Corte salvo')
             return cid
@@ -847,6 +872,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:
                 job['camera']=layout.get(job['id'],'auto')
+                job['min_score']=job_min_score(job['id'])
                 job['manual']=not bool(qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(job['id'],),True))
                 try:job['last_block_at']=(DATA/'sessions'/job['id']/'capture-timeline.json').stat().st_mtime
                 except OSError:job['last_block_at']=None
@@ -1110,7 +1136,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:return self.out(400,{'error':str(e)[:180]})
         if path.startswith('/api/publisher/'):return self.publisher_request(path,b)
         if path=='/api/channels':
-            try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
+            try:
+                return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180),validate_min_score(b.get('min_score',MIN_AUTO_SCORE))))
             except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
         match=re.fullmatch(r'/api/channels/([a-f0-9]{32})/(pause|resume|stop|remove|rename|edit)',path)
         if match:
@@ -1136,8 +1163,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.out(400,{'error':'Você precisa confirmar o uso de Codespaces'})
                 return self.out(202,cs.activate(create=b.get('create') is True))
             except Exception as ex:return self.out(409,{'error':str(ex)[:220]})
+        match=re.fullmatch(r'/api/(jobs|channels)/([a-f0-9]{32})/min-score',path)
+        if match:
+            try:return self.out(200,set_min_score(*match.groups(),b.get('min_score')))
+            except ValueError as e:return self.out(400,{'error':str(e)})
         if path=='/api/jobs':
-            try:return self.out(201,create(b.get('url')))
+            try:return self.out(201,create(b.get('url'),b.get('min_score')))
             except ValueError as e:return self.out(400,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/camera',path):
             try:return self.out(200,set_camera(path.split('/')[3],b.get('camera')))

@@ -177,16 +177,16 @@ def audio_completion(work_state,transcript):
         return False
     return work_state in ('DONE','MANUAL') or bool(clean(transcript))
 
-def gemini_caption(result,score,duration):
+def gemini_caption(result,score,duration,capture_accepted=False):
     from publisher_local.gemini_api import usable_for_review
-    if not usable_for_review(result,duration,score):return ''
+    if not usable_for_review(result,duration,score,capture_accepted):return ''
     title=result['titles'][result['best_title_index']]
     return title+'\n'+result['caption']+'\n'+' '.join(result['hashtags'])
 
 def audio_ready(q,ident,sha):
     work=None
     transcript=''
-    clip=q.db.execute('SELECT score,duration FROM clips WHERE id=? AND digest=?',(ident,sha)).fetchone()
+    clip=q.db.execute('SELECT score,duration,capture_accepted FROM clips WHERE id=? AND digest=?',(ident,sha)).fetchone()
     if not clip:return False
     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_work'").fetchone():
         row=q.db.execute('SELECT state FROM context_work WHERE clip_id=? AND digest=?',(ident,sha)).fetchone()
@@ -200,7 +200,7 @@ def audio_ready(q,ident,sha):
     if not row:return False
     try:result=json.loads(row['result_json'])
     except (TypeError,ValueError):return False
-    return bool(gemini_caption(result,clip['score'],clip['duration']))
+    return bool(gemini_caption(result,clip['score'],clip['duration'],clip['capture_accepted']==1))
 
 def audio_progress(ready,state,progress):
     if ready:return 100
@@ -253,7 +253,7 @@ def gallery_titles(data,clips):
                 if hybrid and hybrid['result_json']:
                     try:
                         result=json.loads(hybrid['result_json'])
-                        title=caption_title(gemini_caption(result,q['score'],q['duration']))
+                        title=caption_title(gemini_caption(result,q['score'],q['duration'],dict(q).get('capture_accepted')==1))
                     except (ValueError,TypeError,KeyError):title=''
             if not title:
                 text=clip.get('transcript') or ''
@@ -352,7 +352,7 @@ def listing():
     q=Queue()
     try:
         init_submissions(q.db)
-        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.caption,c.source_name,c.source_platform,
+        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.capture_accepted,c.caption,c.source_name,c.source_platform,
           coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
@@ -479,7 +479,7 @@ def listing():
                 r.update(context='visual',caption=v['title']+'\n'+v['tag']+' #Clipes #Lives',excerpt=v['evidence'])
             state=work.get(r['id'])
             ga=gemini_results.get(r['id'])
-            gemini_ok=bool(ga and ga.get('state')=='DONE' and gemini_caption(ga.get('result'),r['score'],r['duration']))
+            gemini_ok=bool(ga and ga.get('state')=='DONE' and gemini_caption(ga.get('result'),r['score'],r['duration'],r['capture_accepted']==1))
             r['gemini_ready']=gemini_ok
             r['audio_transcript_ready']=bool(clean(cached.get(r['id'],'')))
             r['gemini_review_required']=bool(ga and ga.get('state')=='DONE' and not gemini_ok)
@@ -520,7 +520,7 @@ def listing():
                     r['caption']=caption_for_series(ai_title,r.get('caption') or r.get('fallback_caption') or fallback_caption(r['source_name']))
                     r['context']='local_ai'
             if ga and ga.get('state')=='DONE' and r['context'] not in ('conservative','short_speech','visual'):
-                automatic=gemini_caption(ga.get('result'),r['score'],r['duration'])
+                automatic=gemini_caption(ga.get('result'),r['score'],r['duration'],r['capture_accepted']==1)
                 if automatic:
                     r.update(context='gemini',caption=automatic,excerpt=ga['result'].get('summary',''))
             if r['id'] in series_titles:

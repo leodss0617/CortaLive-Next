@@ -312,10 +312,10 @@ def validate_analysis(data,duration,candidate_ids=()):
  except (KeyError,TypeError,ValueError,json.JSONDecodeError): return None
 
 
-def usable_for_review(data,duration,score):
- """Gemini is an alternate analysis gate only when both existing and model scores pass."""
+def usable_for_review(data,duration,score,capture_accepted=False):
+ """Gemini is an alternate analysis gate only when capture admission and independent model quality pass."""
  try:
-  if type(score) not in (int,float) or not math.isfinite(score) or score<85:return False
+  if type(score) not in (int,float) or not math.isfinite(score) or not 0<=score<=100 or (score<85 and capture_accepted is not True):return False
   if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:return False
   if not isinstance(data,dict) or type(data.get('quality_score')) is not int or data['quality_score']<85:return False
   if data.get('cut_incomplete') is not False:return False

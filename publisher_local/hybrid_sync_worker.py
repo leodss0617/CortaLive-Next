@@ -119,7 +119,7 @@ def _persist_gallery_title(q, clip, analysis):
     """Apply an accepted VPS title only to the same unchanged generic gallery clip."""
     clip=dict(clip)
     from publisher_local.gemini_api import usable_for_review
-    if not usable_for_review(analysis,clip.get("duration",0),clip.get("score",0)):
+    if not usable_for_review(analysis,clip.get("duration",0),clip.get("score",0),clip.get("capture_accepted")==1):
         return False
     titles=analysis.get("titles")
     best=analysis.get("best_title_index")
@@ -189,7 +189,7 @@ def _fallback_source_to_final(q,outbox,event,payload,now):
         return 'HYBRID_FALLBACK_LOCAL'
     final_payload=dict(payload)
     final_payload.update({'filename':row['filename'],'score':float(row['score']),
-                          'duration':float(row['duration']),'source_name':str(row['source_name'] or '')[:70]})
+                          'duration':float(row['duration']),'capture_accepted':dict(row).get('capture_accepted')==1,'source_name':str(row['source_name'] or '')[:70]})
     outbox.enqueue_candidate(event['clip_id'],actual,final_payload,now=now)
     return 'HYBRID_SOURCE_FALLBACK_FINAL'
 

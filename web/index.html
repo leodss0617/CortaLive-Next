@@ -27,6 +27,7 @@
       <form id="startform" class="new-live">
         <div class="studio-label-row"><label for="url">Nova transmissão</label><details class="studio-help"><summary aria-label="Plataformas disponíveis" title="Plataformas disponíveis">?</summary><div class="studio-help-body">YouTube · Kick · Twitch · TikTok Live. A disponibilidade depende da plataforma.</div></details></div>
         <div class="url-form"><input type="url" id="url" required placeholder="https://kick.com/canal" autocomplete="url"><button class="primary" id="start" type="submit">▶ Iniciar</button></div>
+        <details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="startMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details>
       </form>
       <p id="formerror" class="error" role="alert"></p>
       <div class="metrics"><article><strong id="countRunning">0/3</strong><span>Lives ativas</span></article><article><strong id="countClips">0</strong><span>Cortes salvos</span></article><article><strong id="seconds">0m</strong><span>Vídeo capturado</span></article></div>
@@ -47,7 +48,7 @@
     <section id="tab-channels" class="tabpage hidden">
       <div class="section-title"><div class="studio-heading"><h2>Canais cadastrados</h2><details class="studio-help"><summary aria-label="Sobre os canais" title="Sobre os canais">?</summary><div class="studio-help-body">O motor verifica os canais sem manter esta tela aberta. A detecção depende do acesso real de cada plataforma.</div></details></div><strong id="channelCapacity">0/3 capturando</strong></div>
       <div id="channelEngineNotice" class="channel-notice">Verificando motor…</div>
-      <form id="channelForm" class="new-live channel-form"><div class="studio-label-row"><label for="channelUrl">Novo canal</label><details class="studio-help"><summary aria-label="Plataformas dos canais" title="Plataformas dos canais">?</summary><div class="studio-help-body">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</div></details></div><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div></form>
+      <form id="channelForm" class="new-live channel-form"><div class="studio-label-row"><label for="channelUrl">Novo canal</label><details class="studio-help"><summary aria-label="Plataformas dos canais" title="Plataformas dos canais">?</summary><div class="studio-help-body">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</div></details></div><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="channelMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details></form>
       <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
     </section>
     <section id="tab-publisher" class="tabpage hidden">
@@ -136,6 +137,6 @@
     </div>
   </div>
 </section>
-<script src="/app.js?v=2.8.1-restart1"></script>
+<script src="/app.js?v=2.8.1-score1"></script>
 </body>
 </html>

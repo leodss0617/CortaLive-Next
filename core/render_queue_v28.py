@@ -305,7 +305,7 @@ def _enqueue_hybrid_source(engine,clip_id,job_id,files,offset,duration,score):
             'duration':float(duration),'source_name':identity['source_name'],
             'source_platform':identity['source_platform'],'source_job_id':job_id,
             'sequence_start':position,'sequence_connection':connection,
-            'media_consent':True,
+            'media_consent':True,'capture_accepted':True,
             })
         finally:
             q.db.close()
@@ -340,11 +340,12 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
     with _guard:
         if sum(t[2][0]=='auto' for t in _heap)>=MAX_AUTO_PENDING:return lastclip
         if _current['kind']=='auto':return lastclip
+    min_score=e.job_min_score(job_id) if hasattr(e,'job_min_score') else e.MIN_AUTO_SCORE
     cursor=0.
     for i,item in enumerate(segments):
         anchor=cursor+float(item['dur'])/2
         cursor+=float(item['dur'])
-        if i in centers or item['score']<e.MIN_AUTO_SCORE or anchor<45:
+        if i in centers or item['score']<min_score or anchor<45:
             continue
         if anchor-lastclip<120:continue
         half=context.planned_half(anchor,total,segments,final=final)
