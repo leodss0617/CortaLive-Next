@@ -47,7 +47,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends caddy ffmpeg git python3 python3-numpy python3-opencv python3-pip python3-venv rsync util-linux
+apt-get install -y --no-install-recommends caddy ffmpeg git python3 python3-numpy python3-opencv opencv-data python3-pip python3-venv rsync util-linux
 
 if [[ "$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" != "3.14" ]]; then
   echo 'O Python padrão desta VPS precisa ser 3.14.' >&2
