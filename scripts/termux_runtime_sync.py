@@ -13,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 OPTIONAL_RUNTIME_FILES = frozenset({
+    "core/dynamic_layout.py", "assets/platform/Kick.com_icon_logo.png",
+    "assets/platform/Twitch_icon_2012.png", "assets/platform/Tiktok_icon.png",
     "core/heavy_work.py", "core/resource_mode.py", "core/disk_guard.py", "core/clip_series.py",
     "core/runtime_revision.txt", "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
     "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
@@ -22,6 +24,7 @@ OPTIONAL_RUNTIME_FILES = frozenset({
 RUNTIME_FILES = (
     "core/__init__.py",
     "core/clip_source.py",
+    "core/dynamic_layout.py",
     "core/runtime_revision.txt",
     "core/engine.py",
     "core/heavy_work.py",
@@ -71,6 +74,9 @@ RUNTIME_FILES = (
     "scripts/termux-boot-entry.sh",
     "assets/clipesdss_logo.png",
     "assets/brand_strip.png",
+    "assets/platform/Kick.com_icon_logo.png",
+    "assets/platform/Twitch_icon_2012.png",
+    "assets/platform/Tiktok_icon.png",
 )
 
 

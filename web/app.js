@@ -416,7 +416,7 @@ if(ACTIVE.includes(j.state)||j.state==='PAUSED'){
 }
 card.append(foot,actions);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
-const modes=[['auto','Automático'],['single','Câmera única · acompanhar rosto'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
+const modes=[['auto','Automático dinâmico (11 layouts)'],['layout_reaction','1 · Reação dividida'],['layout_solo','2 · Rosto em destaque'],['layout_gameplay','3 · Gameplay + câmera'],['layout_duo','4 · Conversa em dupla'],['layout_content','5 · Conteúdo sem câmera'],['layout_side','6 · Painéis lado a lado'],['layout_reaction_large','7 · Reação ampliada'],['layout_duo_reaction','8 · Dupla reação + conteúdo'],['layout_gameplay_dominant','9 · Gameplay dominante'],['layout_alert','10 · Alerta e conversa'],['layout_group','11 · Grupo de pessoas'],['legacy','Automático clássico'],['single','Câmera única · acompanhar rosto'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
 for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
 select.value=j.camera||'auto';select.disabled=!ACTIVE.includes(j.state);
 select.addEventListener('change',async()=>{try{await api('/api/jobs/'+j.id+'/camera','POST',{camera:select.value});notify('Enquadramento atualizado para os próximos cortes.')}catch(e){notify(e.message,true)}});

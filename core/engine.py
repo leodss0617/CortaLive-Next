@@ -195,8 +195,9 @@ def channel_monitor_loop():
 
 
 def set_camera(jid,value):
-    if value not in ('auto','single','left','right','full'):
-        raise ValueError('Escolha câmera automática, câmera única, esquerda, direita ou vídeo completo')
+    from .dynamic_layout import PREFERENCES
+    if value not in PREFERENCES:
+        raise ValueError('Escolha um enquadramento válido')
     if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
     exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
     return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
@@ -263,7 +264,8 @@ def restart_stopped_job(jid):
             if matches:raise ValueError('Este canal já é acompanhado automaticamente. Confira a aba Seguindo.')
         layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
         new=create(old['url'],job_min_score(jid))
-        if layout and layout['camera'] in ('auto','single','left','right','full'):
+        from .dynamic_layout import PREFERENCES
+        if layout and layout['camera'] in PREFERENCES:
             set_camera(new['id'],layout['camera'])
         return {'ok':True,'id':new['id'],'state':new['state'],'already_active':False}
 
@@ -575,8 +577,32 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             _render_log(jid,'framing','start')
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             mode=(layout or {}).get('camera','auto')
-            box=None;focus_tracks=[];face_track=None
-            if mode=='single':
+            box=None;focus_tracks=[];face_track=None;scene_plan=None
+            if mode=='auto' or mode.startswith('layout_'):
+                try:
+                    from . import dynamic_layout
+                    from .layout_v3 import video_size
+                    source_width,source_height=video_size(intermediate)
+                    candidates=[]
+                    # Short windows allow a changed camera position; no
+                    # clip-wide consensus requirement for the new planner.
+                    if source_width>=source_height:
+                        window=min(8,duration)
+                        for offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
+                            if cancel_event is not None and cancel_event.is_set():return None
+                            candidate=camera_for_render(files,intermediate,start+offset,window)
+                            if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.025 for c in candidates):candidates.append(candidate)
+                    scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event)
+                    render_mode='reaction' if any(sc.camera for sc in scene_plan) else 'single'
+                    box=candidates[0] if candidates else None
+                    _render_log(jid,'dynamic_layout','complete',reason=','.join(sc.mode for sc in scene_plan))
+                except InterruptedError:return None
+                except Exception as exc:
+                    scene_plan=None
+                    _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
+            if scene_plan:
+                pass
+            elif mode=='single':
                 render_mode='single'
                 from .layout_v3 import video_size
                 source_width,source_height=video_size(intermediate)
@@ -617,12 +643,26 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             title=smart_title(lines,manual)
+            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
+            parent=qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
+            source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+            if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
+                title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
             title_file=scratch/'brand-title.ass'
             brand_title=(title_file.name if render_mode=='reaction' and make_brand_title(title,duration,title_file) else None)
-            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
-                with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
-                focus_tracks=focus_tracks,duration=duration,start=start,
-                face_track=face_track,brand_title=brand_title)
+            def legacy_filters():
+                return ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
+                    with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
+                    focus_tracks=focus_tracks,duration=duration,start=start,
+                    face_track=face_track,brand_title=brand_title)
+            if scene_plan:
+                try:
+                    dynamic_layout.make_brand(ASSETS,scratch,scene_plan,source_meta['source_name'],title)
+                    filters=dynamic_layout.graph(scene_plan,source_width,source_height,subtitles=bool(lines))
+                except Exception as exc:
+                    _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
+                    scene_plan=None;filters=legacy_filters()
+            else:filters=legacy_filters()
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
@@ -634,7 +674,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
                      '-stats_period','2','-progress',str(progress),
                      '-ss',str(start),'-i',str(intermediate),'-t',str(duration),
-                     '-filter_complex',filters,'-map','[out]','-map','0:a:0?',
+                     '-filter_complex_threads','2','-filter_complex',filters,'-map','[out]','-map','0:a:0?',
                      '-r','24']
                 if hardware:
                     cmd+=['-c:v','h264_mediacodec','-pix_fmt','nv12','-b:v','1900k']
@@ -682,6 +722,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'encode','hardware_fallback',time.monotonic()-phase_started)
                 phase_started=time.monotonic();result=encode(False)
             if result in ('interrupted','cancelled'):return None
+            if scene_plan and (result!=0 or check_media(staged)<2):
+                _render_log(jid,'dynamic_layout','encode_fallback')
+                scene_plan=None;filters=legacy_filters();result=encode(False)
+            if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
                 reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
@@ -692,11 +736,6 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             text=' '.join(x[2] for x in lines).strip()
             true_duration=check_media(output)
             if true_duration<2:raise RuntimeError('Arquivo inválido')
-            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
-            parent=qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
-            source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
-            if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
-                title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
             from .clip_series import source_position
             position, connection = source_position(DATA/'sessions'/jid, files, start)
             queue.update_progress(96,'Salvando clipe e transcrição')
