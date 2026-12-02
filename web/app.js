@@ -19,6 +19,86 @@ function draftDeliveryMessage(row,paused){
  if(row.state==='PUBLISHED')return 'Publicado no TikTok.';
  return 'Entrega do rascunho ainda não confirmada. Confira o estado do envio.';
 }
+// All app-owned confirmations and input dialogs use the same accessible UI.
+let activeAppDialog=null, appDialogSerial=0;
+function finishAppDialog(value,fromHistory=false){
+ const state=activeAppDialog;if(!state)return;
+ if(!fromHistory&&state.hasHistory&&history.state?.cortaLiveDialog===state.id){
+  if(state.closing)return;state.closing=true;state.value=value;history.back();return;
+ }
+ activeAppDialog=null;state.root.classList.add('hidden');state.root.setAttribute('aria-hidden','true');
+ state.root.replaceChildren();document.body.classList.remove('app-dialog-open');
+ for(const node of state.inerted)node.inert=false;
+ if(state.trigger?.isConnected)state.trigger.focus({preventScroll:true});
+ state.resolve(state.closing?state.value:value);
+}
+function appDialog(options){
+ if(activeAppDialog)return Promise.resolve(null);
+ return new Promise(resolve=>{
+  const root=by('appDialog'),trigger=document.activeElement;
+  const state={root,trigger,resolve,id:++appDialogSerial,hasHistory:false,closing:false,inerted:[]};activeAppDialog=state;
+  const panel=el('section',null,'app-dialog-panel'+(options.danger?' app-dialog-danger':''));
+  panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-labelledby','appDialogTitle');panel.setAttribute('aria-describedby','appDialogDescription');
+  const head=el('header',null,'app-dialog-heading'),symbol=el('div',null,'app-dialog-symbol');
+  symbol.append(actionIcon(options.icon||'review'));
+  const close=btn('×','app-dialog-close',()=>finishAppDialog(null));close.setAttribute('aria-label','Fechar');
+  head.append(symbol,close);
+  const title=el('h2',options.title);title.id='appDialogTitle';
+  const desc=el('p',options.message||'');desc.id='appDialogDescription';
+  const body=el('div',null,'app-dialog-body'),actions=el('footer',null,'app-dialog-actions');
+  const cancel=btn(options.kind==='copy'?'Fechar':'Cancelar','btn',()=>finishAppDialog(null));
+  let read=()=>true,focusTarget=cancel;
+  const save=actionButton(options.danger?'trash':'check',options.ok||'Confirmar',options.danger?'btn danger':'btn primary',()=>{
+   if(state.closing)return;
+   const value=read();if(value!==undefined)finishAppDialog(value);
+  });
+  if(options.kind==='score'){
+   const display=el('output',String(options.value)+' pts','app-score-value'),slider=el('input'),number=el('input');
+   slider.type='range';slider.min='0';slider.max='100';slider.step='1';slider.value=String(options.value);slider.setAttribute('aria-label','Nota mínima');
+   number.type='number';number.min='0';number.max='100';number.step='1';number.inputMode='numeric';number.value=String(options.value);number.setAttribute('aria-label','Digite a nota mínima');
+   const line=el('div',null,'app-score-line'),limits=el('div',null,'app-score-limits'),presets=el('div',null,'app-score-presets');
+   limits.append(el('span','0 · Mais candidatos'),el('span','100 · Seletivo'));line.append(display,number);
+   const valid=()=>/^\d{1,3}$/.test(number.value)&&Number(number.value)<=100;
+   function sync(value){number.value=String(value);slider.value=String(value);display.textContent=value+' pts';save.disabled=false;}
+   slider.addEventListener('input',()=>sync(slider.value));number.addEventListener('input',()=>{save.disabled=!valid();if(valid()){slider.value=number.value;display.textContent=number.value+' pts'}else display.textContent='— pts';});
+   for(const [v,label] of [[60,'Mais clipes'],[80,'Equilibrado'],[90,'Seletivo']]){const b=btn('', 'btn app-score-preset',()=>sync(v));b.append(el('strong',String(v)),el('small',label));presets.append(b)}
+   body.append(line,slider,limits,presets,el('small','A qualidade do Gemini é avaliada separadamente.','app-dialog-hint'));
+   read=()=>valid()?Number(number.value):undefined;
+  }else if(options.kind==='text'||options.kind==='copy'){
+   const field=el(options.kind==='copy'?'textarea':'input');field.value=String(options.value??'');field.setAttribute('aria-label',options.fieldLabel||options.title);
+   field.className='app-dialog-field';
+   if(options.kind==='copy'){field.readOnly=true;field.rows=5;field.addEventListener('focus',()=>field.select());}
+   else{field.type=options.inputType||'text';field.maxLength=options.maxLength||2200;field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();save.click()}})}
+   body.append(field);read=()=>field.value;focusTarget=field;
+  }
+  if(options.kind==='copy'){actions.append(cancel)}else actions.append(cancel,save);
+  panel.append(head,title,desc,body,actions);root.replaceChildren(panel);root.classList.remove('hidden');root.setAttribute('aria-hidden','false');
+  document.body.classList.add('app-dialog-open');
+  for(const node of document.body.children){if(node!==root&&node.tagName!=='SCRIPT'&&!node.inert){node.inert=true;state.inerted.push(node)}}
+  root.onclick=e=>{if(e.target===root)finishAppDialog(null)};
+  try{history.pushState({...history.state,cortaLiveDialog:state.id},'','#dialog-'+state.id);state.hasHistory=true}catch(e){}
+  focusTarget.focus({preventScroll:true});
+  if(options.kind==='copy')focusTarget.select();
+ });
+}
+async function appConfirm(title,message,ok='Confirmar',danger=false,icon='review'){
+ return (await appDialog({title,message,ok,danger,icon}))===true;
+}
+function appInput(title,message,value,extra={}){
+ return appDialog({title,message,value,kind:'text',ok:'Salvar',icon:'edit',...extra});
+}
+function appScore(value){
+ return appDialog({title:'Nota mínima dos cortes',message:'Escolha a pontuação necessária para gerar cortes automáticos nesta live ou canal.',kind:'score',value,ok:'Salvar nota',icon:'target'});
+}
+function appDialogKeydown(e){
+ if(!activeAppDialog)return false;
+ if(e.key==='Escape'){e.preventDefault();finishAppDialog(null);return true}
+ if(e.key==='Tab'){
+  const items=Array.from(activeAppDialog.root.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea,select,a[href]'));
+  if(items.length){const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}
+ }
+ return true;
+}
 const studioOpenHelp=new Set();
 function studioHelp(label,content,key=''){
  const details=el('details',null,'studio-help'),summary=el('summary','?'),body=el('div',null,'studio-help-body');
@@ -104,7 +184,7 @@ async function pubCopyCaption(value){
  field.focus();field.select();field.setSelectionRange(0,text.length);
  let ok=false;try{ok=document.execCommand('copy')}catch(e){}finally{field.remove()}
  if(ok)notify('Descrição e hashtags copiadas.');
- else {window.prompt('Copie a descrição e cole no TikTok:',text);}
+ else {await appDialog({title:'Descrição e hashtags',message:'Selecione o texto abaixo e copie para colar no TikTok.',kind:'copy',value:text,icon:'copy'});}
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true}
@@ -228,7 +308,7 @@ async function pubApi(path,method='GET',data){
 }
 function closePublisherReview(){pubReviewVersion++;const root=by('publisherReview');root?.replaceChildren();root?.classList.add('hidden')}
 async function deleteLocalClip(id,sent=false){
- if(!confirm(sent?'Excluir o arquivo do celular e remover este item do histórico? O vídeo no TikTok será mantido.':'Excluir definitivamente o clipe do celular e da fila de publicação? Vídeos já publicados no TikTok serão mantidos.'))return false;
+ if(!await appConfirm(sent?'Excluir do celular?':'Excluir clipe?',sent?'O arquivo local e este item do histórico serão removidos. O vídeo no TikTok será mantido.':'O clipe será removido do celular e da fila de publicação. Vídeos já publicados no TikTok serão mantidos.','Excluir',true,'trash'))return false;
  try{
   const deletion=await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
   let managedCopiesRemoved=deletion.managed_gallery_copy_removed!==false;
@@ -276,7 +356,7 @@ async function openPublisherReview(row){
      if(!latest||!['REVIEW','READY'].includes(latest.state)){notify('O estado do clipe mudou. Reabra a revisão.',true);return}
      if(latest.context==='missing'){info.textContent=pubAnalysisLabel(latest);return}
      if(latest.context==='transcript_only'){info.textContent='Áudio transcrito, mas sem sugestão curta confiável. Confira a fala abaixo.';if(latest.excerpt){const details=el('details');details.open=true;details.append(el('summary','Trecho reconhecido automaticamente'),el('p',latest.excerpt,'help'));info.after(details)}refresh.remove();return}
-     if(caption.value.trim()&&!confirm('Substituir a descrição que você escreveu pela nova sugestão?'))return;
+     if(caption.value.trim()&&!await appConfirm('Substituir descrição?','O texto que você escreveu será substituído pela nova sugestão.','Substituir',false,'edit'))return;
      caption.value=latest.caption;info.textContent='Sugestão atualizada. Confira o vídeo antes de aprovar.';
      if(latest.excerpt){const details=el('details');details.append(el('summary','Ver trecho da transcrição'),el('p',latest.excerpt,'help'));info.after(details)}
      refresh.remove();
@@ -334,7 +414,7 @@ by('publisherRefresh').addEventListener('click',loadPublisher);
 by('sentRefresh').addEventListener('click',loadPublisher);
 by('publisherPause').addEventListener('click',async()=>{
  if(pubPaused===null)return;const desired=!pubPaused;
- if(!desired&&!confirm('Retomar os envios dos vídeos já aprovados?'))return;
+ if(!desired&&!await appConfirm('Retomar envios?','Os vídeos já aprovados voltarão a ser enviados conforme a fila e as autorizações existentes.','Retomar',false,'send'))return;
  by('publisherPause').disabled=true;
  try{await pubApi('/api/publisher/pause','POST',{paused:desired});await loadPublisher()}catch(e){notify(e.message,true);by('publisherPause').disabled=false}
 });
@@ -362,9 +442,9 @@ function addRenderCancel(parent,task){if(task?.kind!=='manual'||task.cancelable!
 function scoreControl(kind,item){
  const current=Number.isInteger(item.min_score)?item.min_score:86;
  const button=actionButton('target','Nota: '+current+' pts','btn',async()=>{
-  const raw=prompt('Nota mínima para cortes automáticos (0 a 100). Menor nota = mais candidatos. O filtro de qualidade do Gemini continua independente.',String(current));
+  const raw=await appScore(current);
   if(raw===null)return;
-  if(!/^\d{1,3}$/.test(raw.trim())||Number(raw)>100){notify('Informe uma nota inteira de 0 a 100.',true);return;}
+  if(!Number.isInteger(raw)||raw<0||raw>100)return;
   button.disabled=true;
   try{await api('/api/'+kind+'/'+item.id+'/min-score','POST',{min_score:Number(raw)});st.jobFingerprint='';if(by('channels'))by('channels').dataset.signature='';await refresh();notify('Nota atualizada para os próximos cortes.');}
   catch(e){notify(e.message,true)}finally{button.disabled=false}
@@ -407,12 +487,12 @@ const actions=el('div',null,'job-actions action-grid');
 if(ACTIVE.includes(j.state)||j.state==='PAUSED'){
  if(ACTIVE.includes(j.state)){const b=actionButton('mark','Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);actions.append(b)}
  if(j.manual){const paused=j.state==='PAUSED';const pause=actionButton(paused?'play':'pause',paused?'Retomar':(j.pause_requested?'Salvando pausa…':'Pausar'),'btn',async()=>{pause.disabled=true;try{await api('/api/jobs/'+j.id+'/'+(paused?'resume':'pause'),'POST',{});st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true);pause.disabled=false}});pause.disabled=!!j.pause_requested&&!paused;actions.append(pause)}
- actions.append(actionButton('stop','Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
+ actions.append(actionButton('stop','Parar','btn',async()=>{if(!await appConfirm('Parar monitoramento?','A captura desta live será encerrada. Você poderá retomá-la pelo histórico.','Parar',false,'stop'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
  if(ACTIVE.includes(j.state)||j.state==='PAUSED')actions.append(scoreControl('jobs',j));
 }else{
  if(j.manual&&j.state==='STOPPED'&&j.stop){const restart=actionButton('play','Retomar monitoramento','btn primary',async()=>{restart.disabled=true;try{const result=await api('/api/jobs/'+j.id+'/restart','POST',{});notify(result.already_active?'Esta live já está sendo monitorada.':'Procurando a live novamente…');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}finally{restart.disabled=false}});actions.append(restart)}
  if(j.manual&&j.state==='STOPPED')actions.append(scoreControl('jobs',j));
- actions.append(actionButton('trash','Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
+ actions.append(actionButton('trash','Excluir histórico','btn danger',async()=>{if(!await appConfirm('Excluir histórico?','Somente este monitoramento será removido do histórico. Os clipes já salvos serão mantidos.','Excluir histórico',true,'trash'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
 }
 card.append(foot,actions);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
@@ -499,8 +579,8 @@ function formatVideoTime(value){if(!Number.isFinite(value)||value<0)return'0:00'
 function syncClipPlayer(){const v=by('clipPlayerVideo');if(!v)return;by('clipPlayerTime').textContent=formatVideoTime(v.currentTime)+' / '+formatVideoTime(v.duration);by('clipPlayerSeek').value=String(v.duration?100*v.currentTime/v.duration:0)}
 by('clipPlayerClose').addEventListener('click',()=>closeClipPlayer());
 by('clipPlayer').addEventListener('click',e=>{if(e.target===by('clipPlayer'))closeClipPlayer()});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&st.drawerOpen){e.preventDefault();closeDrawer()}else if(e.key==='Escape'&&st.clipPlayerOpen){e.preventDefault();closeClipPlayer()}});
-window.addEventListener('popstate',()=>{if(st.drawerOpen)closeDrawer(true);if(st.clipPlayerOpen)closeClipPlayer(true)});
+document.addEventListener('keydown',e=>{if(appDialogKeydown(e))return;if(e.key==='Escape'&&st.drawerOpen){e.preventDefault();closeDrawer()}else if(e.key==='Escape'&&st.clipPlayerOpen){e.preventDefault();closeClipPlayer()}});
+window.addEventListener('popstate',()=>{if(activeAppDialog){finishAppDialog(null,true);return}if(st.drawerOpen)closeDrawer(true);if(st.clipPlayerOpen)closeClipPlayer(true)});
 by('clipPlayerPlay').addEventListener('click',()=>{const v=by('clipPlayerVideo');if(v.paused){const p=v.play();if(p&&p.catch)p.catch(()=>clipPlayerStatus('Não foi possível iniciar o vídeo.',true))}else v.pause()});
 by('clipPlayerBack').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.currentTime=Math.max(0,(v.currentTime||0)-10)});
 by('clipPlayerForward').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.currentTime=Math.min(v.duration||Infinity,(v.currentTime||0)+10)});
@@ -559,7 +639,7 @@ function appendClipCard(root,c,partLabel,storyClips=null){
   const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));metrics.append(el('span','Pontuação '+Math.round(Number(c.score)||0),'clip-score'));info.append(metrics,studioHelp('Informações do clipe',c.transcript?'Com transcrição':'Sem transcrição','clip:'+c.id));
   const act=el('div',null,'actions clip-actions action-grid');const dl=actionLabel(el('a',null,'btn'),'download','Baixar');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
   act.append(actionButton('share','Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
-  act.append(actionButton('edit','Renomear','btn',async()=>{const title=prompt('Novo título do clipe:',c.suggested_title||c.title);if(title===null)return;try{await api('/api/clips/'+c.id+'/rename','POST',{title:title.trim()});st.clipFingerprint='';notify('Título atualizado.');await refresh()}catch(e){notify(e.message,true)}}));
+  act.append(actionButton('edit','Renomear','btn',async()=>{const title=await appInput('Renomear clipe','Digite o novo título.',c.suggested_title||c.title,{maxLength:90});if(title===null)return;try{await api('/api/clips/'+c.id+'/rename','POST',{title:title.trim()});st.clipFingerprint='';notify('Título atualizado.');await refresh()}catch(e){notify(e.message,true)}}));
   act.append(actionButton('trash','Excluir','btn danger',async()=>{await deleteLocalClip(c.id)}));info.append(act);card.append(info);root.append(card);observeClipThumbnail(preview,c.id)
 }
 
@@ -569,7 +649,7 @@ function renderChannels(data){
  const sig=JSON.stringify(channels.map(c=>[c.id,c.display_name,c.state,c.last_checked,c.last_live_at,c.capture_seconds,c.clip_count,c.enabled,c.error,c.min_score]));if(root.dataset.signature===sig)return;root.dataset.signature=sig;root.replaceChildren();if(!channels.length){root.append(el('div','Cadastre um canal para o motor acompanhar as próximas transmissões.','empty'));return}
  const labels={WAITING:'Aguardando',LIVE:'Ao vivo',QUEUED:'Em fila',CONNECTING:'Conectando',CAPTURING:'Gravando',RECONNECTING:'Reconectando',ANALYZING:'Analisando',RENDERING:'Gerando cortes',PAUSED:'Pausado',ERROR:'Erro'};
  for(const c of channels){const card=el('article',null,'channel-card'),head=el('div',null,'channel-head');head.append(el('strong',c.display_name));head.append(el('span',labels[c.state]||c.state,'state '+(c.state||'')));card.append(head);if(c.state==='WAITING')card.append(el('p','Aguardando o início da live','channel-waiting'));if(c.state==='RECONNECTING')card.append(el('p','Verificando conexão. Nova tentativa automática','channel-waiting')); card.append(el('p',c.platform.toUpperCase()+' · '+(c.clip_count||0)+' clipe(s)','channel-meta'));const detail=el('div');detail.append(el('p',c.url,'channel-url'),el('p','Última verificação: '+(c.last_checked?new Date(c.last_checked*1000).toLocaleString():'ainda não verificado'),'channel-meta'),el('p','Última live: '+(c.last_live_at?new Date(c.last_live_at*1000).toLocaleString():'nenhuma detectada')+' · '+fmt(c.capture_seconds||0)+' capturados','channel-meta'));card.append(studioHelp('Detalhes do canal',detail,'channel:'+c.id));if(c.error)card.append(el('p',c.error,'error'));
- const actions=el('div',null,'channel-actions action-grid');actions.append(scoreControl('channels',c));if(c.enabled){actions.append(actionButton('pause','Pausar','btn',()=>channelAction(c,'pause')));if(['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'].includes(c.state))actions.append(actionButton('stop','Parar captura','btn',()=>channelAction(c,'stop')))}else actions.append(actionButton('play','Retomar','btn',()=>channelAction(c,'resume')));actions.append(actionButton('edit','Renomear','btn',async()=>{const name=prompt('Nome do canal:',c.display_name);if(name===null)return;try{await api('/api/channels/'+c.id+'/rename','POST',{name});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('link','Editar URL','btn',async()=>{const url=prompt('Novo endereço (canal pausado e sem captura):',c.url);if(url===null)return;try{await api('/api/channels/'+c.id+'/edit','POST',{url});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('trash','Remover','btn danger',async()=>{if(!confirm('Remover o monitoramento deste canal? Clipes e histórico serão mantidos.'))return;try{await api('/api/channels/'+c.id+'/remove','POST',{confirm:true});await refresh()}catch(e){notify(e.message,true)}}));card.append(actions);root.append(card)}
+ const actions=el('div',null,'channel-actions action-grid');actions.append(scoreControl('channels',c));if(c.enabled){actions.append(actionButton('pause','Pausar','btn',()=>channelAction(c,'pause')));if(['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'].includes(c.state))actions.append(actionButton('stop','Parar captura','btn',()=>channelAction(c,'stop')))}else actions.append(actionButton('play','Retomar','btn',()=>channelAction(c,'resume')));actions.append(actionButton('edit','Renomear','btn',async()=>{const name=await appInput('Renomear canal','Digite o nome que será exibido na lista.',c.display_name,{maxLength:100});if(name===null)return;try{await api('/api/channels/'+c.id+'/rename','POST',{name});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('link','Editar URL','btn',async()=>{const url=await appInput('Editar URL','O canal precisa estar pausado e sem captura.',c.url,{inputType:'url',icon:'link'});if(url===null)return;try{await api('/api/channels/'+c.id+'/edit','POST',{url});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('trash','Remover','btn danger',async()=>{if(!await appConfirm('Remover canal?','O monitoramento automático será removido. Clipes e histórico serão mantidos.','Remover',true,'trash'))return;try{await api('/api/channels/'+c.id+'/remove','POST',{confirm:true});await refresh()}catch(e){notify(e.message,true)}}));card.append(actions);root.append(card)}
 }
 async function channelAction(channel,action){try{await api('/api/channels/'+channel.id+'/'+action,'POST',{});notify(action==='stop'?'Captura encerrando; esta live não será reiniciada.':'Estado do canal atualizado.');await refresh()}catch(e){notify(e.message,true)}}
 by('channelForm').addEventListener('submit',async e=>{e.preventDefault();const input=by('channelUrl');try{const result=await api('/api/channels','POST',{url:input.value.trim(),min_score:Number(by('channelMinScore').value)});input.value='';notify('Canal cadastrado: '+result.display_name);await refresh()}catch(err){notify(err.message,true)}});
@@ -784,7 +864,7 @@ by('geminiModel').addEventListener('change',loadGeminiQuotaFields);
 by('geminiKey').addEventListener('input',()=>{by('geminiRpm').value='';by('geminiTpm').value='';by('geminiRpd').value='';by('geminiQuotaConfirmed').checked=false});
 by('geminiSave').addEventListener('click',async()=>{try{const result=await pubApi('/api/publisher/gemini/settings','POST',geminiPayload());by('geminiKey').value='';notify('Configuração salva localmente. A chave não é exibida novamente.');await loadGeminiSettings()}catch(e){notify(e.message,true)}});
 by('geminiTest').addEventListener('click',async()=>{try{await pubApi('/api/publisher/gemini/settings','POST',geminiPayload());by('geminiKey').value='';const result=await pubApi('/api/publisher/gemini/test','POST',{});by('geminiState').textContent=result.message+(result.models?.length?' Modelos listados: '+result.models.join(', ')+'.':'')+(result.error_code?' Código: '+result.error_code+(result.error_reason?' · motivo: '+result.error_reason:'')+'.':'')}catch(e){by('geminiState').textContent='Verificação de listModels não concluída: '+e.message}});
-by('geminiRemove').addEventListener('click',async()=>{if(!confirm('Remover a chave Gemini armazenada neste aparelho?'))return;try{await pubApi('/api/publisher/gemini/settings','POST',{remove_key:true});by('geminiKey').value='';by('geminiEnabled').checked=false;notify('Chave removida.');await loadGeminiSettings()}catch(e){notify(e.message,true)}});
+by('geminiRemove').addEventListener('click',async()=>{if(!await appConfirm('Remover chave Gemini?','A chave armazenada neste aparelho será removida.','Remover chave',true,'trash'))return;try{await pubApi('/api/publisher/gemini/settings','POST',{remove_key:true});by('geminiKey').value='';by('geminiEnabled').checked=false;notify('Chave removida.');await loadGeminiSettings()}catch(e){notify(e.message,true)}});
 by('resourceModeEnabled').addEventListener('change',saveResourceMode);
 by('resourceSafeOptimization').addEventListener('change',saveResourceMode);
 by('settingsMotors').addEventListener('click',()=>{if(window.CortaLiveAndroid?.openSettings)window.CortaLiveAndroid.openSettings();else notify('A seleção de motores está disponível no aplicativo Android.')});
