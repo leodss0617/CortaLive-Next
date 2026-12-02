@@ -258,3 +258,15 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 .hybrid-detail-body{margin-top:8px;font-weight:400;line-height:1.5}
 .hybrid-detail-body p{margin:0 0 8px}
 .hybrid-detail-body .btn{margin-top:5px;max-width:100%;white-space:normal}
+
+/* Unified compact two-column action layout. */
+.action-grid,.job-actions,.channel-actions.action-grid,.player-actions.action-grid,.clip .clip-actions.action-grid,.clip-player-extras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;align-items:stretch;min-width:0}
+.job-actions{margin-top:9px}.jobfoot .stats{margin-right:0}.jobfoot{justify-content:space-between}
+.action-grid>.icon-action,.clip-player-extras>.icon-action{width:100%;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal;line-height:1.2;text-align:center;padding:9px 6px;min-height:39px;font-size:12px}
+.icon-action{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+.action-icon{width:17px;height:17px;flex:0 0 17px;vertical-align:middle}.action-label{min-width:0;overflow-wrap:anywhere}
+.publisher-metric .action-icon{margin:0 auto;color:#bdaaff}.draft-delivery-note{font-size:12px;color:var(--muted);line-height:1.5;margin:0;padding:8px;border:1px solid var(--edge);border-radius:8px}
+.action-grid>.icon-action[hidden],.clip-player-extras>.icon-action[hidden]{display:none}
+@media(max-width:420px){.action-grid>.icon-action,.clip-player-extras>.icon-action{font-size:11px}.clip .clip-actions.action-grid>.icon-action{font-size:10px;gap:4px;padding:7px 4px}.clip-actions .action-icon{width:14px;height:14px;flex-basis:14px}}
+
+.action-grid>.icon-action:last-child:nth-child(odd),.clip-player-extras>.icon-action:last-child:nth-child(odd){grid-column:1/-1}

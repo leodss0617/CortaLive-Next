@@ -6,6 +6,19 @@ const STATUS={QUEUED:'Na fila',CONNECTING:'Conectando',RECONNECTING:'Reconectand
 const fmt=x=>Math.floor((x||0)/60)+'m '+Math.round((x||0)%60)+'s';
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined&&text!==null)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(title,cls,handler)=>{const e=el('button',title,cls);e.type='button';e.addEventListener('click',handler);return e};
+// Small monochrome SVGs keep action meaning consistent on every Android font.
+const ACTION_PATHS={mark:'M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-3-5.5 3 1-6.2L3 9.6l6.2-.9z',pause:'M8 5v14M16 5v14',stop:'M6 6h12v12H6z',play:'M8 5l12 7-12 7z',target:'M12 2v4m0 12v4M2 12h4m12 0h4M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z',trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',share:'M12 16V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2',edit:'M4 16l12-12 4 4L8 20H4zM13 7l4 4',link:'M10 7h-3a5 5 0 0 0 0 10h3m4-10h3a5 5 0 0 1 0 10h-3M8 12h8',copy:'M8 8h12v13H8zM16 8V3H3v13h5',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',check:'M4 12l5 5L20 6',send:'M3 3l18 9-18 9 4-9zM7 12h14',review:'M5 3h14v18H5zM8 8h8m-8 4h8m-8 4h5',external:'M13 3h8v8m0-8L10 14M10 5H4v15h15v-6',expand:'M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6',volume:'M3 9v6h4l5 4V5L7 9zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',mute:'M3 9v6h4l5 4V5L7 9zM16 9l6 6m0-6-6 6'};
+function actionIcon(name){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');svg.setAttribute('class','action-icon');path.setAttribute('d',ACTION_PATHS[name]||ACTION_PATHS.review);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');svg.append(path);return svg;}
+function actionLabel(node,icon,label){node.classList.add('icon-action');if(node.dataset.actionIcon===icon&&node.dataset.actionLabel===label)return node;node.dataset.actionIcon=icon;node.dataset.actionLabel=label;node.replaceChildren(actionIcon(icon),el('span',label,'action-label'));return node;}
+function actionButton(icon,label,cls,handler){return actionLabel(btn(label,cls,handler),icon,label);}
+function draftDeliveryMessage(row,paused){
+ if(row.delivery_mode!=='draft')return '';
+ if(row.state==='DRAFT')return 'Rascunho entregue. Abra TikTok → Caixa de entrada e procure a notificação para concluir a edição e publicação.';
+ if(row.state==='QUEUED')return paused?'Aguardando envio: envios pausados. Ainda não existe rascunho no TikTok.':'Aguardando a vez na fila. Ainda não existe rascunho confirmado no TikTok.';
+ if(row.state==='SUBMITTED')return 'Envio iniciado. Aguardando confirmação de entrega do rascunho.';
+ if(row.state==='PUBLISHED')return 'Publicado no TikTok.';
+ return 'Entrega do rascunho ainda não confirmada. Confira o estado do envio.';
+}
 const studioOpenHelp=new Set();
 function studioHelp(label,content,key=''){
  const details=el('details',null,'studio-help'),summary=el('summary','?'),body=el('div',null,'studio-help-body');
@@ -17,8 +30,8 @@ function studioHelp(label,content,key=''){
 }
 function publisherMetrics(counts){
  const metrics=by('publisherCounts');metrics.replaceChildren();
- for(const [label,n] of [['Revisão',(counts.REVIEW||0)+(counts.READY||0)],['Na fila',counts.QUEUED||0],['Enviados',(counts.SUBMITTED||0)+(counts.DRAFT||0)],['Publicados',counts.PUBLISHED||0]]){
-  const tile=el('div',null,'publisher-metric');tile.append(el('strong',String(n)),el('small',label));metrics.append(tile);
+ for(const [label,n,icon] of [['Revisão',(counts.REVIEW||0)+(counts.READY||0),'review'],['Na fila',counts.QUEUED||0,'clock'],['Enviados',(counts.SUBMITTED||0)+(counts.DRAFT||0),'send'],['Publicados',counts.PUBLISHED||0,'check']]){
+  const tile=el('div',null,'publisher-metric');tile.append(actionIcon(icon),el('strong',String(n)),el('small',label));metrics.append(tile);
  }
 }
 const notify=(message,isError=false)=>{const toast=by('toast');toast.textContent=message;toast.classList.toggle('error-toast',isError);toast.classList.remove('hidden');setTimeout(()=>toast.classList.add('hidden'),3800)};
@@ -153,7 +166,7 @@ function pubRenderRows(){
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
  const pool=pubRows.filter(r=>sent?['PUBLISHED','DRAFT'].includes(r.state):!['PUBLISHED','DRAFT'].includes(r.state));
  const rows=pubFilterRows(pool,filter,streamer);
- const signature=JSON.stringify([sent,filter,streamer,rows]);
+ const signature=JSON.stringify([sent,filter,streamer,pubPaused,rows]);
  if(signature===pubSignature)return;
  pubSignature=signature;
  if(pubThumbObserver)pubThumbObserver.disconnect();
@@ -184,7 +197,8 @@ function pubRenderRows(){
    const state=el('small',pubPending(row)?(pubCanSchedule(row)?(row.analysis_state==='MANUAL'?'Descrição requer revisão':'Pronto para revisão'):''):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
    info.append(heading,description);if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
-   if(pubCanSchedule(row))card.append(btn('Revisar e agendar','primary',()=>openPublisherReview(row)));
+   const actions=el('div',null,'publisher-actions action-grid');
+   if(pubCanSchedule(row))actions.append(actionButton('review','Revisar e agendar','primary',()=>openPublisherReview(row)));
    else if(pubPending(row)&&row.gemini_review_required&&row.gemini_analysis?.result){
     const result=row.gemini_analysis.result,details=el('div');
     details.append(el('p','Sugestões geradas pela IA. Confira o vídeo; ainda não estão aprovadas para publicação.'));
@@ -193,10 +207,10 @@ function pubRenderRows(){
     if(Array.isArray(result.hashtags))details.append(el('p',result.hashtags.join(' ')));
     card.append(studioHelp('Sugestões Gemini',details,'gemini-review:'+row.id));
    }
-   if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'));if(row.caption)card.append(btn('Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));if(row.state==='DRAFT')card.append(el('small','Abra Caixa de entrada no TikTok para editar e publicar. ','help'));}
-   if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=el('a','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';card.append(a)}}catch(e){}}
-   if(!['HOLD','SUBMITTED'].includes(row.state))card.append(btn(sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
-   list.append(card);
+   if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'),el('p',draftDeliveryMessage(row,pubPaused),'draft-delivery-note'));if(row.caption)actions.append(actionButton('copy','Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));}
+   if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=actionLabel(el('a',null,'btn'),'external','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';actions.append(a)}}catch(e){}}
+   if(!['HOLD','SUBMITTED'].includes(row.state))actions.append(actionButton('trash',sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
+   if(actions.childElementCount)card.append(actions);list.append(card);
  }
  if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado ou rascunho entregue salvo.':'Nenhum clipe neste filtro.','empty'));
 }
@@ -231,7 +245,7 @@ async function loadPublisher(){
   pubPaused=d.paused;by('publisherNotice').textContent=(pubPaused?'Envios pausados':'Envios habilitados')+' · '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
   const c=d.counts||{};
   publisherMetrics(c);
-  by('publisherPause').textContent=pubPaused?'Retomar envios aprovados':'Pausar envios';by('publisherPause').disabled=false;
+  actionLabel(by('publisherPause'),pubPaused?'play':'pause',pubPaused?'Retomar envios aprovados':'Pausar envios');by('publisherPause').disabled=false;
   pubRows=Array.isArray(d.clips)?d.clips:[];pubUpdateStreamers();pubRenderRows();
  }catch(e){by('publisherNotice').textContent=e.message;by('publisherPause').disabled=true;by('publisherList').replaceChildren();by('sentList').replaceChildren(el('p',e.message,'empty'));pubRows=[];pubSignature='';by('publisherCounts').textContent='';closePublisherReview()}
  finally{pubLoading=false}
@@ -347,7 +361,7 @@ async function cancelManualRender(taskId,button){if(!taskId)return;if(button)but
 function addRenderCancel(parent,task){if(task?.kind!=='manual'||task.cancelable!==true||!task.task_id)return;parent.append(btn('Cancelar edição','btn danger render-cancel',e=>cancelManualRender(task.task_id,e.currentTarget)))}
 function scoreControl(kind,item){
  const current=Number.isInteger(item.min_score)?item.min_score:86;
- const button=btn('Nota mínima: '+current+' pts','btn',async()=>{
+ const button=actionButton('target','Nota: '+current+' pts','btn',async()=>{
   const raw=prompt('Nota mínima para cortes automáticos (0 a 100). Menor nota = mais candidatos. O filtro de qualidade do Gemini continua independente.',String(current));
   if(raw===null)return;
   if(!/^\d{1,3}$/.test(raw.trim())||Number(raw)>100){notify('Informe uma nota inteira de 0 a 100.',true);return;}
@@ -389,16 +403,18 @@ if(marks.length){
  const done=marks.filter(m=>m.status==='done').length;
  foot.append(el('span','★ '+done+' pronta(s) · '+(waiting+processing)+' na fila','tag'));
 }
-if(ACTIVE.includes(j.state)||j.state==='PAUSED'||(j.manual&&j.state==='STOPPED'))foot.append(scoreControl('jobs',j));
+const actions=el('div',null,'job-actions action-grid');
 if(ACTIVE.includes(j.state)||j.state==='PAUSED'){
- if(ACTIVE.includes(j.state)){const b=btn('★ Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);foot.append(b)}
- if(j.manual){const paused=j.state==='PAUSED';const pause=btn(paused?'Retomar monitoramento':(j.pause_requested?'Salvando pausa…':'Pausar monitoramento'),'btn',async()=>{pause.disabled=true;try{await api('/api/jobs/'+j.id+'/'+(paused?'resume':'pause'),'POST',{});st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true);pause.disabled=false}});pause.disabled=!!j.pause_requested&&!paused;foot.append(pause)}
- foot.append(btn('Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
+ if(ACTIVE.includes(j.state)){const b=actionButton('mark','Marcar 1:30','btn marker',()=>mark(j));b.disabled=!canMark(j);actions.append(b)}
+ if(j.manual){const paused=j.state==='PAUSED';const pause=actionButton(paused?'play':'pause',paused?'Retomar':(j.pause_requested?'Salvando pausa…':'Pausar'),'btn',async()=>{pause.disabled=true;try{await api('/api/jobs/'+j.id+'/'+(paused?'resume':'pause'),'POST',{});st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true);pause.disabled=false}});pause.disabled=!!j.pause_requested&&!paused;actions.append(pause)}
+ actions.append(actionButton('stop','Parar','btn',async()=>{if(!confirm('Encerrar este monitoramento?'))return;try{await api('/api/jobs/'+j.id+'/stop','POST',{});await refresh()}catch(e){notify(e.message,true)}}));
+ if(ACTIVE.includes(j.state)||j.state==='PAUSED')actions.append(scoreControl('jobs',j));
 }else{
- if(j.manual&&j.state==='STOPPED'&&j.stop){const restart=btn('Retomar monitoramento','btn primary',async()=>{restart.disabled=true;try{const result=await api('/api/jobs/'+j.id+'/restart','POST',{});notify(result.already_active?'Esta live já está sendo monitorada.':'Procurando a live novamente…');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}finally{restart.disabled=false}});foot.append(restart)}
- foot.append(btn('Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
+ if(j.manual&&j.state==='STOPPED'&&j.stop){const restart=actionButton('play','Retomar monitoramento','btn primary',async()=>{restart.disabled=true;try{const result=await api('/api/jobs/'+j.id+'/restart','POST',{});notify(result.already_active?'Esta live já está sendo monitorada.':'Procurando a live novamente…');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}finally{restart.disabled=false}});actions.append(restart)}
+ if(j.manual&&j.state==='STOPPED')actions.append(scoreControl('jobs',j));
+ actions.append(actionButton('trash','Excluir histórico','btn danger',async()=>{if(!confirm('Excluir este monitoramento do histórico? Os clipes salvos serão mantidos.'))return;try{await api('/api/jobs/'+j.id+'/delete','POST',{});notify('Monitoramento excluído. Clipes preservados.');st.jobFingerprint='';await refresh()}catch(e){notify(e.message,true)}}));
 }
-card.append(foot);
+card.append(foot,actions);
 const layout=el('div',null,'layout-choice'),lbl=el('span','Enquadramento dos próximos cortes: ','layout-label'),select=el('select',null,'layout-select');
 const modes=[['auto','Automático'],['single','Câmera única · acompanhar rosto'],['left','Janela inteira à esquerda'],['right','Janela inteira à direita'],['full','Vídeo completo']];
 for(const [value,text] of modes){const option=el('option',text);option.value=value;select.append(option)}
@@ -445,14 +461,14 @@ function renderPreviews(data){const jobs=(data.jobs||[]).filter(j=>j.state==='PA
 const root=by('livegrid');const existing=Array.from(root.querySelectorAll('[data-live-job]')).map(x=>x.dataset.liveJob);const ids=jobs.map(j=>j.id);
 if(existing.join('|')!==ids.join('|')){root.replaceChildren();if(!jobs.length){root.append(el('div','Inicie uma transmissão em Monitorar para assisti-la aqui.','empty'));return}
 for(const j of jobs){const c=el('article',null,'livecard');c.dataset.liveJob=j.id;const head=el('div',null,'livehead');head.append(el('strong',compactName(j.url)));head.append(el('span',STATUS[j.state]||j.state,'state '+j.state));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em “Assistir aqui” para abrir o player.','player-empty');holder.append(initial);c.append(holder);
-const actions=el('div',null,'player-actions'),embed=liveEmbed(j);
-const play=btn('▶ Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
-play.disabled=!embed;actions.append(play);actions.append(btn('⤢ Paisagem / HD','btn',()=>openLandscape(holder,embed)));
-const external=el('a','↗ Abrir na plataforma','btn');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
-const markbtn=btn('★ Marcar 1:30','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);const monitorToggle=btn('Pausar monitoramento','btn',()=>{});monitorToggle.dataset.monitorToggle=j.id;actions.append(monitorToggle);c.append(actions);
+const actions=el('div',null,'player-actions action-grid'),embed=liveEmbed(j);
+const play=actionButton('play','Assistir aqui','btn',()=>{if(!embed){notify('Esta plataforma não disponibilizou player incorporável; abra a live na plataforma.',true);return}holder.replaceChildren();let iframe=el('iframe');iframe.setAttribute('title','Live de '+compactName(j.url));iframe.setAttribute('allow','autoplay; encrypted-media; picture-in-picture; fullscreen');iframe.setAttribute('allowfullscreen','true');iframe.referrerPolicy='strict-origin-when-cross-origin';iframe.src=embed;holder.append(iframe);st.openedPreviews.add(j.id)});
+play.disabled=!embed;actions.append(play);actions.append(actionButton('expand','Paisagem / HD','btn',()=>openLandscape(holder,embed)));
+const external=actionLabel(el('a',null,'btn'),'external','Abrir na plataforma');external.href=j.url;external.target='_blank';external.rel='noopener noreferrer';actions.append(external);
+const markbtn=actionButton('mark','Marcar 1:30','btn marker',()=>mark(j));markbtn.dataset.markJob=j.id;actions.append(markbtn);const monitorToggle=actionButton('pause','Pausar','btn',()=>{});monitorToggle.dataset.monitorToggle=j.id;actions.append(monitorToggle);c.append(actions);
 const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c)
 }}
-for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const badge=box.querySelector('.livehead .state');if(badge){badge.textContent=j.state==='CAPTURING'?'● Gravando':(STATUS[j.state]||j.state);badge.className='state '+j.state}const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados'+(j.last_block_at?' · Último bloco: '+new Date(j.last_block_at*1000).toLocaleTimeString():'');const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j);const toggle=box.querySelector('[data-monitor-toggle]');if(toggle){toggle.hidden=!j.manual;toggle.disabled=!j.manual;toggle.textContent=j.state==='PAUSED'?'Retomar monitoramento':(j.pause_requested?'Salvando pausa…':'Pausar monitoramento');toggle.disabled=!j.manual||!!j.pause_requested;toggle.onclick=async()=>{try{await api('/api/jobs/'+j.id+'/'+(j.state==='PAUSED'?'resume':'pause'),'POST',{});await refresh()}catch(e){notify(e.message,true)}}}}
+for(const j of jobs){const box=root.querySelector('[data-live-job="'+j.id+'"]');if(!box)continue;const badge=box.querySelector('.livehead .state');if(badge){badge.textContent=j.state==='CAPTURING'?'● Gravando':(STATUS[j.state]||j.state);badge.className='state '+j.state}const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados'+(j.last_block_at?' · Último bloco: '+new Date(j.last_block_at*1000).toLocaleTimeString():'');const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j);const toggle=box.querySelector('[data-monitor-toggle]');if(toggle){toggle.hidden=!j.manual;toggle.disabled=!j.manual;actionLabel(toggle,j.state==='PAUSED'?'play':'pause',j.state==='PAUSED'?'Retomar':(j.pause_requested?'Salvando pausa…':'Pausar'));toggle.disabled=!j.manual||!!j.pause_requested;toggle.onclick=async()=>{try{await api('/api/jobs/'+j.id+'/'+(j.state==='PAUSED'?'resume':'pause'),'POST',{});await refresh()}catch(e){notify(e.message,true)}}}}
 }
 function clipPlayerStatus(message,error=false){const status=by('clipPlayerStatus');if(status){status.textContent=message||'';status.classList.toggle('error',!!error)}}
 function closeClipPlayer(fromHistory=false){
@@ -472,7 +488,7 @@ function openClipPlayer(clip,button,storyClips=null){
  const modal=by('clipPlayer'),video=by('clipPlayerVideo'),url='/api/clips/'+clip.id+'/video';
  by('clipPlayerTitle').textContent=clip.series_title||clip.suggested_title||clip.title;by('clipPlayerOrigin').textContent=clipSourceName(clip)+' · '+clipPlatformName(clip)+(clip.source_date?(' · '+new Date(Number(clip.source_date)*1000).toLocaleDateString()):'');st.currentClip=clip;if(!continuing)st.clipPlayerTrigger=button||null;
  video.pause();video.removeAttribute('src');video.removeAttribute('poster');if(pubThumbs.has(clip.id))video.poster=pubThumbs.get(clip.id);video.controls=true;video.playsInline=true;video.preload='metadata';video.muted=false;
- by('clipPlayerTime').textContent='0:00 / '+formatVideoTime(Number(clip.duration)||0);by('clipPlayerSeek').value='0';by('clipPlayerVolume').textContent='🔊';clipPlayerStatus('Carregando vídeo…');
+ by('clipPlayerTime').textContent='0:00 / '+formatVideoTime(Number(clip.duration)||0);by('clipPlayerSeek').value='0';actionLabel(by('clipPlayerVolume'),'volume','Som');clipPlayerStatus('Carregando vídeo…');
  modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');
  if(!st.clipPlayerHistory){history.pushState({cortaLiveClipPlayer:true},'','#corte-'+clip.id);st.clipPlayerHistory=true}
  video.src=url;
@@ -489,7 +505,8 @@ by('clipPlayerPlay').addEventListener('click',()=>{const v=by('clipPlayerVideo')
 by('clipPlayerBack').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.currentTime=Math.max(0,(v.currentTime||0)-10)});
 by('clipPlayerForward').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.currentTime=Math.min(v.duration||Infinity,(v.currentTime||0)+10)});
 by('clipPlayerSeek').addEventListener('input',e=>{const v=by('clipPlayerVideo');if(v.duration)v.currentTime=v.duration*Number(e.target.value)/100});
-by('clipPlayerVolume').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.muted=!v.muted;by('clipPlayerVolume').textContent=v.muted?'🔇':'🔊'});
+by('clipPlayerVolume').addEventListener('click',()=>{const v=by('clipPlayerVideo');v.muted=!v.muted;actionLabel(by('clipPlayerVolume'),v.muted?'mute':'volume',v.muted?'Sem som':'Som')});
+for(const [id,icon,label] of [['clipPlayerFullscreen','expand','Tela cheia'],['clipPlayerShare','share','Compartilhar'],['clipPlayerDownload','download','Baixar'],['clipPlayerDelete','trash','Excluir']]){const item=by(id);if(item)actionLabel(item,icon,label)}
 by('clipPlayerShare').addEventListener('click',()=>{const c=st.currentClip;if(!c)return;if(window.CortaLiveAndroid?.shareClip){try{window.CortaLiveAndroid.shareClip(c.id)}catch(e){notify('Não foi possível compartilhar o MP4.',true)}return}if(navigator.share){navigator.share({title:c.title,text:(c.source_name||'Origem não identificada')+' · CortaLive',url:location.origin+'/api/clips/'+c.id+'/video'}).catch(()=>notify('Compartilhamento cancelado ou indisponível.'))}else notify('O compartilhamento nativo não está disponível neste navegador.',true)});
 by('clipPlayerDownload').addEventListener('click',()=>{const c=st.currentClip;if(!c)return;if(window.CortaLiveAndroid?.downloadClip){try{window.CortaLiveAndroid.downloadClip(c.id)}catch(e){notify('Não foi possível baixar o MP4.',true)}return}const a=el('a');a.href='/api/clips/'+c.id+'/video';a.download='CortaLive-'+c.id+'.mp4';a.click()});
 by('clipPlayerDelete').addEventListener('click',async()=>{const c=st.currentClip;if(!c)return;if(await deleteLocalClip(c.id)){closeClipPlayer();st.currentClip=null;}});
@@ -540,10 +557,10 @@ function appendClipCard(root,c,partLabel,storyClips=null){
   const info=el('div',null,'clip-info');if(partLabel)info.append(el('strong',partLabel,'clip-platform'));info.append(el('strong',clipSourceName(c),'clip-streamer'));info.append(el('h3',String(c.series_title||c.suggested_title||c.title||'Corte sem título'),'clip-title'));
   const origin=el('div',null,'clip-origin');origin.append(el('span',clipPlatformName(c),'clip-platform'));origin.append(el('time',clipDate(c),'clip-date'));info.append(origin);
   const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));metrics.append(el('span','Pontuação '+Math.round(Number(c.score)||0),'clip-score'));info.append(metrics,studioHelp('Informações do clipe',c.transcript?'Com transcrição':'Sem transcrição','clip:'+c.id));
-  const act=el('div',null,'actions clip-actions');const dl=el('a','↓ Baixar','btn');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
-  act.append(btn('Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
-  act.append(btn('Renomear','btn',async()=>{const title=prompt('Novo título do clipe:',c.suggested_title||c.title);if(title===null)return;try{await api('/api/clips/'+c.id+'/rename','POST',{title:title.trim()});st.clipFingerprint='';notify('Título atualizado.');await refresh()}catch(e){notify(e.message,true)}}));
-  act.append(btn('Excluir','btn danger',async()=>{await deleteLocalClip(c.id)}));info.append(act);card.append(info);root.append(card);observeClipThumbnail(preview,c.id)
+  const act=el('div',null,'actions clip-actions action-grid');const dl=actionLabel(el('a',null,'btn'),'download','Baixar');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
+  act.append(actionButton('share','Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
+  act.append(actionButton('edit','Renomear','btn',async()=>{const title=prompt('Novo título do clipe:',c.suggested_title||c.title);if(title===null)return;try{await api('/api/clips/'+c.id+'/rename','POST',{title:title.trim()});st.clipFingerprint='';notify('Título atualizado.');await refresh()}catch(e){notify(e.message,true)}}));
+  act.append(actionButton('trash','Excluir','btn danger',async()=>{await deleteLocalClip(c.id)}));info.append(act);card.append(info);root.append(card);observeClipThumbnail(preview,c.id)
 }
 
 function renderChannels(data){
@@ -552,7 +569,7 @@ function renderChannels(data){
  const sig=JSON.stringify(channels.map(c=>[c.id,c.display_name,c.state,c.last_checked,c.last_live_at,c.capture_seconds,c.clip_count,c.enabled,c.error,c.min_score]));if(root.dataset.signature===sig)return;root.dataset.signature=sig;root.replaceChildren();if(!channels.length){root.append(el('div','Cadastre um canal para o motor acompanhar as próximas transmissões.','empty'));return}
  const labels={WAITING:'Aguardando',LIVE:'Ao vivo',QUEUED:'Em fila',CONNECTING:'Conectando',CAPTURING:'Gravando',RECONNECTING:'Reconectando',ANALYZING:'Analisando',RENDERING:'Gerando cortes',PAUSED:'Pausado',ERROR:'Erro'};
  for(const c of channels){const card=el('article',null,'channel-card'),head=el('div',null,'channel-head');head.append(el('strong',c.display_name));head.append(el('span',labels[c.state]||c.state,'state '+(c.state||'')));card.append(head);if(c.state==='WAITING')card.append(el('p','Aguardando o início da live','channel-waiting'));if(c.state==='RECONNECTING')card.append(el('p','Verificando conexão. Nova tentativa automática','channel-waiting')); card.append(el('p',c.platform.toUpperCase()+' · '+(c.clip_count||0)+' clipe(s)','channel-meta'));const detail=el('div');detail.append(el('p',c.url,'channel-url'),el('p','Última verificação: '+(c.last_checked?new Date(c.last_checked*1000).toLocaleString():'ainda não verificado'),'channel-meta'),el('p','Última live: '+(c.last_live_at?new Date(c.last_live_at*1000).toLocaleString():'nenhuma detectada')+' · '+fmt(c.capture_seconds||0)+' capturados','channel-meta'));card.append(studioHelp('Detalhes do canal',detail,'channel:'+c.id));if(c.error)card.append(el('p',c.error,'error'));
- const actions=el('div',null,'channel-actions');actions.append(scoreControl('channels',c));if(c.enabled){actions.append(btn('Pausar','btn',()=>channelAction(c,'pause')));if(['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'].includes(c.state))actions.append(btn('Parar captura','btn',()=>channelAction(c,'stop')))}else actions.append(btn('Retomar','btn',()=>channelAction(c,'resume')));actions.append(btn('Renomear','btn',async()=>{const name=prompt('Nome do canal:',c.display_name);if(name===null)return;try{await api('/api/channels/'+c.id+'/rename','POST',{name});await refresh()}catch(e){notify(e.message,true)}}));actions.append(btn('Editar URL','btn',async()=>{const url=prompt('Novo endereço (canal pausado e sem captura):',c.url);if(url===null)return;try{await api('/api/channels/'+c.id+'/edit','POST',{url});await refresh()}catch(e){notify(e.message,true)}}));actions.append(btn('Remover','btn danger',async()=>{if(!confirm('Remover o monitoramento deste canal? Clipes e histórico serão mantidos.'))return;try{await api('/api/channels/'+c.id+'/remove','POST',{confirm:true});await refresh()}catch(e){notify(e.message,true)}}));card.append(actions);root.append(card)}
+ const actions=el('div',null,'channel-actions action-grid');actions.append(scoreControl('channels',c));if(c.enabled){actions.append(actionButton('pause','Pausar','btn',()=>channelAction(c,'pause')));if(['QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING'].includes(c.state))actions.append(actionButton('stop','Parar captura','btn',()=>channelAction(c,'stop')))}else actions.append(actionButton('play','Retomar','btn',()=>channelAction(c,'resume')));actions.append(actionButton('edit','Renomear','btn',async()=>{const name=prompt('Nome do canal:',c.display_name);if(name===null)return;try{await api('/api/channels/'+c.id+'/rename','POST',{name});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('link','Editar URL','btn',async()=>{const url=prompt('Novo endereço (canal pausado e sem captura):',c.url);if(url===null)return;try{await api('/api/channels/'+c.id+'/edit','POST',{url});await refresh()}catch(e){notify(e.message,true)}}));actions.append(actionButton('trash','Remover','btn danger',async()=>{if(!confirm('Remover o monitoramento deste canal? Clipes e histórico serão mantidos.'))return;try{await api('/api/channels/'+c.id+'/remove','POST',{confirm:true});await refresh()}catch(e){notify(e.message,true)}}));card.append(actions);root.append(card)}
 }
 async function channelAction(channel,action){try{await api('/api/channels/'+channel.id+'/'+action,'POST',{});notify(action==='stop'?'Captura encerrando; esta live não será reiniciada.':'Estado do canal atualizado.');await refresh()}catch(e){notify(e.message,true)}}
 by('channelForm').addEventListener('submit',async e=>{e.preventDefault();const input=by('channelUrl');try{const result=await api('/api/channels','POST',{url:input.value.trim(),min_score:Number(by('channelMinScore').value)});input.value='';notify('Canal cadastrado: '+result.display_name);await refresh()}catch(err){notify(err.message,true)}});
