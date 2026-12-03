@@ -290,29 +290,67 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
     for w,h in ((.42,.42),(.34,.34),(.28,.28),(.22,.22)):
         for x in (.004,1-w-.004):
             for y in (.004,1-h-.004):candidates.append((x,y,w,h))
+    stack=np.stack(frames).astype('float32')
+    dx=np.median(np.abs(np.diff(stack,axis=2)),axis=0)
+    dy=np.median(np.abs(np.diff(stack,axis=1)),axis=0)
+    def refine(c):
+        x,y,w,h=c;x0,y0=round(x*640),round(y*360);x1,y1=round((x+w)*640),round((y+h)*360)
+        # Border coordinates can be off by 10-20 px in a Gemini/legacy proposal.
+        # Snap only near a genuine persistent rectangular edge; never infer a box
+        # from a circular HUD.
+        def peak(indices,fn):
+            return max(indices,key=fn,default=None)
+        if x0<35:x0=0
+        if y0<25:y0=0
+        if x1>605:x1=640
+        if y1>335:y1=360
+        if x0==0 and 50<x1<310:
+            k=peak(range(max(32,x1-20),min(320,x1+20)),lambda k:float(dx[y0+8:y1-8,k].mean()))
+            if k is not None:x1=k+1
+        elif x1==640 and 330<x0<590:
+            k=peak(range(max(320,x0-20),min(608,x0+20)),lambda k:float(dx[y0+8:y1-8,k].mean()))
+            if k is not None:x0=k+1
+        if y0==0 and 32<y1<190:
+            k=peak(range(max(24,y1-15),min(200,y1+15)),lambda k:float(dy[k,x0+8:x1-8].mean()))
+            if k is not None:y1=k+1
+        elif y1==360 and 170<y0<328:
+            k=peak(range(max(160,y0-15),min(336,y0+15)),lambda k:float(dy[k,x0+8:x1-8].mean()))
+            if k is not None:y0=k+1
+        return (x0/640,y0/360,(x1-x0)/640,(y1-y0)/360)
     tested=[];rank=[]
-    for c in candidates:
+    for proposal in candidates:
+        if proposal[2]*640<30 or proposal[3]*360<25:continue
+        c=refine(proposal)
         if any(max(abs(a-b) for a,b in zip(c,t))<.025 for t in tested):continue
         tested.append(c)
         x,y,w,h=c
         if w*h>.23 or not .07<=w<=.48 or not .08<=h<=.50:continue
-        x0,y0=int(x*640),int(y*360);x1,y1=min(640,round((x+w)*640)),min(360,round((y+h)*360))
+        x0,y0=round(x*640),round(y*360);x1,y1=min(640,round((x+w)*640)),min(360,round((y+h)*360))
         if min(x1-x0,y1-y0)<20:continue
         hits=[];edges=0
         for f in frames:
-            roi=f[y0:y1,x0:x1];z=cv2.resize(roi,None,fx=1.5,fy=1.5)
-            boxes=detector.detectMultiScale(cv2.equalizeHist(z),1.12,5,minSize=(25,25))
-            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.18 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.18]
+            roi=f[y0:y1,x0:x1];z=cv2.resize(roi,None,fx=2,fy=2)
+            boxes=detector.detectMultiScale(cv2.equalizeHist(z),1.1,3,minSize=(30,30))
+            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.075 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.13]
             if eligible:hits.append(max(eligible,key=lambda b:b[2]*b[3]))
             edges+=int(_edge_present(f,c))
-        if len(hits)<max(3,math.ceil(len(frames)*.43)):continue
-        if edges<2:continue
+        sides=[]
+        if x0>5:sides.append(float(dx[y0+8:y1-8,x0-1].mean()))
+        if x1<635:sides.append(float(dx[y0+8:y1-8,x1-1].mean()))
+        if y0>5:sides.append(float(dy[y0-1,x0+8:x1-8].mean()))
+        if y1<355:sides.append(float(dy[y1-1,x0+8:x1-8].mean()))
+        strength=sorted(sides,reverse=True)[1] if len(sides)>1 else 0
+        # Strong persistent rectangular borders allow a profile/occlusion
+        # case with two detections; weak geometry needs repeated evidence.
+        if strength>=15 and len(hits)>=2:pass
+        elif len(hits)>=max(3,math.ceil(len(frames)*.43)) and edges>=2:pass
+        else:continue
         # A static map/HUD must not count as a camera. Genuine webcam pixels change.
         crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
         movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
         if movement<5:continue
         # Prefer full inset, with border evidence and enough space around the face.
-        score=len(hits)*5+edges*1.6+min(movement,28)*.08+w*h*12
+        score=len(hits)*5+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*1.1
         rank.append((score,c))
     if not rank:return []
     rank.sort(reverse=True)
