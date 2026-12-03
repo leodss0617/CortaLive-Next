@@ -285,6 +285,39 @@ def find_faces(gray,detector,profile=None,neighbors=4):
                 if not any(abs(x+w/2-a-c/2)<max(w,c)*.65 and abs(y+h/2-b-d/2)<max(h,d)*.65 for a,b,c,d in raw):raw.append((x,y,w,h))
     return raw
 
+def local_face_motion(frames,i,box):
+    """Motion in a fixed face ROI, minus global brightness changes.
+    This is temporal evidence, not proof of liveness or identity."""
+    import numpy as np
+    h,w=frames.shape[1:];x,y,bw,bh=box
+    l=max(0,round(x+bw*.16));r=min(w,round(x+bw*.84))
+    t=max(0,round(y+bh*.15));b=min(h,round(y+bh*.85))
+    if r-l<8 or b-t<8:return 0.
+    ref=frames[i,t:b,l:r].astype('float32');scores=[]
+    for j in (i-2,i-1,i+1,i+2):
+        if not 0<=j<len(frames):continue
+        delta=frames[j,t:b,l:r].astype('float32')-ref
+        delta-=np.median(delta)
+        scores.append(float(np.mean(np.abs(delta)>12)))
+    return max(scores,default=0.)
+
+
+def context_camera_policy(advice,duration):
+    # A face seen in the reacted video cannot establish a webcam. Explicit
+    # full-screen/absent-camera advice vetoes invented inset geometry.
+    solo=sum(a['end']-a['start'] for a in advice if a['mode']=='solo' and not a['camera'] and a['confidence']>=.90)
+    absent=sum(a['end']-a['start'] for a in advice if a['mode']=='content' and not a['camera'] and a['confidence']>=.93)
+    known=[tuple(a['camera']) for a in advice if a['camera'] and a['mode'] in ('reaction','group','reaction_large','content') and a['confidence']>=.90]
+    return solo>=duration*.65 or absent>=duration*.80,known
+
+
+def same_camera(a,b):
+    # Overlap rather than matching any face anywhere in the source.
+    x,y,w,h=a;u,v,r,s=b
+    inter=max(0,min(x+w,u+r)-max(x,u))*max(0,min(y+h,v+s)-max(y,v))
+    return inter/max(1e-9,w*h+r*s-inter)>=.40
+
+
 def track_subject(source,start,duration,region=(),cancel_event=None):
     """Sample the original video in order; follow face and body motion through short occlusions.
     Return smoothed horizontal focus keyframes. No facial identity recognition.
@@ -321,6 +354,10 @@ def track_subject(source,start,duration,region=(),cancel_event=None):
         faces=find_faces(z,detector,None,4)
         if not faces:faces=find_faces(z,detector,profile,4)
         faces=[(a/ratio,b/ratio,c/ratio,d/ratio) for a,b,c,d in faces if c/z.shape[1]>.065 and d/z.shape[0]>.08]
+        # Reject fixed portraits and decorative objects, even when the face
+        # detector returns high confidence. Stationary real people are bridged
+        # by previously established live anchors, not replaced by another face.
+        faces=[f for f in faces if local_face_motion(crops,i,f)>=.065]
         if not faces:observations.append(None);continue
         moving=[]
         for a,b,c,d in faces:
@@ -352,7 +389,7 @@ def track_subject(source,start,duration,region=(),cancel_event=None):
             choices=[]
             for j in range(1,num):
                 a,b,c,d,area=stats[j];cx=centers[j][0]/rw
-                if .008*rw*rh<=area<=.60*rw*rh and d>=rh*.18:
+                if .008*rw*rh<=area<=.60*rw*rh and d>=rh*.18 and abs(cx-current)<.32:
                     region_pixels=labels[b:b+d,a:a+c]==j
                     evidence=motion[b:b+d,a:a+c][region_pixels]
                     if evidence.size:
@@ -438,8 +475,8 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         if y1<355:sides.append(float(dy[y1-1,x0+8:x1-8].mean()))
         strength=sorted(sides,reverse=True)[1] if len(sides)>1 else 0
         if strength<7:continue
-        hits=[];patches=[];edges=0
-        for f in frames:
+        hits=[];patches=[];motion_hits=0;edges=0
+        for fi,f in enumerate(frames):
             roi=f[y0:y1,x0:x1];scale=3 if strength>=13 else 2;z=cv2.resize(roi,None,fx=scale,fy=scale)
             boxes=find_faces(z,detector,None,3)
             if not len(boxes):boxes=find_faces(z,detector,profile,2 if strength>=13 else 3)
@@ -447,6 +484,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
             if eligible:
                 hit=max(eligible,key=lambda b:b[2]*b[3]);hits.append(hit)
                 a,b,fw,fh=hit;patch=z[b:b+fh,a:a+fw]
+                if local_face_motion(stack,fi,(x0+a/scale,y0+b/scale,fw/scale,fh/scale))>=.08:motion_hits+=1
                 if patch.size:patches.append(cv2.resize(patch,(32,32)).astype('float32'))
             edges+=int(_edge_present(f,c))
         # Strong persistent rectangular borders allow a profile/occlusion
@@ -460,7 +498,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         if movement<3:continue
         # A moving scene around a static printed photo is not a live webcam.
         facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
-        if facial_motion<3:continue
+        if facial_motion<3 or motion_hits<2:continue
         # Prefer full inset, with border evidence and enough space around the face.
         score=len(hits)*5+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*1.1
         rank.append((score,c))
@@ -485,8 +523,20 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     preference=normalize_preference(preference)
     base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
     advice=validate_context(context,duration) if preference=='auto' else []
-    base_candidates=verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
+    veto,known=context_camera_policy(advice,duration)
+    base_candidates=[] if veto else verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
+    if known:base_candidates=[c for c in base_candidates if any(same_camera(c,k) for k in known)]
     recovered=base_candidates[0] if base_candidates else ()
+    full_track=None
+    if preference in ('auto','layout_solo') and (not recovered or veto):
+        full_track=track_subject(source,start,duration,cancel_event=cancel_event)
+        focus,coverage,single=full_track
+        # A confirmed webcam takes priority over a larger face in the content.
+        # Without one, only a stable scene with temporal evidence gets a solo crop.
+        if focus and coverage>=.12 and single and not recovered:
+            cap.release()
+            return [Scene(0,duration,'solo',focus=focus)]
+
 
     deadline=time.monotonic()+85
     try:
@@ -499,6 +549,10 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             if time.monotonic()>deadline:break
             hint=next((a for a in advice if a['start']<=t<a['end']),None)
             candidates=list(base_candidates)
+            if hint and not hint['camera'] and hint['mode']=='solo' and hint['confidence']>=.90:
+                candidates=[]
+                last_cam=();misses=0
+            scene_recovered=candidates[0] if candidates else ()
 
             cap.set(cv2.CAP_PROP_POS_MSEC,(start+max(0,t))*1000)
             ok,frame=cap.read()
@@ -537,10 +591,12 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             else:misses+=1
             # A persistent detected webcam rectangle can survive short facial occlusion.
             if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
-            if not cam and recovered and (_edge_present(gray,recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'])):cam=recovered
+            if not cam and scene_recovered and (_edge_present(gray,scene_recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'] and same_camera(scene_recovered,hint['camera']))):cam=scene_recovered
 
             # Prominent faces or faces inside confirmed webcam rectangles only.
-            faces=tuple(f for f in faces if f[2]>=.075 or any(_inside(f,c) for c in candidates))
+            faces=tuple(f for f in faces if _inside(f,cam)) if cam else ()
+            # Without a validated webcam, only the temporal full-scene track
+            # can establish a subject. Never zoom into a single raw face hit.
             if w<h*0.76:cam=()
             motion=np.abs(gray.astype('float32')-previous) if previous is not None and previous.shape==gray.shape else np.zeros_like(gray,dtype='float32')
             previous=gray.astype('float32')
@@ -580,12 +636,12 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     # Stable full-screen studio conversation: keep the subject even when the
     # face is hidden, and do not switch to letterboxed landscape.
     if not recovered and preference in ('auto','layout_solo') and not any(sc.camera for sc in plan):
-        focus,coverage,single_studio=track_subject(source,start,duration,cancel_event=cancel_event)
+        focus,coverage,single_studio=full_track if full_track is not None else track_subject(source,start,duration,cancel_event=cancel_event)
         if focus and coverage>=.12:
             # A dense face track supplies the continuity missing in sparse scene samples.
             if single_studio or (preference=='layout_solo' and not any(sc.camera for sc in plan)):
                 return [Scene(0,duration,'solo',focus=focus)]
-        if focus:
+        if focus and single_studio:
             plan=[replace(sc,focus=tuple((max(0,t-sc.start),x) for t,x in focus if sc.start<=t<=sc.end)) for sc in plan]
     # For verified webcam panels, follow its participant within the actual inset.
     # Sparse samples already include its face positions, so no extra decode.

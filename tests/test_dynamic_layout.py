@@ -47,6 +47,23 @@ class DynamicTests(unittest.TestCase):
         self.assertIn('force_original_aspect_ratio=increase',g)
         self.assertNotIn('force_original_aspect_ratio=decrease',g)
         self.assertEqual(d.choose_mode(((.42,.25,.09,.18),),()),'solo')
+    def test_static_portrait_and_global_light_not_live_motion(self):
+        import numpy as np
+        f=np.zeros((5,80,120),dtype=np.uint8)
+        f[:,10:40,10:40]=np.arange(30,dtype=np.uint8)[None,None,:]+80
+        for i in range(5):
+            f[i]=f[i]+i*4
+        self.assertEqual(d.local_face_motion(f,2,(10,10,30,30)),0)
+        f[3,16:33,16:33]=200
+        self.assertGreater(d.local_face_motion(f,2,(10,10,30,30)),.08)
+    def test_camera_role_not_largest_face(self):
+        solo=[dict(start=0,end=90,mode='solo',camera=[],confidence=.96)]
+        self.assertEqual(d.context_camera_policy(solo,90),(True,[]))
+        react=[dict(start=0,end=90,mode='reaction',camera=[0,.1,.36,.32],confidence=.95)]
+        veto,known=d.context_camera_policy(react,90)
+        self.assertFalse(veto)
+        self.assertTrue(d.same_camera(known[0],(.01,.11,.35,.31)))
+        self.assertFalse(d.same_camera(known[0],(.60,.1,.36,.32)))
     def test_graph_all_modes_with_real_encode(self):
         root=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as td:
