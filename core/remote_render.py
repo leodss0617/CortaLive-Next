@@ -1,0 +1,268 @@
+"""One optional VPS render slot. Original quality, authenticated media transfer.
+
+A remote result is temporary and never registered in the VPS publishing gallery.
+Only the originating engine commits the clip ID, with the original source manifest.
+"""
+from __future__ import annotations
+import base64,contextlib,hashlib,hmac,json,math,os,re,shutil,signal,subprocess,sys,threading,time
+from pathlib import Path
+from urllib.request import Request,HTTPRedirectHandler,build_opener
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):return None
+_opener=build_opener(NoRedirect())
+
+MAX_SOURCE=256*1024*1024
+MAX_RESULT=256*1024*1024
+TTL=1800
+ID=re.compile(r'[a-f0-9]{32}')
+SHA=re.compile(r'[a-f0-9]{64}')
+_slot=threading.Lock()
+ROOT=Path(__file__).resolve().parent.parent
+
+def write_json(p,d):
+    p=Path(p);tmp=p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(d,ensure_ascii=False,allow_nan=False),encoding='utf8')
+    os.replace(tmp,p)
+
+def read_json(p):
+    try:return json.loads(Path(p).read_text(encoding='utf8'))
+    except (OSError,ValueError):return {}
+
+def digest(p):
+    with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+def enabled(engine):
+    return (engine.DATA/'remote-render.enabled').is_file()
+
+def validated(meta):
+    if not isinstance(meta,dict):raise ValueError('Metadados inválidos')
+    cid=meta.get('id');sha=meta.get('sha256')
+    if not isinstance(cid,str) or not ID.fullmatch(cid) or not isinstance(sha,str) or not SHA.fullmatch(sha):raise ValueError('Identidade inválida')
+    for k,lo,hi in (('duration',5,300),('offset',0,120),('score',0,100)):
+        x=meta.get(k)
+        if type(x) not in (float,int) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError('Janela inválida')
+    name=meta.get('source_name','')
+    if not isinstance(name,str) or len(name)>70 or any(ord(c)<32 for c in name):raise ValueError('Nome inválido')
+    platform=meta.get('platform')
+    if platform not in ('kick','twitch','youtube','tiktok'):raise ValueError('Plataforma inválida')
+    from .dynamic_layout import normalize_preference,validate_context
+    return {k:meta[k] for k in ('id','sha256','duration','offset','score','platform')}|{'source_name':name,'camera':normalize_preference(str(meta.get('camera','auto'))[:40]),'context':validate_context(meta.get('context'),meta['duration'])}
+
+def folder(engine,cid):
+    if not ID.fullmatch(str(cid)):raise ValueError('ID inválido')
+    root=engine.DATA/'remote-renders'
+    root.mkdir(mode=0o700,exist_ok=True)
+    p=root/cid
+    if root.is_symlink() or p.is_symlink():raise ValueError('Diretório inválido')
+    return p
+
+def cleanup(engine):
+    root=engine.DATA/'remote-renders'
+    if not root.is_dir():return
+    for p in root.iterdir():
+        if p.is_symlink() or not p.is_dir() or not ID.fullmatch(p.name):continue
+        if time.time()-p.stat().st_mtime>TTL:shutil.rmtree(p)
+
+def status(engine,cid):
+    p=folder(engine,cid);s=read_json(p/'status.json')
+    if s.get('state') in ('UPLOADING','RENDERING') and not _slot.locked():return {'state':'FAILED','note':'Motor reiniciado'}
+    return s or {'state':'MISSING'}
+
+def allowed(handler,engine):
+    return (enabled(engine) and handler.headers.get('X-CortaLive-Hybrid-Protocol')=='1'
+        and hmac.compare_digest(handler.headers.get('Authorization',''),'Bearer '+engine.KEY))
+
+def handle_get(handler,engine,path):
+    if path=='/api/hybrid/render-slot':
+        if not allowed(handler,engine):return handler.out(403,{'error':'Renderização remota indisponível'})
+        from .heavy_work import available_ram_kb
+        from . import render_queue_v28 as q
+        busy=_slot.locked() or bool(q.snapshot()['current']['kind'])
+        return handler.out(200,{'enabled':True,'available':not busy and (available_ram_kb() or 0)>=640*1024 and shutil.disk_usage(engine.DATA).free>=2*1024**3 and engine.RESOURCE_MODE.admit_work()})
+    match=re.fullmatch(r'/api/hybrid/render/([a-f0-9]{32})(/video)?',path)
+    if not match:return handler.out(404,{'error':'Rota inválida'})
+    if not allowed(handler,engine):return handler.out(403,{'error':'Renderização remota indisponível'})
+    cid=match.group(1);s=status(engine,cid)
+    if match.group(2):
+        p=folder(engine,cid)/'result.mp4'
+        if s.get('state')!='DONE' or p.is_symlink() or not p.is_file():return handler.out(404,{'error':'Vídeo indisponível'})
+        return handler.servefile(p,'video/mp4')
+    return handler.out(200,s)
+
+def handle_post(handler,engine,path):
+    match=re.fullmatch(r'/api/hybrid/render/([a-f0-9]{32})',path)
+    if not match:return handler.out(404,{'error':'Rota inválida'})
+    if not allowed(handler,engine) or handler.headers.get('X-CortaLive-Media-Consent')!='yes':
+        return handler.out(403,{'error':'Renderização remota indisponível'})
+    try:
+        cid=match.group(1);size=int(handler.headers.get('Content-Length','0'))
+        raw=handler.headers.get('X-CortaLive-Render-Metadata','')
+        if len(raw)>12000 or not 1<=size<=MAX_SOURCE:raise ValueError('Mídia fora do limite')
+        meta=validated(json.loads(base64.urlsafe_b64decode(raw)))
+        if meta['id']!=cid:raise ValueError('Identidade inválida')
+        p=folder(engine,cid)
+        old=status(engine,cid)
+        if old.get('state')=='DONE':
+            if any(read_json(p/'meta.json').get(k)!=meta[k] for k in ('sha256','duration','offset','camera')):return handler.out(409,{'error':'ID já utilizado'})
+            return handler.out(200,old)
+    except (ValueError,TypeError,OSError,KeyError):return handler.out(400,{'error':'Pedido inválido'})
+    if not _slot.acquire(False):return handler.out(503,{'error':'Vaga remota ocupada'})
+    launched=False
+    try:
+        from .heavy_work import available_ram_kb
+        from . import render_queue_v28 as q
+        if q.snapshot()['current']['kind'] or (available_ram_kb() or 0)<640*1024 or shutil.disk_usage(engine.DATA).free<2*1024**3:
+            return handler.out(503,{'error':'Recursos indisponíveis'})
+        cleanup(engine)
+        if p.exists():shutil.rmtree(p)
+        p.mkdir(mode=0o700)
+        write_json(p/'meta.json',meta);write_json(p/'status.json',{'state':'UPLOADING','progress':0})
+        handler.connection.settimeout(30)
+        remain=size;sha=hashlib.sha256()
+        with (p/'source.mkv').open('xb') as f:
+            while remain:
+                block=handler.rfile.read(min(remain,256*1024))
+                if not block:raise ValueError('Upload incompleto')
+                f.write(block);sha.update(block);remain-=len(block)
+        if not hmac.compare_digest(sha.hexdigest(),meta['sha256']):raise ValueError('Hash inválido')
+        write_json(p/'status.json',{'state':'RENDERING','progress':1,'note':'Preparando VPS'})
+        threading.Thread(target=run_remote,args=(engine,p),daemon=True,name='remote-render-slot').start();launched=True
+        return handler.out(202,{'state':'RENDERING','progress':1})
+    except (OSError,ValueError):
+        if p.is_dir():write_json(p/'status.json',{'state':'FAILED','note':'Upload inválido'})
+        return handler.out(400,{'error':'Upload inválido'})
+    finally:
+        if not launched:_slot.release()
+
+def run_remote(engine,p):
+    from .heavy_work import heavy_work_slot
+    proc=None
+    try:
+        with heavy_work_slot(engine.DATA/'heavy-work.lock',blocking=False,min_available_kb=640*1024,resource_mode=engine.RESOURCE_MODE):
+            env=dict(os.environ,CORTALIVE_DATA=str(p/'isolated'),CORTALIVE_PUBLISHER_HOME=str(p/'isolated'/'publisher'))
+            proc=subprocess.Popen([sys.executable,'-B','-m','core.remote_render',str(p)],cwd=ROOT,env=env,start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:code=proc.wait(timeout=1200)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid,signal.SIGKILL);proc.wait();raise RuntimeError('Tempo limite')
+            if code or read_json(p/'status.json').get('state')!='DONE':raise RuntimeError('Renderização remota falhou')
+    except Exception:
+        write_json(p/'status.json',{'state':'FAILED','note':'Renderização remota indisponível'})
+    finally:
+        (p/'source.mkv').unlink(missing_ok=True)
+        shutil.rmtree(p/'isolated',ignore_errors=True)
+        _slot.release()
+
+def child(p):
+    from . import engine,render_queue_v28 as q
+    from .dynamic_layout import validate_context
+    meta=validated(read_json(p/'meta.json'));cid=meta['id']
+    # No capture or publication service is started in the isolated render process.
+    urls={'kick':'https://kick.com/remote','twitch':'https://twitch.tv/remote','youtube':'https://youtube.com/@remote','tiktok':'https://tiktok.com/@remote/live'}
+    job=engine.create(urls[meta['platform']]);jid=job['id'];now=time.time()
+    engine.exe('INSERT INTO channel_streams(id,channel_id,channel_key,channel_name,platform,channel_url,stream_id,detected_at,job_id,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',(cid,cid,cid,meta['source_name'],meta['platform'],urls[meta['platform']],cid,now,jid,now))
+    engine.exe('UPDATE layouts SET camera=? WHERE job_id=?',(meta['camera'],jid))
+    # Local media only: duration and timestamp validation before rendering.
+    src=p/'source.mkv'
+    actual=engine.check_media(src)
+    if not math.isfinite(actual) or actual>450 or actual<meta['offset']+meta['duration']-.5:raise ValueError('Duração original inválida')
+    def progress(percent,note=''):
+        write_json(p/'status.json',{'state':'RENDERING','progress':min(99,max(0,int(percent))),'note':str(note)[:100]})
+    q.update_progress=progress
+    result=engine.render_clip(jid,[src],meta['score'],offset=meta['offset'],seconds=meta['duration'],clip_id=cid,semantic_override=meta['context'])
+    if result!=cid:raise RuntimeError('Renderização incompleta')
+    row=engine.qry('SELECT * FROM clips WHERE id=?',(cid,),True)
+    media=engine.DATA/'clips'/row['filename']
+    if not 0<media.stat().st_size<=MAX_RESULT or abs(row['duration']-meta['duration'])>.6:raise ValueError('Duração final inválida')
+    os.replace(media,p/'result.mp4')
+    write_json(p/'status.json',{'state':'DONE','progress':100,'sha256':digest(p/'result.mp4'),'size':(p/'result.mp4').stat().st_size,'duration':row['duration'],'title':row['title'],'transcript':row['transcript']})
+
+def client_config():
+    from publisher_local.hybrid_client import load_config
+    cfg=load_config(Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local'))))
+    return cfg if cfg.get('enabled') and cfg.get('media_consent') else None
+
+def request(cfg,path,data=None,headers=None):
+    h={'Authorization':'Bearer '+cfg['token'],'X-CortaLive-Hybrid-Protocol':'1','X-CortaLive-Media-Consent':'yes'}
+    h.update(headers or {})
+    return _opener.open(Request(cfg['endpoint']+path,data=data,headers=h),timeout=45)
+
+def json_request(cfg,path,data=None,headers=None):
+    with request(cfg,path,data,headers) as r:
+        return json.loads(r.read(65536))
+
+def available(cfg):
+    try:return json_request(cfg,'/api/hybrid/render-slot').get('available') is True
+    except Exception:return False
+
+def offload(engine,task,cfg,progress):
+    """Return True only after the origin has validated and committed the result."""
+    _,jid,cid,files,offset,duration,score=task
+    if shutil.disk_usage(engine.DATA).free<MAX_SOURCE+MAX_RESULT+128*1024**2:return False
+    root=engine.DATA/'remote-outgoing';root.mkdir(mode=0o700,exist_ok=True)
+    p=root/cid;p.mkdir(mode=0o700,exist_ok=True)
+    try:
+        parent=engine.qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
+        if not parent or parent['platform'] not in ('kick','twitch','youtube','tiktok'):return False
+        from .clip_source import resolve_clip_source
+        from .clip_series import source_position
+        from .dynamic_layout import read_source_context
+        stream=engine.qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
+        source=resolve_clip_source(stream,parent['url'],parent['platform'])
+        camera=engine.qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True) or {}
+        originals=[]
+        for f in files:
+            f=Path(f);st=f.stat()
+            if f.is_symlink() or not f.resolve().is_relative_to((engine.DATA/'sessions'/jid).resolve()):return False
+            originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
+        listing=p/'concat.txt'
+        listing.write_text(''.join("file '"+x['path'].replace("'","'\\''")+"'\n" for x in originals),encoding='utf8')
+        media=p/'source.mkv'
+        progress(1,'Preparando original')
+        r=subprocess.run(['ffmpeg','-v','error','-nostdin','-y','-f','concat','-safe','0','-i',str(listing),'-c','copy','-fs',str(MAX_SOURCE+1),str(media)],capture_output=True,timeout=100)
+        if r.returncode or not media.is_file() or not 0<media.stat().st_size<=MAX_SOURCE or engine.check_media(media)<offset+duration-.5:return False
+        if any((Path(x['path']).stat().st_size,Path(x['path']).stat().st_mtime_ns)!=(x['size'],x['mtime_ns']) for x in originals):return False
+        _,context=read_source_context(Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local'))),cid,files,offset,duration)
+        meta=validated(dict(id=cid,sha256=digest(media),offset=offset,duration=duration,score=score,source_name=source['source_name'],platform=source['source_platform'],camera=camera.get('camera','auto'),context=context))
+        route='/api/hybrid/render/'+cid
+        progress(2,'Enviando original à VPS')
+        with media.open('rb') as f:
+            s=json_request(cfg,route,f,{'Content-Type':'application/octet-stream','Content-Length':str(media.stat().st_size),'X-CortaLive-Render-Metadata':base64.urlsafe_b64encode(json.dumps(meta,ensure_ascii=False).encode()).decode()})
+        media.unlink(missing_ok=True)
+        deadline=time.monotonic()+1250
+        while s.get('state') in ('UPLOADING','RENDERING') and time.monotonic()<deadline:
+            progress(min(95,max(3,int(s.get('progress',0)))),str(s.get('note','Renderizando na VPS'))[:100])
+            time.sleep(3);s=json_request(cfg,route)
+        if s.get('state')!='DONE' or not SHA.fullmatch(str(s.get('sha256',''))) or type(s.get('size')) is not int or not 0<s['size']<=MAX_RESULT:return False
+        stage=p/'result.mp4';progress(96,'Recebendo vídeo final')
+        with request(cfg,route+'/video') as r,stage.open('wb') as f:
+            remain=s['size']
+            while remain:
+                b=r.read(min(remain,256*1024))
+                if not b:return False
+                f.write(b);remain-=len(b)
+            if r.read(1):return False
+        if digest(stage)!=s['sha256'] or abs(engine.check_media(stage)-duration)>.6:return False
+        from .layout_v3 import video_size
+        if video_size(stage)!=(720,1280):return False
+        pos,connection=source_position(engine.DATA/'sessions'/jid,files,offset)
+        dest=engine.DATA/'clips';dest.mkdir(exist_ok=True);out=dest/(cid+'.mp4')
+        with engine.LOCK:
+            if engine.qry('SELECT id FROM clips WHERE id=?',(cid,),True):return True
+            if out.exists():return False
+            os.replace(stage,out)
+            try:
+                with contextlib.closing(engine.db()) as db,db:
+                    db.execute('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection,capture_accepted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(cid,jid,out.name,str(s.get('title') or 'Trecho da live')[:160],round(score,1),round(engine.check_media(out),1),time.time(),str(s.get('transcript',''))[:10000],source['source_channel_id'],source['source_name'],source['source_platform'],source['source_stream_id'],source['source_date'],pos,connection,1))
+                    db.execute('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':offset,'duration':duration})))
+            except BaseException:
+                out.unlink(missing_ok=True);raise
+        progress(100,'Corte salvo')
+        return True
+    except Exception as exc:
+        from .render_queue_v28 import _append_render_event
+        _append_render_event(engine,jid,'remote_render','error',reason=type(exc).__name__)
+        return False
+    finally:shutil.rmtree(p,ignore_errors=True)
+
+if __name__=='__main__':
+    child(Path(sys.argv[1]))

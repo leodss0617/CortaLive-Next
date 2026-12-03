@@ -20,6 +20,9 @@ _serial=itertools.count()
 _started=False
 _engine=None
 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
+_remote_current={}
+_remote_available=False
+_remote_attempted=set()
 MAX_AUTO_PENDING=1
 MAX_AUTO_SOURCE_AGE=420
 MAX_STORY_TAIL_AGE=600
@@ -35,7 +38,7 @@ def snapshot():
         tasks=[{'kind':task[0], 'task_id':task[2] if task[0]=='manual' else None,
                 'job_id':task[1], 'cancelable':task[0]=='manual'}
                for _,_,task in sorted(_heap)]
-        return {'current':current,'queued':len(_heap),
+        return {'current':current,'remote':dict(_remote_current),'queued':len(_heap),
                 'manual_queued':sum(t[2][0]=='manual' for t in _heap),
                 'tasks':tasks}
 
@@ -331,6 +334,48 @@ def _recover_final_story(engine):
         schedule(jid,parts,centers,marker[1],final=True,allow_auto_with_manual=True)
         break
 
+def _remote_index(engine):
+    if not _current.get('kind') or not _current.get('job_id') or _remote_current or any(x[2][0]=='manual' for x in _heap):return None
+    return next((i for i,x in enumerate(_heap) if x[2][0]=='auto' and x[2][1]!=_current['job_id'] and _task_key(x[2]) not in _remote_attempted and any(item.get('id')==x[2][2] for item in (_read_auto_backlog(_backlog_path(engine,x[2][1])) or []))),None)
+
+def _remote_worker():
+    """Reserve a second automatic task for a different live, never a manual mark."""
+    global _remote_available
+    from . import remote_render
+    while True:
+        time.sleep(2)
+        engine=_engine
+        if engine is None:continue
+        with _guard:busy=bool(_current.get('kind'))
+        cfg=remote_render.client_config() if busy else None
+        _remote_available=bool(cfg and remote_render.available(cfg))
+        if not _remote_available:continue
+        with _condition:
+            index=_remote_index(engine)
+            if index is None:continue
+            entry=_heap.pop(index);heapq.heapify(_heap);task=entry[2];key=_task_key(task)
+            _remote_attempted.add(key)
+            _remote_current.update(kind='auto',job_id=task[1],task_id=task[2],progress=1,note='Preparando VPS',cancelable=False)
+            _remote_available=False
+        def progress(p,n):
+            with _guard:_remote_current.update(progress=int(p),note=str(n)[:100])
+        ok=False
+        try:
+            ok=remote_render.offload(engine,task,cfg,progress)
+        except Exception:
+            pass
+        finally:
+            with _condition:
+                if ok:
+                    _remove_auto_candidate(engine,task);_keys.discard(key);_remote_attempted.discard(key)
+                    _retry_at.pop(key,None);_retry_attempts.pop(key,None)
+                else:
+                    # Same clip ID and source; local retry cannot duplicate a
+                    # temporary VPS output which never enters its gallery.
+                    heapq.heappush(_heap,entry)
+                    _append_render_event(engine,task[1],'remote_render','fallback_local')
+                _remote_current.clear();_condition.notify_all()
+
 def _resource_watchdog():
     while True:
         time.sleep(15)
@@ -356,6 +401,7 @@ def start(engine):
                          daemon=True).start()
         recover_all_auto_backlogs(engine)
         recover_edits(engine,boot=True)
+        threading.Thread(target=_remote_worker,name='cortalive-remote-render',daemon=True).start()
         threading.Thread(target=_resource_watchdog,name='cortalive-memory-watchdog',
                          daemon=True).start()
 
@@ -414,7 +460,8 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
     if centers is None:return lastclip
     with _guard:
         if sum(t[2][0]=='auto' for t in _heap)>=MAX_AUTO_PENDING:return lastclip
-        if _current['kind']=='auto':return lastclip
+        if _remote_current.get('job_id')==job_id:return lastclip
+        if _current['kind']=='auto' and (not _remote_available or _remote_current or _current.get('job_id')==job_id):return lastclip
     min_score=e.job_min_score(job_id) if hasattr(e,'job_min_score') else e.MIN_AUTO_SCORE
     cursor=0.;eligible=[]
     # lastclip is the previous reserved end, not the loudest instant.
@@ -610,6 +657,7 @@ def _worker():
                     _keys.discard(key)
                     _retry_at.pop(key,None)
                     _retry_attempts.pop(key,None)
+                    _remote_attempted.discard(key)
                 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'',
                           'cancelable':False,'cancel_requested':False,'cancel_event':None}
 

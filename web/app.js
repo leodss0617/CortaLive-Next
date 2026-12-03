@@ -464,19 +464,20 @@ function scoreControl(kind,item){
 function captureVisible(c){return st.showOldClips||c.capture_accepted===1||c.capture_accepted===true||Number(c.score)>85}
 function renderJobs(data){const progress=by('renderProgress');
 if(progress){
- const info=data.render||{},task=info.current||{},queued=Number(info.queued)||0;
+ const info=data.render||{},task=info.current||{},remote=info.remote||{},queued=Number(info.queued)||0;
  progress.replaceChildren();
  if(task.kind){
    const label=task.kind==='manual'?'Sua marcação':task.kind==='auto'?'Corte automático':'Edição';
    const stage=task.cancel_requested?'Cancelando…':Number(task.progress)>0?Math.min(100,Math.round(task.progress))+'%':(task.note||'Preparando');
-   const row=el('div',null,'render-progress-row');row.append(el('span','🎬 '+label+' em edição · '+stage));addRenderCancel(row,task);progress.append(row);
+   const row=el('div',null,'render-progress-row');row.append(el('span','🎬 Local · '+label+' em edição · '+stage));addRenderCancel(row,task);progress.append(row);
  }else if(queued){
    progress.append(el('div','🎬 '+queued+' edição(ões) aguardando · Preparando','render-progress-label'));
    for(const queuedTask of (info.tasks||[])){if(queuedTask.kind==='manual'&&queuedTask.cancelable===true){const row=el('div','Sua marcação aguardando vaga','render-progress-row');addRenderCancel(row,queuedTask);progress.append(row)}}
  }else{
    progress.replaceChildren();progress.classList.add('hidden');
  }
- if(task.kind||queued)progress.classList.remove('hidden');
+ if(remote.kind){const job=(data.jobs||[]).find(j=>j.id===remote.job_id);const name=job?.url?.split('/').filter(Boolean).pop()||'Outra live';const row=el('div',null,'render-progress-row');row.append(el('span','☁ VPS · '+name+' · '+Math.min(100,Math.round(Number(remote.progress)||0))+'% · '+(remote.note||'Preparando')));progress.append(row);}
+ if(task.kind||remote.kind||queued)progress.classList.remove('hidden');
 }
 const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera,j.manual,j.pause_requested,j.stop,j.min_score]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
 const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)||j.state==='PAUSED'),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state)&&j.state!=='PAUSED');

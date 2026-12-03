@@ -721,14 +721,16 @@ def make_brand_title(title,duration,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None,edit_parent=None,edit_mode=None):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None,edit_parent=None,edit_mode=None,semantic_override=None):
     if not files:return None
     # Give the already-authorized VPS analysis a bounded head start BEFORE
     # acquiring the heavy rendering slot. Never block capture or manual priority.
     semantic=[]
     from . import dynamic_layout
     layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
-    if not edit_parent and clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
+    if semantic_override is not None:
+        semantic=dynamic_layout.validate_context(semantic_override,seconds);home=Path(os.environ.get("CORTALIVE_PUBLISHER_HOME",str(Path.home()/".cortalive-publisher-local")))
+    elif not edit_parent and clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
         home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
         deadline=time.monotonic()+150;initial=time.monotonic()+5
         from . import render_queue_v28 as queue
@@ -793,7 +795,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         if cancel_event is not None and cancel_event.is_set():return None
                         candidate=camera_for_render(files,intermediate,start+sample_offset,window)
                         if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):candidates.append(candidate)
-                if not edit_parent and clip_id and mode=='auto' and not semantic:
+                if semantic_override is None and not edit_parent and clip_id and mode=='auto' and not semantic:
                     state,late=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
                     if late:semantic=late;_render_log(jid,'semantic_layout','late_ready')
                 scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if abs(duration-seconds)<.25 and abs(start-offset)<.05 else None)
@@ -1041,6 +1043,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/hybrid/render-slot' or path.startswith('/api/hybrid/render/'):
+            from . import remote_render
+            return remote_render.handle_get(self,sys.modules[__name__],path)
         if path=='/api/streamer-stats':return self.out(200,{'streamers':streamer_stats()})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/tools',path):
             try:return self.out(200,clip_tools(path.split('/')[3]))
@@ -1222,6 +1227,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
     def do_POST(self):
         path=urlsplit(self.path).path
+        if path.startswith('/api/hybrid/render/'):
+            from . import remote_render
+            return remote_render.handle_post(self,sys.modules[__name__],path)
         hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
         hybrid_part=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/parts/(\d+)',path)

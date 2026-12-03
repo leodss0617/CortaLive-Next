@@ -194,7 +194,7 @@ def run_capture(jid,engine):
         # Preserve pending manual windows and files referenced by a queued render.
         from . import render_queue_v28 as queue
         status=queue.snapshot()
-        busy=(status['current'].get('job_id')==jid or
+        busy=(status['current'].get('job_id')==jid or status.get('remote',{}).get('job_id')==jid or
               any(task.get('job_id')==jid for task in status['tasks']))
         pending=e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,))
         if not busy and not pending:
