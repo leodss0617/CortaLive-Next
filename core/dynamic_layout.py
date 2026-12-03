@@ -1,6 +1,6 @@
 """Bounded scene-adaptive portrait composition; never synthesize participants."""
 from __future__ import annotations
-import math, re, time, wave, json, sqlite3, os
+import math, re, time, wave, json, sqlite3, os, subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +25,7 @@ class Scene:
     faces: tuple=()
     camera: tuple=()
     tracks: tuple=()
+    focus: tuple=()
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -87,7 +88,7 @@ def contextual_mode(local,faces,cam,advice):
     people=[f for f in faces if cam and _inside(f,cam)]
     # Gemini supplies meaning; local evidence controls actual cropping.
     if mode=='group':
-        if len(people)>=2:return 'group',cam
+        if len(people)>=2 and max(f[0]+f[2]/2 for f in people)-min(f[0]+f[2]/2 for f in people)>cam[2]*.25:return 'group',cam
         if cam:return 'reaction',cam
         return ('group' if len(faces)>=2 else 'content'),()
     if mode=='solo':
@@ -108,12 +109,12 @@ def choose_mode(faces,camera,inside_motion=0.,outside_motion=0.,speech=False,imp
     # A confirmed camera with content always outranks incidental game faces.
     if camera:
         people=tuple(f for f in faces if _inside(f,camera))
-        if len(people)>=2:return 'group'
+        if len(people)>=2 and max(f[0]+f[2]/2 for f in people)-min(f[0]+f[2]/2 for f in people)>camera[2]*.25:return 'group'
         if impact and people and inside_motion>18 and inside_motion>outside_motion*1.8:return 'reaction_large'
         return 'reaction'
-    prominent=tuple(f for f in faces if f[2]>=.13)
+    prominent=tuple(f for f in faces if f[2]>=.075 and f[3]>=.10)
     if len(prominent)>=2:return 'group'
-    if len(prominent)==1 and prominent[0][2]>=.22:return 'solo'
+    if len(prominent)==1:return 'solo'
     return 'content'
 
 def safe_mode(mode,faces,camera):
@@ -199,7 +200,7 @@ def corner_webcam(source,start,duration,cancel_event=None):
     from .camera_single import resolve_haar_cascade
     path=resolve_haar_cascade(cv2)
     if not path:return ()
-    detector=cv2.CascadeClassifier(path)
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
     cap=cv2.VideoCapture(str(source));frames=[];deadline=time.monotonic()+32
     try:
         for fraction in (.04,.19,.35,.51,.68,.84,.95):
@@ -266,13 +267,116 @@ def corner_webcam(source,start,duration,cancel_event=None):
     if best is None:return ()
     return best[1]
 
+def profile_detector(cv2,path):
+    p=Path(path).with_name('haarcascade_profileface.xml')
+    if p.is_file():
+        d=cv2.CascadeClassifier(str(p))
+        if not d.empty():return d
+    return None
+
+def find_faces(gray,detector,profile=None,neighbors=4):
+    import cv2
+    im=cv2.equalizeHist(gray)
+    raw=list(detector.detectMultiScale(im,1.1,neighbors,minSize=(22,22)))
+    if profile is not None:
+        for flip in (False,True):
+            for x,y,w,h in profile.detectMultiScale(im[:,::-1] if flip else im,1.1,neighbors,minSize=(22,22)):
+                if flip:x=im.shape[1]-x-w
+                if not any(abs(x+w/2-a-c/2)<max(w,c)*.65 and abs(y+h/2-b-d/2)<max(h,d)*.65 for a,b,c,d in raw):raw.append((x,y,w,h))
+    return raw
+
+def track_subject(source,start,duration,region=(),cancel_event=None):
+    """Sample the original video in order; follow face and body motion through short occlusions.
+    Return smoothed horizontal focus keyframes. No facial identity recognition.
+    """
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return (),0.,False
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
+    if detector.empty():return (),0.,False
+    # Decode once, not a separate expensive seek for every observation.
+    W,H=384,216;fps=2
+    # Keep the process and the amount of memory bounded.
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-ss',str(max(0,start)),'-i',str(source),'-t',str(duration),'-an','-vf',f'fps={fps},scale={W}:{H}:flags=fast_bilinear,format=gray','-f','rawvideo','pipe:1']
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    try:r=subprocess.run(args,capture_output=True,timeout=100)
+    except subprocess.TimeoutExpired:return (),0.,False
+    if r.returncode:return (),0.,False
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    n=min(len(r.stdout)//(W*H),math.ceil(duration*fps)+1)
+    if n<2:return (),0.,False
+    frames=np.frombuffer(r.stdout[:n*W*H],np.uint8).reshape(n,H,W)
+    x,y,bw,bh=region or (0.,0.,1.,1.)
+    l,t=int(x*W),int(y*H);rr,bb=min(W,round((x+bw)*W)),min(H,round((y+bh)*H))
+    if min(rr-l,bb-t)<20:return (),0.,False
+    crops=frames[:,t:bb,l:rr];rh,rw=crops.shape[1:]
+    bg=np.median(crops[::max(1,n//24)],axis=0).astype('float32')
+    stable=float(np.mean(np.median(np.abs(crops[::max(1,n//24)].astype('float32')-bg),axis=0)<9))
+    observations=[];last=None;group_hits=0
+    for i,im in enumerate(crops):
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+        if i%2:observations.append(None);continue
+        ratio=max(1.,min(2.5,384/rw));z=cv2.resize(im,None,fx=ratio,fy=ratio)
+        faces=find_faces(z,detector,None,4)
+        if not faces:faces=find_faces(z,detector,profile,4)
+        faces=[(a/ratio,b/ratio,c/ratio,d/ratio) for a,b,c,d in faces if c/z.shape[1]>.065 and d/z.shape[0]>.08]
+        if not faces:observations.append(None);continue
+        moving=[]
+        for a,b,c,d in faces:
+            l0,t0=max(0,int(a)),max(0,int(b));r0,b0=min(rw,round(a+c)),min(rh,round(b+d))
+            patch=im[t0:b0,l0:r0].astype('float32')
+            if patch.size and float(np.abs(patch-bg[t0:b0,l0:r0]).mean())>9:moving.append((a+c/2)/rw)
+        if len(moving)>=2 and max(moving)-min(moving)>.22:group_hits+=1
+        f=max(faces,key=lambda b:b[2]*b[3] * (1. if last is None else 1/(1+3*abs((b[0]+b[2]/2)/rw-last))))
+        last=(f[0]+f[2]/2)/rw
+        observations.append((last,(f[1]+f[3]/2)/rh,f[2]/rw))
+    anchors=[(i,o) for i,o in enumerate(observations) if o is not None]
+    if len(anchors)<2:return (),0.,False
+    # Median background only used in stable studio scenes (not gameplay).
+    anchor_x=float(np.median([o[0] for _,o in anchors]))
+    current=anchor_x;out=[];prev=None
+    for i,im in enumerate(crops):
+        o=observations[i]
+        if o is not None:target=o[0]
+        else:
+            # A torso can be visible while a face is above the source frame.
+            # Use localized motion/foreground, not a different decorative face.
+            cur=im.astype('float32')
+            delta=np.abs(cur-bg)
+            motion=np.maximum(np.abs(cur-crops[max(0,i-2)].astype('float32')),np.abs(cur-crops[min(n-1,i+2)].astype('float32')))
+            mask=(delta>20).astype('uint8')
+            mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((3,3),np.uint8))
+            mask=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((7,7),np.uint8))
+            num,labels,stats,centers=cv2.connectedComponentsWithStats(mask)
+            choices=[]
+            for j in range(1,num):
+                a,b,c,d,area=stats[j];cx=centers[j][0]/rw
+                if .008*rw*rh<=area<=.60*rw*rh and d>=rh*.18:
+                    region_pixels=labels[b:b+d,a:a+c]==j
+                    evidence=motion[b:b+d,a:a+c][region_pixels]
+                    if evidence.size:
+                        moving=float(np.mean(evidence>12))
+                        # Static chair/poster differences are not a person's motion.
+                        if moving>=.10:choices.append((area*moving/(1+.4*abs(cx-current)),cx))
+            target=max(choices)[1] if choices else current
+            if choices and i==0:current=target
+        # Limited pan speed and deadband prevent jitter.
+        delta=target-current
+        if abs(delta)>.018:current+=max(-.11,min(.11,delta*.68))
+        out.append((min(duration,i/fps),x+bw*max(0.,min(1.,current))))
+    # Keep enough keyframes for motion, but bound FFmpeg expression depth.
+    step=max(1,math.ceil(len(out)/90));keyframes=out[::step]
+    if keyframes[-1]!=out[-1]:keyframes.append(out[-1])
+    return tuple(keyframes),len(anchors)/max(1,math.ceil(n/2)),stable>=.55 and group_hits/max(1,len(anchors))<.20
+
 def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None):
     """Rank real insets using repeated facial evidence, not circular HUD/border geometry."""
     import cv2,numpy as np
     from .camera_single import resolve_haar_cascade
     path=resolve_haar_cascade(cv2)
     if not path:return []
-    detector=cv2.CascadeClassifier(path);cap=cv2.VideoCapture(str(source));frames=[]
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path);cap=cv2.VideoCapture(str(source));frames=[]
     try:
         for frac in (.03,.17,.31,.48,.64,.81,.96):
             if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
@@ -287,7 +391,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
     for hint in advice:
         if hint.get('camera'):candidates.append(tuple(hint['camera']))
     # Rounded inset boxes on each corner, including large IRL facecams.
-    for w,h in ((.42,.42),(.34,.34),(.28,.28),(.22,.22)):
+    for w,h in ((.42,.42),(.34,.34),(.28,.34),(.28,.28),(.22,.28),(.22,.22),(.36,.28)):
         for x in (.004,1-w-.004):
             for y in (.004,1-h-.004):candidates.append((x,y,w,h))
     stack=np.stack(frames).astype('float32')
@@ -327,28 +431,36 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         if w*h>.23 or not .07<=w<=.48 or not .08<=h<=.50:continue
         x0,y0=round(x*640),round(y*360);x1,y1=min(640,round((x+w)*640)),min(360,round((y+h)*360))
         if min(x1-x0,y1-y0)<20:continue
-        hits=[];edges=0
-        for f in frames:
-            roi=f[y0:y1,x0:x1];z=cv2.resize(roi,None,fx=2,fy=2)
-            boxes=detector.detectMultiScale(cv2.equalizeHist(z),1.1,3,minSize=(30,30))
-            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.075 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.13]
-            if eligible:hits.append(max(eligible,key=lambda b:b[2]*b[3]))
-            edges+=int(_edge_present(f,c))
         sides=[]
         if x0>5:sides.append(float(dx[y0+8:y1-8,x0-1].mean()))
         if x1<635:sides.append(float(dx[y0+8:y1-8,x1-1].mean()))
         if y0>5:sides.append(float(dy[y0-1,x0+8:x1-8].mean()))
         if y1<355:sides.append(float(dy[y1-1,x0+8:x1-8].mean()))
         strength=sorted(sides,reverse=True)[1] if len(sides)>1 else 0
+        if strength<7:continue
+        hits=[];patches=[];edges=0
+        for f in frames:
+            roi=f[y0:y1,x0:x1];scale=3 if strength>=13 else 2;z=cv2.resize(roi,None,fx=scale,fy=scale)
+            boxes=find_faces(z,detector,None,3)
+            if not len(boxes):boxes=find_faces(z,detector,profile,2 if strength>=13 else 3)
+            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.075 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.13]
+            if eligible:
+                hit=max(eligible,key=lambda b:b[2]*b[3]);hits.append(hit)
+                a,b,fw,fh=hit;patch=z[b:b+fh,a:a+fw]
+                if patch.size:patches.append(cv2.resize(patch,(32,32)).astype('float32'))
+            edges+=int(_edge_present(f,c))
         # Strong persistent rectangular borders allow a profile/occlusion
         # case with two detections; weak geometry needs repeated evidence.
-        if strength>=15 and len(hits)>=2:pass
+        if strength>=15 and len(hits)>=3:pass
         elif len(hits)>=max(3,math.ceil(len(frames)*.43)) and edges>=2:pass
         else:continue
         # A static map/HUD must not count as a camera. Genuine webcam pixels change.
         crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
         movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
-        if movement<5:continue
+        if movement<3:continue
+        # A moving scene around a static printed photo is not a live webcam.
+        facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
+        if facial_motion<3:continue
         # Prefer full inset, with border evidence and enough space around the face.
         score=len(hits)*5+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*1.1
         rank.append((score,c))
@@ -359,11 +471,12 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
 
 def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
     import cv2
+    cv2.setNumThreads(2)
     import numpy as np
     from .camera_single import resolve_haar_cascade
     path=resolve_haar_cascade(cv2)
     if not path:raise RuntimeError('Detector facial indisponível')
-    detector=cv2.CascadeClassifier(path)
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
     cap=cv2.VideoCapture(str(source))
     if not cap.isOpened() or detector.empty():
         cap.release();raise RuntimeError('Detector de cenas indisponível')
@@ -372,8 +485,6 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     preference=normalize_preference(preference)
     base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
     advice=validate_context(context,duration) if preference=='auto' else []
-    recovered=corner_webcam(source,start,duration,cancel_event)
-    if recovered:base_candidates.insert(0,recovered)
     base_candidates=verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
     recovered=base_candidates[0] if base_candidates else ()
 
@@ -395,7 +506,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             h,w=frame.shape[:2]
             scale=min(1,640/w);small=cv2.resize(frame,(max(2,round(w*scale)),max(2,round(h*scale))),interpolation=cv2.INTER_AREA)
             gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY);hh,ww=gray.shape
-            raw=detector.detectMultiScale(cv2.equalizeHist(gray),1.12,5,minSize=(24,24))
+            raw=find_faces(gray,detector,profile,4)
             faces=[(x/ww,y/hh,bw/ww,bh/hh) for x,y,bw,bh in raw]
             faces.sort(key=lambda f:f[0]+f[2]/2)
             for c in candidates:
@@ -403,7 +514,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
                 roi=cv2.cvtColor(frame[max(0,int(y*h)):min(h,round((y+bh)*h)),max(0,int(x*w)):min(w,round((x+bw)*w))],cv2.COLOR_BGR2GRAY) if x1>x0 and y1>y0 else gray[0:0,0:0]
                 if min(roi.shape,default=0)<12:continue
                 rh,rw=roi.shape;ratio=min(3.,320/max(rh,rw));zoom=cv2.resize(roi,(max(1,round(rw*ratio)),max(1,round(rh*ratio))))
-                for u,v,fw,fh in detector.detectMultiScale(cv2.equalizeHist(zoom),1.12,5,minSize=(22,22)):
+                for u,v,fw,fh in find_faces(zoom,detector,profile,4):
                     f=(x+u/ratio/w,y+v/ratio/h,fw/ratio/w,fh/ratio/h)
                     if not any(abs(f[0]+f[2]/2-g[0]-g[2]/2)<.045 and abs(f[1]+f[3]/2-g[1]-g[3]/2)<.055 for g in faces):faces.append(f)
             faces.sort(key=lambda f:f[0]+f[2]/2)
@@ -426,10 +537,10 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             else:misses+=1
             # A persistent detected webcam rectangle can survive short facial occlusion.
             if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
-            if not cam and recovered and not any(f[2]>=.22 for f in faces) and (_edge_present(gray,recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'])):cam=recovered
+            if not cam and recovered and (_edge_present(gray,recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'])):cam=recovered
 
             # Prominent faces or faces inside confirmed webcam rectangles only.
-            faces=tuple(f for f in faces if f[2]>=.105 or any(_inside(f,c) for c in candidates))
+            faces=tuple(f for f in faces if f[2]>=.075 or any(_inside(f,c) for c in candidates))
             if w<h*0.76:cam=()
             motion=np.abs(gray.astype('float32')-previous) if previous is not None and previous.shape==gray.shape else np.zeros_like(gray,dtype='float32')
             previous=gray.astype('float32')
@@ -464,7 +575,21 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             cam=();fs=tuple(f for f in fs if f[2]>=.13)
             mode=choose_mode(fs,cam)
         cleaned.append((t,mode,fs,cam))
-    return stable_plan(cleaned,duration,max_segments=5)
+    plan=stable_plan(cleaned,duration,max_segments=5)
+    from dataclasses import replace
+    # Stable full-screen studio conversation: keep the subject even when the
+    # face is hidden, and do not switch to letterboxed landscape.
+    if not recovered and preference in ('auto','layout_solo') and not any(sc.camera for sc in plan):
+        focus,coverage,single_studio=track_subject(source,start,duration,cancel_event=cancel_event)
+        if focus and coverage>=.12:
+            # A dense face track supplies the continuity missing in sparse scene samples.
+            if single_studio or (preference=='layout_solo' and not any(sc.camera for sc in plan)):
+                return [Scene(0,duration,'solo',focus=focus)]
+        if focus:
+            plan=[replace(sc,focus=tuple((max(0,t-sc.start),x) for t,x in focus if sc.start<=t<=sc.end)) for sc in plan]
+    # For verified webcam panels, follow its participant within the actual inset.
+    # Sparse samples already include its face positions, so no extra decode.
+    return plan
 
 def _even(x):return max(2,int(x)//2*2)
 def _crop(rect,w,h):
@@ -485,6 +610,18 @@ def _fit(w,h):
 def _fill(w,h):
     return f'scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,crop={w}:{h},setsar=1,format=yuv420p'
 
+def _tracked_fill(w,h,tw,th,focus=(),region=()):
+    from .layout_v3 import crop_position_expression
+    x,y,bw,bh=region or (0.,0.,1.,1.)
+    x0=max(0,int(x*w)//2*2);y0=max(0,int(y*h)//2*2)
+    x1=min(w//2*2,max(x0+2,_even((x+bw)*w)));y1=min(h//2*2,max(y0+2,_even((y+bh)*h)))
+    aw,ah=x1-x0,y1-y0;cw=min(aw,_even(ah*tw/th));ch=min(ah,_even(aw*th/tw))
+    def px(cx):return max(x0,min(x1-cw,int(cx*w-cw/2)//2*2))
+    points=[(max(0,float(t)),px(cx)) for t,cx in focus if math.isfinite(t) and math.isfinite(cx)]
+    if points and points[0][0]>0:points.insert(0,(0,points[0][1]))
+    expr=crop_position_expression(points) if points else str(px(x+bw/2))
+    return f"crop={cw}:{ch}:'{expr}':{y0+(ah-ch)//4*2},"+_fill(tw,th)
+
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
         return {'reaction':778,'group':818,'reaction_large':818,'content':440}[scene.mode]
@@ -499,33 +636,31 @@ def graph(plan,w,h,subtitles=False,brand=True):
         if upper<HEIGHT-BAND:
             g.append(f'[{src}]split=2[{p}cam][{p}game]')
             # Keep every participant visible for a group; never crop the lower game.
-            top=_fit(720,upper) if s.mode=='group' else _fill(720,upper)
-            g.append(f'[{p}cam]'+_crop(s.camera,w,h)+','+top+f'[{p}top]')
+            positions=tuple((t,f[0]+f[2]/2) for t,f in s.tracks if _inside(f,s.camera))
+            if s.mode=='group':
+                people=[f for f in s.faces if _inside(f,s.camera)]
+                span=max((f[0]+f[2] for f in people),default=0)-min((f[0] for f in people),default=0)
+                capacity=s.camera[3]*h*720/upper/w
+                top=_crop(s.camera,w,h)+','+(_fit(720,upper) if span>capacity*.9 else _fill(720,upper))
+            else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
+            g.append(f'[{p}cam]'+top+f'[{p}top]')
             g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
-            g.append(f'[{p}game]'+_fit(720,HEIGHT-BAND-upper)+f'[{p}bottom]')
+            g.append(f'[{p}game]'+(_fit(720,HEIGHT-BAND-upper) if s.mode=='reaction' else _fill(720,HEIGHT-BAND-upper))+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
-        elif w>=h and s.mode in ('content','group') and not s.camera:
-            # Never repeat the same source or invent an inset. A single full-width
-            # landscape picture is safer than cropping out the subject.
-            g.append(f'[{src}]'+_fit(720,HEIGHT-BAND)+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
         else:
-            if s.mode=='solo' and s.camera and s.faces:
-                filt=_crop(s.camera,w,h)+','+_fill(720,HEIGHT-BAND)
-            elif s.mode=='solo' and s.faces:
-                rect=_face_rect(max(s.faces,key=lambda f:f[2]*f[3]),w,h,720,HEIGHT-BAND)
-                if s.tracks:
-                    from .layout_v3 import crop_position_expression
-                    rw,rh=_even(rect[2]*w),_even(rect[3]*h)
-                    xs=[];ys=[]
-                    for t,face in s.tracks:
-                        cx=face[0]+face[2]/2;cy=face[1]+face[3]*.82
-                        xs.append((t,max(0,min(w-rw,int(cx*w-rw/2)//2*2))))
-                        ys.append((t,max(0,min(h-rh,int(cy*h-rh*.42)//2*2))))
-                    filt=f"crop={rw}:{rh}:'{crop_position_expression(xs)}':'{crop_position_expression(ys)}',"+_fill(720,HEIGHT-BAND)
-                else:filt=_crop(rect,w,h)+','+_fill(720,HEIGHT-BAND)
+            # Even the error/fallback plan fills the portrait. No duplicated
+            # picture, no small landscape strip in the middle of the screen.
+            focus=s.focus or tuple((t,f[0]+f[2]/2) for t,f in s.tracks)
+            if s.mode=='solo' and s.camera:
+                filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus,s.camera)
+            elif s.mode=='group' and not s.camera:
+                # Keep group centroid rather than jumping between individual faces.
+                center=sum(f[0]+f[2]/2 for f in s.faces)/len(s.faces) if s.faces else .5
+                filt=_tracked_fill(w,h,720,HEIGHT-BAND,((0,center),))
             else:
-                # Whole source for group without separate content or unknown layout.
-                filt=_fit(720,HEIGHT-BAND)
+                if not focus and s.faces:
+                    f=max(s.faces,key=lambda f:f[2]*f[3]);focus=((0,f[0]+f[2]/2),)
+                filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus)
             g.append(f'[{src}]'+filt+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
     outputs=''.join(f'[d{i}_out]' for i in range(n))
     g.append(outputs+(f'concat=n={n}:v=1:a=0[pre]' if n>1 else 'null[pre]'))

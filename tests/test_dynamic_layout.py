@@ -33,11 +33,20 @@ class DynamicTests(unittest.TestCase):
         self.assertNotIn('vstack=inputs=2',g)
         self.assertNotIn('split=2',g)
         self.assertIn('scale=720:1184',g)
+        self.assertIn('force_original_aspect_ratio=increase',g)
+        self.assertNotIn('force_original_aspect_ratio=decrease',g)
         camera=d.Scene(0,5,'reaction',(),self.camera)
         self.assertEqual(d.band_position(camera),778)
         g=d.graph([camera],1920,1080,brand=False)
         self.assertIn('scale=720:406',g)
         self.assertIn('crop=720:778',g)
+    def test_person_tracking_uses_portrait_crop(self):
+        p=d.Scene(0,6,'solo',focus=((0,.30),(2,.65),(4,.48),(5,.72)))
+        g=d.graph([p],1920,1080,brand=False)
+        self.assertIn('if(lt(t,2.000)',g)
+        self.assertIn('force_original_aspect_ratio=increase',g)
+        self.assertNotIn('force_original_aspect_ratio=decrease',g)
+        self.assertEqual(d.choose_mode(((.42,.25,.09,.18),),()),'solo')
     def test_graph_all_modes_with_real_encode(self):
         root=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as td:
