@@ -289,6 +289,9 @@ def _prompt(row,candidates=()):
         "content: evento visual central ou ausência de webcam, nunca apenas por movimento alto. "
         "Em camera informe [x,y,largura,altura] normalizados 0 a 1 da região inteira da webcam/call real, ou [] se não houver região confiável. "
         "Use a mesma região ao longo de um intervalo estável. Nunca invente localização ou pessoas; se não houver certeza, reduza a confiança. "
+        "Dirija a edição como um editor humano, sem copiar marcas de terceiros. Priorize a câmera real do streamer; retratos, mapas e rostos do conteúdo reagido não são a webcam. "
+        "Nas cenas com alta confiança, effect pode ser none (padrão), closeup (ênfase curta quando fala/reage), monochrome (apenas humor ou drama claramente contextual, não automático), ou object (objeto realmente apresentado pelo streamer na própria câmera). "
+        "No caso object, mode=solo, detail=[x,y,largura,altura] normalizados do objeto visível durante todo o intervalo; nunca invente objeto ou enquadramento. Caso contrário detail=[]. Use no máximo três efeitos separados e preserve a conversa, áudio, tempo e contexto. Não adicione mídia externa, textos ou marcas. "
         "Em reason dê evidência visual/contextual concreta, não apenas volume. Não use layout_scenes como nota de qualidade ou autorização de publicação."
     )
 

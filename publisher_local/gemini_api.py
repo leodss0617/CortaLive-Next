@@ -20,7 +20,9 @@ RESPONSE_SCHEMA={'type':'OBJECT','properties':{
  'layout_scenes':{'type':'ARRAY','maxItems':8,'items':{'type':'OBJECT','properties':{
  'start':{'type':'NUMBER'},'end':{'type':'NUMBER'},'mode':{'type':'STRING','enum':['reaction','solo','group','reaction_large','content']},
  'confidence':{'type':'NUMBER','minimum':0,'maximum':1},'reason':{'type':'STRING'},
- 'camera':{'type':'ARRAY','items':{'type':'NUMBER','minimum':0,'maximum':1},'maxItems':4}},
+ 'camera':{'type':'ARRAY','items':{'type':'NUMBER','minimum':0,'maximum':1},'maxItems':4},
+ 'effect':{'type':'STRING','enum':['none','closeup','monochrome','object']},
+ 'detail':{'type':'ARRAY','items':{'type':'NUMBER','minimum':0,'maximum':1},'maxItems':4}},
  'required':['start','end','mode','confidence','reason','camera']}}},
  'required':['titles','best_title_index','caption','hashtags','description','quality_score','engagement_score','category','main_subject','summary','start_seconds','end_seconds','cut_incomplete','speaker_distinction','evidence','continuity_candidate_ids','continuity_confidence','continuity_reason','layout_scenes']}
 

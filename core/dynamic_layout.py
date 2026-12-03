@@ -26,6 +26,8 @@ class Scene:
     camera: tuple=()
     tracks: tuple=()
     focus: tuple=()
+    effect: str="none"
+    detail: tuple=()
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -45,7 +47,15 @@ def validate_context(raw,duration):
             if w<.08 or h<.08 or x+w>1.001 or y+h>1.001 or w*h>.7:cam=[]
         last=b
         if c>=.85 and b-a>=3.5:
-            result.append(dict(start=float(a),end=min(float(b),duration),mode=mode,confidence=float(c),reason=reason[:500],camera=cam))
+            item_out=dict(start=float(a),end=min(float(b),duration),mode=mode,confidence=float(c),reason=reason[:500],camera=cam)
+            effect=item.get('effect','none');detail=item.get('detail',[])
+            if isinstance(effect,str) and effect in ('closeup','monochrome','object') and c>=.94:
+                if effect!='object':item_out['effect']=effect
+                elif isinstance(detail,list) and len(detail)==4 and all(type(v) in (int,float) and math.isfinite(v) for v in detail):
+                    x,y,w,h=detail
+                    if 0<=x<=1 and 0<=y<=1 and .10<=w<=.65 and .12<=h<=.90 and x+w<=1 and y+h<=1:
+                        item_out.update(effect=effect,detail=detail)
+            result.append(item_out)
     return result
 
 def read_source_context(home,clip_id,files,offset,duration):
@@ -507,7 +517,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
     best=rank[0][1]
     return [best]+[c for score,c in rank[1:] if score>=rank[0][0]-.5 and not _inside((c[0]+c[2]/2,c[1]+c[3]/2,0,0),best) and not _inside((best[0]+best[2]/2,best[1]+best[3]/2,0,0),c)]
 
-def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
     import cv2
     cv2.setNumThreads(2)
     import numpy as np
@@ -647,6 +657,76 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     # Sparse samples already include its face positions, so no extra decode.
     return plan
 
+def _inside_region(box,region):
+    x,y,w,h=box;u,v,r,s=region
+    return x>=u and y>=v and x+w<=u+r+.001 and y+h<=v+s+.001
+
+def editorial_plan(plan,context,duration):
+    """Apply bounded advice only to an already validated subject/layout.
+    Never change webcam identity, audio, timeline or layout vocabulary.
+    """
+    from dataclasses import replace
+    advice=validate_context(context,duration)
+    candidates=[]
+    for hint in advice:
+        effect=hint.get('effect','none')
+        if effect=='none':continue
+        for i,scene in enumerate(plan):
+            a=max(scene.start,hint['start']);b=min(scene.end,hint['end'])
+            if b-a<3.5 or scene.mode not in ('solo','reaction','reaction_large'):continue
+            if scene.mode=='solo':
+                if not (scene.focus or scene.camera):continue
+                if hint['mode']!='solo' or (scene.camera and not hint['camera']):continue
+            elif not (scene.camera and hint['camera'] and same_camera(scene.camera,hint['camera'])):continue
+            if scene.camera and hint['camera'] and not same_camera(scene.camera,hint['camera']):continue
+            detail=tuple(hint.get('detail',[]))
+            if effect=='object':
+                # Only objects actually shown in the streamer's camera; never
+                # zoom a face/object belonging to the reacted media.
+                if scene.mode!='solo' or not detail or not _inside_region(detail,scene.camera or (0,0,1,1)):continue
+            if effect in ('closeup','monochrome') and not (scene.focus or scene.tracks or scene.camera):continue
+            if effect=='closeup' and not scene.focus and not scene.tracks:continue
+            # A brief editorial accent, not a permanent filter. Frame-aligned cuts.
+            a=round(a*24)/24;b=min(scene.end,round(min(b,a+ (8 if effect=='object' else 5))*24)/24)
+            if a-scene.start<.15:a=scene.start
+            if scene.end-b<.15:b=scene.end
+            if b-a>=3.5:candidates.append((i,a,b,effect,detail))
+    selected=[];last=-100.
+    for item in sorted(candidates,key=lambda z:z[1]):
+        if len(selected)==3:break
+        if item[1]-last<6:continue
+        selected.append(item);last=item[2]
+    def slice_scene(s,a,b,effect='none',detail=()):
+        # Preserve interpolation at the new boundary rather than jumping back
+        # to the middle or reusing old relative timestamps.
+        def clipped(points):
+            if not points:return ()
+            def at(t):
+                if t<=points[0][0]:return points[0][1]
+                for (t0,v0),(t1,v1) in zip(points,points[1:]):
+                    if t<=t1:
+                        q=(t-t0)/max(.001,t1-t0)
+                        if isinstance(v0,(tuple,list)):return tuple(x+(y-x)*q for x,y in zip(v0,v1))
+                        return v0+(v1-v0)*q
+                return points[-1][1]
+            lo=a-s.start;hi=b-s.start
+            return ((0.,at(lo)),)+tuple((t-lo,v) for t,v in points if lo<t<hi)+((hi-lo,at(hi)),)
+        return replace(s,start=a,end=b,tracks=clipped(s.tracks),focus=clipped(s.focus),effect=effect,detail=detail)
+    output=[]
+    for i,s in enumerate(plan):
+        edits=[z for z in selected if z[0]==i]
+        if not edits:output.append(s);continue
+        cursor=s.start
+        for _,a,b,effect,detail in edits:
+            if a>cursor:output.append(slice_scene(s,cursor,a))
+            output.append(slice_scene(s,a,b,effect,detail));cursor=b
+        if cursor<s.end:output.append(slice_scene(s,cursor,s.end))
+    return output
+
+def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+    plan=_analyze_base(source,start,duration,cameras,lines,preference,cancel_event,audio_path,context)
+    return editorial_plan(plan,context,duration) if normalize_preference(preference)=='auto' else plan
+
 def _even(x):return max(2,int(x)//2*2)
 def _crop(rect,w,h):
     x,y,bw,bh=rect
@@ -678,6 +758,22 @@ def _tracked_fill(w,h,tw,th,focus=(),region=()):
     expr=crop_position_expression(points) if points else str(px(x+bw/2))
     return f"crop={cw}:{ch}:'{expr}':{y0+(ah-ch)//4*2},"+_fill(tw,th)
 
+def _editorial_filter(scene,tw,th):
+    if scene.effect=='monochrome':return ',hue=s=0'
+    if scene.effect=='closeup':
+        return f",zoompan=z='1+0.10*min(1,on/24)*min(1,max(0,({(scene.end-scene.start)*24:.3f}-on)/24))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={tw}x{th}:fps=24,setsar=1"
+    return ''
+
+def _object_region(scene,w,h,tw,th):
+    if scene.effect!='object' or not scene.detail:return ()
+    x,y,bw,bh=scene.detail;region=scene.camera or (0,0,1,1)
+    if not _inside_region(scene.detail,region):return ()
+    # Include the entire object and breathing room; decline if the available
+    # camera region cannot fit the object at the output aspect.
+    u,v,r,s=region;rw=max(bw*1.18,bh*1.18*h/w*tw/th);rh=rw*w/h*th/tw
+    if rw>r or rh>s:return ()
+    return max(u,min(u+r-rw,x+bw/2-rw/2)),max(v,min(v+s-rh,y+bh/2-rh/2)),rw,rh
+
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
         return {'reaction':778,'group':818,'reaction_large':818,'content':440}[scene.mode]
@@ -699,7 +795,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 capacity=s.camera[3]*h*720/upper/w
                 top=_crop(s.camera,w,h)+','+(_fit(720,upper) if span>capacity*.9 else _fill(720,upper))
             else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
-            g.append(f'[{p}cam]'+top+f'[{p}top]')
+            g.append(f'[{p}cam]'+top+_editorial_filter(s,720,upper)+f'[{p}top]')
             g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
             g.append(f'[{p}game]'+(_fit(720,HEIGHT-BAND-upper) if s.mode=='reaction' else _fill(720,HEIGHT-BAND-upper))+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
@@ -717,7 +813,9 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 if not focus and s.faces:
                     f=max(s.faces,key=lambda f:f[2]*f[3]);focus=((0,f[0]+f[2]/2),)
                 filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus)
-            g.append(f'[{src}]'+filt+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
+            detail=_object_region(s,w,h,720,HEIGHT-BAND)
+            if detail:filt=_tracked_fill(w,h,720,HEIGHT-BAND,(),detail)
+            g.append(f'[{src}]'+filt+_editorial_filter(s,720,HEIGHT-BAND)+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
     outputs=''.join(f'[d{i}_out]' for i in range(n))
     g.append(outputs+(f'concat=n={n}:v=1:a=0[pre]' if n>1 else 'null[pre]'))
     label='pre'
