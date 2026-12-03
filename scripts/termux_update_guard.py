@@ -102,7 +102,9 @@ def api_status_is_idle(payload):
     if not isinstance(render, dict):
         return False
     fields={"current","queued","manual_queued","tasks"}
-    if set(render) not in (fields,fields|{"remote"}):
+    if not fields<=set(render) or set(render)-fields-{"remote","last_result"}:
+        return False
+    if "last_result" in render and not isinstance(render["last_result"],dict):
         return False
     if "remote" in render and render["remote"]!={}:
         return False

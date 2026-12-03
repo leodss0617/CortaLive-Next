@@ -21,6 +21,7 @@ _started=False
 _engine=None
 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
 _remote_current={}
+_last_result={}
 _remote_available=False
 _remote_attempted=set()
 MAX_AUTO_PENDING=1
@@ -38,10 +39,22 @@ def snapshot():
         tasks=[{'kind':task[0], 'task_id':task[2] if task[0]=='manual' else None,
                 'job_id':task[1], 'cancelable':task[0]=='manual'}
                for _,_,task in sorted(_heap)]
-        return {'current':current,'remote':dict(_remote_current),'queued':len(_heap),
+        return {'current':current,'remote':dict(_remote_current),'last_result':dict(_last_result),'queued':len(_heap),
                 'manual_queued':sum(t[2][0]=='manual' for t in _heap),
                 'tasks':tasks}
 
+
+def _record_result(engine,task,state,message):
+    """Report a saved clip only when the database and video agree."""
+    kind,jid,ident=task[:3]
+    if state=='saved':
+        row=engine.qry('SELECT filename FROM clips WHERE id=?',(ident,),True)
+        path=engine.DATA/'clips'/row['filename'] if row else None
+        if not path or not path.is_file() or path.stat().st_size<=0:
+            state='failed';message='Arquivo final não confirmado na galeria.'
+    with _guard:
+        _last_result.clear()
+        _last_result.update(state=state,clip_id=ident,job_id=jid,message=message,at=time.time())
 
 def _task_key(task):
     kind, jid, ident = task[:3]
@@ -375,6 +388,7 @@ def _remote_worker():
         finally:
             with _condition:
                 if ok:
+                    _record_result(engine,task,'saved','Clipe salvo em Meus cortes')
                     _remove_auto_candidate(engine,task);_keys.discard(key);_remote_attempted.discard(key)
                     _retry_at.pop(key,None);_retry_attempts.pop(key,None)
                 else:
@@ -382,6 +396,7 @@ def _remote_worker():
                     # temporary VPS output which never enters its gallery.
                     heapq.heappush(_heap,entry)
                     _append_render_event(engine,task[1],'remote_render','fallback_local')
+                    _record_result(engine,task,'waiting','VPS indisponível; corte devolvido à fila local')
                 _remote_current.clear();_condition.notify_all()
 
 def _resource_watchdog():
@@ -608,6 +623,8 @@ def _worker():
                                  manual=(kind=='manual'),priority=kind,
                                  cancel_event=cancel_event if kind=='manual' else None,
                                  clip_id=ident)
+            if result:
+                _record_result(e,task,'saved','Clipe salvo em Meus cortes')
             if kind=='auto' and result is None:
                 # A queued manual mark may preempt the encoder. Keep the task and its files.
                 requeued=_requeue_interrupted_auto(task)
@@ -648,6 +665,9 @@ def _worker():
                 e.exe('UPDATE marks SET status="error",note=? WHERE id=? AND status="rendering"',(message,ident))
             elif kind=='auto':
                 _persist_auto_candidate(e,task,message)
+            if kind!='edit' and not already_saved:
+                friendly='Tela preta detectada; clipe não salvo.' if 'BLACK_SCREEN' in message or 'BLACK_PANEL' in message else 'Falha na exportação ou validação; clipe não salvo.'
+                _record_result(e,task,'waiting' if requeued else 'failed','Nova tentativa na fila' if requeued else friendly)
             try:
                 folder=e.DATA/'sessions'/jid
                 folder.mkdir(parents=True,exist_ok=True)

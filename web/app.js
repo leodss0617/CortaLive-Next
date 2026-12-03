@@ -468,7 +468,7 @@ if(progress){
  progress.replaceChildren();
  if(task.kind){
    const label=task.kind==='manual'?'Sua marcação':task.kind==='auto'?'Corte automático':'Edição';
-   const stage=task.cancel_requested?'Cancelando…':Number(task.progress)>0?Math.min(100,Math.round(task.progress))+'%':(task.note||'Preparando');
+   const stage=task.cancel_requested?'Cancelando…':Number(task.progress)>0?Math.min(99,Math.round(task.progress))+'% · '+(task.note||'Preparando'):(task.note||'Preparando');
    const row=el('div',null,'render-progress-row');row.append(el('span','🎬 Local · '+label+' em edição · '+stage));addRenderCancel(row,task);progress.append(row);
  }else if(queued){
    progress.append(el('div','🎬 '+queued+' edição(ões) aguardando · Preparando','render-progress-label'));
@@ -476,8 +476,14 @@ if(progress){
  }else{
    progress.replaceChildren();progress.classList.add('hidden');
  }
- if(remote.kind){const job=(data.jobs||[]).find(j=>j.id===remote.job_id);const name=job?.url?.split('/').filter(Boolean).pop()||'Outra live';const row=el('div',null,'render-progress-row');row.append(el('span','☁ VPS · '+name+' · '+Math.min(100,Math.round(Number(remote.progress)||0))+'% · '+(remote.note||'Preparando')));progress.append(row);}
- if(task.kind||remote.kind||queued)progress.classList.remove('hidden');
+ if(remote.kind){const job=(data.jobs||[]).find(j=>j.id===remote.job_id);const name=job?.url?.split('/').filter(Boolean).pop()||'Outra live';const row=el('div',null,'render-progress-row');row.append(el('span','☁ VPS · '+name+' · '+Math.min(99,Math.round(Number(remote.progress)||0))+'% · '+(remote.note||'Preparando')));progress.append(row);}
+ const last=info.last_result||{};
+ if(last.state==='saved'&&Array.isArray(data.clips)&&data.clips.some(c=>c.id===last.clip_id)){
+  progress.append(el('div','✓ 100% · Clipe confirmado em Meus cortes','render-progress-label'));
+ }else if(last.state==='failed'||last.state==='waiting'){
+  progress.append(el('div',last.message||'Corte ainda não salvo','render-progress-label'));
+ }
+ if(task.kind||remote.kind||queued||last.state==='failed'||last.state==='waiting'||(last.state==='saved'&&data.clips?.some(c=>c.id===last.clip_id)))progress.classList.remove('hidden');
 }
 const jobs=data.jobs||[];let root=by('jobs');const fingerprint=JSON.stringify(jobs.map(j=>[j.id,j.state,j.message,j.seconds,j.segments,j.camera,j.manual,j.pause_requested,j.stop,j.min_score]).concat((data.marks||[]).map(m=>[m.id,m.status])));if(st.jobFingerprint===fingerprint)return;st.jobFingerprint=fingerprint;root.replaceChildren();if(!jobs.length){root.append(el('div','Nenhuma transmissão monitorada.','empty'));return}
 const activeJobs=jobs.filter(j=>ACTIVE.includes(j.state)||j.state==='PAUSED'),historyJobs=jobs.filter(j=>!ACTIVE.includes(j.state)&&j.state!=='PAUSED');
