@@ -46,6 +46,11 @@ def run(data=None,target=None):
             name=safe_title(title)
             out=TARGET/f"{name}-{ident[:12]}.mp4"
             registered=conn.execute("SELECT path,digest FROM cortalive_managed_exports WHERE clip_id=?",(ident,)).fetchone()
+            # Renaming a title must not create a second unmanaged gallery copy.
+            if registered:
+                prior=Path(registered['path'])
+                if not prior.is_symlink() and prior.resolve().is_relative_to(TARGET.resolve()) and prior.is_file():
+                    continue
             if out.exists():
                 if not registered or Path(registered['path'])!=out.resolve():
                     continue

@@ -70,7 +70,14 @@ class HybridRemoteApiTests(unittest.TestCase):
                     q=Queue(publisher,data)
                     try:self.assertEqual(q.db.execute("SELECT state FROM gemini_work WHERE clip_id=?",("a"*32,)).fetchone()["state"],"PENDING")
                     finally:q.db.close()
+                    from publisher_local.hybrid_remote import HybridRemoteStore
+                    store=HybridRemoteStore(data)
+                    try:store.tombstone("a"*32)
+                    finally:store.close()
+                    # Simulate an interrupted cleanup after the tombstone.
+                    self.assertTrue(list((data/"clips").glob("hybrid-"+"a"*32+"-*.mp4")))
                     client.delete_candidate("a"*32)
+                    self.assertFalse(list((data/"clips").glob("hybrid-"+"a"*32+"-*.mp4")))
                     self.assertEqual(client.candidate_status("a"*32)["state"],"DELETED")
                     self.assertEqual(client.delete_candidate("a"*32)["state"],"DELETED")
                     self.assertEqual(client.delete_candidate("b"*32)["state"],"DELETED")

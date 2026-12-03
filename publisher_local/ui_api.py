@@ -110,7 +110,7 @@ def profile_caption(caption,name,evidence=''):
             seen.add(k);result.append(tag)
     return '\n'.join(lines+[' '.join(result[:5])])
 
-def delete_local(ident):
+def delete_local(ident, propagate=True):
     """Delete local media and hide the publication; never call remote APIs."""
     q=Queue()
     try:
@@ -168,6 +168,11 @@ def delete_local(ident):
                 for table in ('publication_transcripts','context_work','writer_drafts','context_progress','context_blocks','context_visual','audio_refinement','visual_revision2'):
                     if q.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                         q.db.execute('DELETE FROM '+table+' WHERE clip_id=?',(ident,))
+            if not propagate:
+                outbox=HybridOutbox(q.home/'queue.sqlite3')
+                try:outbox.complete_delete(delete_event)
+                finally:outbox.close()
+                remote_delete_state='DONE'
             return {'ok':True,'local_only':True,'local_delete_state':'DONE','remote_delete_state':remote_delete_state,'managed_gallery_copy_removed':gallery_removed}
     finally:q.db.close()
 

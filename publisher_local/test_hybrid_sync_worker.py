@@ -26,7 +26,7 @@ class HybridSyncWorkerTests(unittest.TestCase):
         class DeleteClient:
             deleted=[]
             def delete_candidate(self,clip_id):
-                self.deleted.append(clip_id);return {"state":"DELETED"}
+                self.deleted.append(clip_id);return {"state":"DELETED","clip_id":clip_id}
         client=DeleteClient()
         try:
             result=sync_once(q,client,now=2)
@@ -46,7 +46,7 @@ class HybridSyncWorkerTests(unittest.TestCase):
         class FairClient:
             def __init__(self):self.deleted=[]
             def candidate_status(self,ident):return {"clip_id":ident,"digest":"d"*64,"revision":1,"state":"QUEUED"}
-            def delete_candidate(self,ident):self.deleted.append(ident);return {"state":"DELETED"}
+            def delete_candidate(self,ident):self.deleted.append(ident);return {"state":"DELETED","clip_id":ident}
         client=FairClient();save_config(home,"https://vps.example.com","private-pairing-token",True,True)
         try:
             result=sync_once(q,client,now=10)

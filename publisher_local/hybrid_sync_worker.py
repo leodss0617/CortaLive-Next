@@ -302,7 +302,9 @@ def sync_once(q, client=None, now=None):
             prep_started=None
             try:
                 if event["action"] == "DELETE":
-                    client.delete_candidate(event["clip_id"])
+                    answer=client.delete_candidate(event["clip_id"])
+                    if not isinstance(answer,dict) or answer.get("state")!="DELETED" or answer.get("clip_id")!=event["clip_id"]:
+                        raise ValueError("Confirmação de exclusão inválida")
                     outbox.complete_delete(event["event_id"], now)
                     return "HYBRID_DELETE_SYNCED"
                 if event.get("manual_retry") and float(event.get("sent_at") or 0)>0:

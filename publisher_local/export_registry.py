@@ -63,3 +63,11 @@ def remove_export(conn,clip_id,export_root):
         return True
     except OSError:
         return False
+
+def clip_deleted(data,clip_id):
+    """Read the durable deletion marker without creating a database."""
+    path=Path(data)/'next.sqlite3'
+    if not path.is_file():return False
+    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=8) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cortalive_clip_tombstones'").fetchone():return False
+        return is_deleted(conn,clip_id)

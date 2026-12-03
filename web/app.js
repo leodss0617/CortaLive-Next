@@ -319,11 +319,11 @@ async function pubApi(path,method='GET',data){
 }
 function closePublisherReview(){pubReviewVersion++;const root=by('publisherReview');root?.replaceChildren();root?.classList.add('hidden')}
 async function deleteLocalClip(id,sent=false){
- if(!await appConfirm(sent?'Excluir do celular?':'Excluir clipe?',sent?'O arquivo local e este item do histórico serão removidos. O vídeo no TikTok será mantido.':'O clipe será removido do celular e da fila de publicação. Vídeos já publicados no TikTok serão mantidos.','Excluir',true,'trash'))return false;
+ if(!await appConfirm(sent?'Excluir do celular?':'Excluir clipe?',sent?'O arquivo local e este item do histórico serão removidos. O vídeo no TikTok será mantido.':'O clipe e as cópias gerenciadas serão excluídos do celular e dos motores. Se o Android pedir autorização, confirme. Vídeos já publicados no TikTok serão mantidos.','Excluir',true,'trash'))return false;
  try{
   const deletion=await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
   let managedCopiesRemoved=deletion.managed_gallery_copy_removed!==false;
-  try{if(window.CortaLiveAndroid?.deleteManagedCopies)managedCopiesRemoved=managedCopiesRemoved&&window.CortaLiveAndroid.deleteManagedCopies(id)!==false}catch(e){managedCopiesRemoved=false}
+  try{if(window.CortaLiveAndroid?.deleteManagedCopies){const androidRemoved=window.CortaLiveAndroid.deleteManagedCopies(id)!==false;managedCopiesRemoved=managedCopiesRemoved&&androidRemoved}}catch(e){managedCopiesRemoved=false}
   pubThumbs.delete(id);pubRows=pubRows.filter(r=>r.id!==id);pubSignature='';st.clipFingerprint='';
   if(['publisher','sent'].includes(st.tab)){closePublisherReview();pubRenderRows();await loadPublisher()}
   await refresh();const remotePending=deletion.remote_delete_state!=='DONE';const copyMessage=managedCopiesRemoved?'Cópias sem registro não foram alteradas.':'Uma cópia gerenciada foi preservada; confirme a autorização do Android para removê-la.';notify((remotePending?'Arquivo local excluído; exclusão na VPS pendente de sincronização. ':'Exclusão local e remota concluída. ')+copyMessage);return true;

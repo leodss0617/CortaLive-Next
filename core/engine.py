@@ -920,32 +920,35 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     staged.replace(output)
                     exe("UPDATE clip_edits SET state='done',error='',updated=? WHERE id=?",(time.time(),cid))
                 return cid
-            staged.replace(output)
-            _render_log(jid,'encode','complete',time.monotonic()-phase_started)
-            text=' '.join(x[2] for x in lines).strip()
-            true_duration=check_media(output)
-            if true_duration<2:raise RuntimeError('Arquivo inválido')
-            from .clip_series import source_position
-            position, connection = source_position(DATA/'sessions'/jid, files, start)
-            queue.update_progress(96,'Salvando clipe e transcrição')
-            phase_started=time.monotonic();_render_log(jid,'persist','start')
-            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection,capture_accepted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
-                 source_meta['source_channel_id'],source_meta['source_name'],
-                 source_meta['source_platform'],source_meta['source_stream_id'],
-                 source_meta['source_date'], position, connection, 1))
-            try:
-                folder=(DATA/'sessions'/jid).resolve()
-                originals=[]
-                for f in files:
-                    f=Path(f)
-                    if f.is_symlink() or not f.resolve(strict=True).is_relative_to(folder):raise ValueError('fonte não gerenciada')
-                    st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
-                exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration})))
-            except (OSError,ValueError):pass
-            _render_log(jid,'persist','complete',time.monotonic()-phase_started)
-            queue.update_progress(100,'Corte salvo')
-            return cid
+            from publisher_local.export_registry import clip_deleted
+            with LOCK:
+                if clip_deleted(DATA,cid):raise ValueError('Clipe excluído definitivamente')
+                staged.replace(output)
+                _render_log(jid,'encode','complete',time.monotonic()-phase_started)
+                text=' '.join(x[2] for x in lines).strip()
+                true_duration=check_media(output)
+                if true_duration<2:raise RuntimeError('Arquivo inválido')
+                from .clip_series import source_position
+                position, connection = source_position(DATA/'sessions'/jid, files, start)
+                queue.update_progress(96,'Salvando clipe e transcrição')
+                phase_started=time.monotonic();_render_log(jid,'persist','start')
+                exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection,capture_accepted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
+                     source_meta['source_channel_id'],source_meta['source_name'],
+                     source_meta['source_platform'],source_meta['source_stream_id'],
+                     source_meta['source_date'], position, connection, 1))
+                try:
+                    folder=(DATA/'sessions'/jid).resolve()
+                    originals=[]
+                    for f in files:
+                        f=Path(f)
+                        if f.is_symlink() or not f.resolve(strict=True).is_relative_to(folder):raise ValueError('fonte não gerenciada')
+                        st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
+                    exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration})))
+                except (OSError,ValueError):pass
+                _render_log(jid,'persist','complete',time.monotonic()-phase_started)
+                queue.update_progress(100,'Corte salvo')
+                return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
 
@@ -1241,26 +1244,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(400,{'error':'Versão do protocolo híbrido incompatível'})
             if hybrid_delete:
                 from publisher_local.hybrid_remote import HybridRemoteStore
-                ident=hybrid_delete.group(1);store=HybridRemoteStore(DATA)
-                try:
-                    item=store.get(ident)
-                    if not item:
-                        # This path is reached only when the hybrid delete route exists.
-                        # Persist the tombstone before acknowledging an already-absent id.
+                from . import remote_render
+                ident=hybrid_delete.group(1)
+                with LOCK:
+                    store=HybridRemoteStore(DATA)
+                    try:
+                        source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
+                        if source_clip and (source_clip.get('source_platform')!='hybrid' or not source_clip['filename'].startswith('hybrid-'+ident+'-')):
+                            return self.out(409,{'error':'ID pertence a um clipe independente'})
                         store.tombstone(ident)
-                        return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
-                    if item.get('state')=='DELETED':return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
-                    source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
-                    if not source_clip or source_clip.get('source_platform')!='hybrid' or not source_clip.get('filename','').startswith('hybrid-'+ident+'-'):
-                        return self.out(404,{'error':'Candidato híbrido não encontrado'})
-                    store.tombstone(ident)
-                finally:store.close()
-                try:
-                    from publisher_local import ui_api
-                    result=ui_api.delete_local(ident)
-                    return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':result.get('ok') is True})
-                except ValueError as e:return self.out(409,{'error':str(e)[:160]})
-                except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+                        candidate=store.get(ident) or {}
+                        if candidate.get('media_path') and (Path(candidate['media_path']).exists() or Path(candidate['media_path']).is_symlink()):
+                            return self.out(503,{'error':'Proxy remoto ainda existe'})
+                        # A previous attempt may have marked the proxy deleted
+                        # before its local copy could be removed. Retry cleanup.
+                        if not remote_render.remove_deleted_result(sys.modules[__name__],ident):
+                            return self.out(503,{'error':'Exclusão remota ainda em andamento'})
+                        from publisher_local import ui_api
+                        result=ui_api.delete_local(ident,propagate=False)
+                        if not result.get('ok') or result.get('managed_gallery_copy_removed') is False:
+                            return self.out(503,{'error':'Exclusão híbrida pendente'})
+                        cleanup_clip_edits()
+                        if qry('SELECT id FROM clips WHERE id=?',(ident,),True):
+                            return self.out(503,{'error':'Arquivo remoto ainda registrado'})
+                        return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':True})
+                    except ValueError as e:return self.out(409,{'error':str(e)[:160]})
+                    except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+                    finally:store.close()
             if hybrid_retry:
                 if self.headers.get('X-CortaLive-Media-Consent')!='yes':return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
                 size=int(self.headers.get('Content-Length','0'))
@@ -1506,7 +1516,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if ui_api is not None and DATA.resolve()==ui_api.SOURCE.resolve() and (ui_api.HOME/'queue.sqlite3').is_file():
                 if self.client_address[0] not in ('127.0.0.1','::1'):
                     return self.out(403,{'error':'Exclusão sincronizada somente no motor local'})
-                try:return self.out(200,ui_api.delete_local(cid))
+                try:
+                    with LOCK:
+                        result=ui_api.delete_local(cid)
+                        cleanup_clip_edits()
+                    return self.out(200,result)
                 except ValueError as e:return self.out(409,{'error':str(e)})
                 except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
             c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)

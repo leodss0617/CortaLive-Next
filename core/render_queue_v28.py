@@ -252,6 +252,9 @@ def manual_pending():
         return any(task[2][0]=='manual' for task in _heap)
 
 def _enqueue(priority,key,task):
+    if task[0]=='auto' and _engine is not None and getattr(_engine,'DATA',None) is not None:
+        from publisher_local.export_registry import clip_deleted
+        if clip_deleted(_engine.DATA,task[2]):return False
     with _condition:
         if key in _keys:return False
         _keys.add(key)
@@ -392,11 +395,15 @@ def _remote_worker():
                     _remove_auto_candidate(engine,task);_keys.discard(key);_remote_attempted.discard(key)
                     _retry_at.pop(key,None);_retry_attempts.pop(key,None)
                 else:
-                    # Same clip ID and source; local retry cannot duplicate a
-                    # temporary VPS output which never enters its gallery.
-                    heapq.heappush(_heap,entry)
-                    _append_render_event(engine,task[1],'remote_render','fallback_local')
-                    _record_result(engine,task,'waiting','VPS indisponível; corte devolvido à fila local')
+                    from publisher_local.export_registry import clip_deleted
+                    if clip_deleted(engine.DATA,task[2]):
+                        _remove_auto_candidate(engine,task);_keys.discard(key);_remote_attempted.discard(key)
+                    else:
+                        # Same clip ID and source; local retry cannot duplicate a
+                        # temporary VPS output which never enters its gallery.
+                        heapq.heappush(_heap,entry)
+                        _append_render_event(engine,task[1],'remote_render','fallback_local')
+                        _record_result(engine,task,'waiting','VPS indisponível; corte devolvido à fila local')
                 _remote_current.clear();_condition.notify_all()
 
 def _resource_watchdog():
@@ -618,6 +625,10 @@ def _worker():
                 if e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,)):
                     requeued=_defer_unavailable_task(task,e,'aguardando marcação manual prioritária')
                     continue
+            from publisher_local.export_registry import clip_deleted
+            if kind=='auto' and clip_deleted(e.DATA,ident):
+                _remove_auto_candidate(e,task)
+                continue
             existing=e.qry('SELECT id FROM clips WHERE id=?',(ident,),True)
             result=ident if existing else e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,

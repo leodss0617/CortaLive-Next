@@ -63,7 +63,27 @@ def cleanup(engine):
         if p.is_symlink() or not p.is_dir() or not ID.fullmatch(p.name):continue
         if time.time()-p.stat().st_mtime>TTL:shutil.rmtree(p)
 
+def remote_deleted(engine,cid):
+    from publisher_local.hybrid_remote import HybridRemoteStore
+    if not (engine.DATA/'hybrid.sqlite3').is_file():return False
+    store=HybridRemoteStore(engine.DATA)
+    try:
+        return bool(store.db.execute('SELECT 1 FROM hybrid_tombstones WHERE clip_id=?',(cid,)).fetchone())
+    finally:store.close()
+
+def remove_deleted_result(engine,cid):
+    p=folder(engine,cid)
+    if not p.exists():return True
+    # Never remove files while a worker may be writing them.
+    if not _slot.acquire(False):return False
+    try:
+        if p.is_symlink():return False
+        shutil.rmtree(p)
+        return not p.exists()
+    finally:_slot.release()
+
 def status(engine,cid):
+    if remote_deleted(engine,cid):return {'state':'DELETED'}
     p=folder(engine,cid);s=read_json(p/'status.json')
     if s.get('state') in ('UPLOADING','RENDERING') and not _slot.locked():return {'state':'FAILED','note':'Motor reiniciado'}
     return s or {'state':'MISSING'}
@@ -102,6 +122,7 @@ def handle_post(handler,engine,path):
         if meta['id']!=cid:raise ValueError('Identidade inválida')
         p=folder(engine,cid)
         old=status(engine,cid)
+        if old.get('state')=='DELETED':return handler.out(410,{'error':'Clipe excluído'})
         if old.get('state')=='DONE':
             if any(read_json(p/'meta.json').get(k)!=meta[k] for k in ('sha256','duration','offset','camera')):return handler.out(409,{'error':'ID já utilizado'})
             return handler.out(200,old)
@@ -247,6 +268,8 @@ def offload(engine,task,cfg,progress):
         pos,connection=source_position(engine.DATA/'sessions'/jid,files,offset)
         dest=engine.DATA/'clips';dest.mkdir(exist_ok=True);out=dest/(cid+'.mp4')
         with engine.LOCK:
+            from publisher_local.export_registry import clip_deleted
+            if clip_deleted(engine.DATA,cid):return False
             if engine.qry('SELECT id FROM clips WHERE id=?',(cid,),True):return True
             if out.exists():return False
             os.replace(stage,out)
