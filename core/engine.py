@@ -789,10 +789,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             try:
                 if source_width>=source_height:
                     window=min(8,duration)
-                    for offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
+                    for sample_offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
                         if cancel_event is not None and cancel_event.is_set():return None
-                        candidate=camera_for_render(files,intermediate,start+offset,window)
+                        candidate=camera_for_render(files,intermediate,start+sample_offset,window)
                         if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):candidates.append(candidate)
+                if not edit_parent and clip_id and mode=='auto' and not semantic:
+                    state,late=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
+                    if late:semantic=late;_render_log(jid,'semantic_layout','late_ready')
                 scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if abs(duration-seconds)<.25 and abs(start-offset)<.05 else None)
                 # Speaker classification uses actual current scene geometry.
                 first=next((sc.camera for sc in scene_plan if sc.camera),())

@@ -266,6 +266,59 @@ def corner_webcam(source,start,duration,cancel_event=None):
     if best is None:return ()
     return best[1]
 
+def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None):
+    """Rank real insets using repeated facial evidence, not circular HUD/border geometry."""
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return []
+    detector=cv2.CascadeClassifier(path);cap=cv2.VideoCapture(str(source));frames=[]
+    try:
+        for frac in (.03,.17,.31,.48,.64,.81,.96):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+duration*frac)*1000)
+            ok,f=cap.read()
+            if ok:
+                if f.shape[1]<f.shape[0]:return []
+                frames.append(cv2.cvtColor(cv2.resize(f,(640,360)),cv2.COLOR_BGR2GRAY))
+    finally:cap.release()
+    if len(frames)<3:return []
+    candidates=list(candidates)
+    for hint in advice:
+        if hint.get('camera'):candidates.append(tuple(hint['camera']))
+    # Rounded inset boxes on each corner, including large IRL facecams.
+    for w,h in ((.42,.42),(.34,.34),(.28,.28),(.22,.22)):
+        for x in (.004,1-w-.004):
+            for y in (.004,1-h-.004):candidates.append((x,y,w,h))
+    tested=[];rank=[]
+    for c in candidates:
+        if any(max(abs(a-b) for a,b in zip(c,t))<.025 for t in tested):continue
+        tested.append(c)
+        x,y,w,h=c
+        if w*h>.23 or not .07<=w<=.48 or not .08<=h<=.50:continue
+        x0,y0=int(x*640),int(y*360);x1,y1=min(640,round((x+w)*640)),min(360,round((y+h)*360))
+        if min(x1-x0,y1-y0)<20:continue
+        hits=[];edges=0
+        for f in frames:
+            roi=f[y0:y1,x0:x1];z=cv2.resize(roi,None,fx=1.5,fy=1.5)
+            boxes=detector.detectMultiScale(cv2.equalizeHist(z),1.12,5,minSize=(25,25))
+            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.18 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.18]
+            if eligible:hits.append(max(eligible,key=lambda b:b[2]*b[3]))
+            edges+=int(_edge_present(f,c))
+        if len(hits)<max(3,math.ceil(len(frames)*.43)):continue
+        if edges<2:continue
+        # A static map/HUD must not count as a camera. Genuine webcam pixels change.
+        crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
+        movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
+        if movement<5:continue
+        # Prefer full inset, with border evidence and enough space around the face.
+        score=len(hits)*5+edges*1.6+min(movement,28)*.08+w*h*12
+        rank.append((score,c))
+    if not rank:return []
+    rank.sort(reverse=True)
+    best=rank[0][1]
+    return [best]+[c for score,c in rank[1:] if score>=rank[0][0]-.5 and not _inside((c[0]+c[2]/2,c[1]+c[3]/2,0,0),best) and not _inside((best[0]+best[2]/2,best[1]+best[3]/2,0,0),c)]
+
 def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
     import cv2
     import numpy as np
@@ -282,8 +335,10 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
     base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
     advice=validate_context(context,duration) if preference=='auto' else []
     recovered=corner_webcam(source,start,duration,cancel_event)
-    if recovered:
-        base_candidates=[recovered]+[c for c in base_candidates if max(abs(a-b) for a,b in zip(c,recovered))>.075]
+    if recovered:base_candidates.insert(0,recovered)
+    base_candidates=verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
+    recovered=base_candidates[0] if base_candidates else ()
+
     deadline=time.monotonic()+85
     try:
         points={min(duration-.05,duration*i/(count-1)) for i in range(count)}
@@ -295,9 +350,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
             if time.monotonic()>deadline:break
             hint=next((a for a in advice if a['start']<=t<a['end']),None)
             candidates=list(base_candidates)
-            if hint and hint['camera'] and hint['confidence']>=.90 and (not base_candidates or hint['mode']=='group'):
-                region=tuple(hint['camera'])
-                if not any(max(abs(a-b) for a,b in zip(region,c))<.035 for c in candidates):candidates.insert(0,region)
+
             cap.set(cv2.CAP_PROP_POS_MSEC,(start+max(0,t))*1000)
             ok,frame=cap.read()
             if not ok:continue
@@ -414,11 +467,9 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{p}game]'+_fit(720,HEIGHT-BAND-upper)+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
         elif w>=h and s.mode in ('content','group') and not s.camera:
-            g.append(f'[{src}]split=2[{p}detail][{p}wide]')
-            g.append(f'[{p}detail]'+_fill(720,778)+f'[{p}top]')
-            g.append(f'[{p}wide]'+_fit(720,406)+f'[{p}bottom]')
-            g.append(f'[{p}top][{p}bottom]vstack=inputs=2[{p}joined]')
-            g.append(f'[{p}joined]pad=720:1280:0:0:color=0x0b1a2b[{out}]')
+            # Never repeat the same source or invent an inset. A single full-width
+            # landscape picture is safer than cropping out the subject.
+            g.append(f'[{src}]'+_fit(720,HEIGHT-BAND)+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
         else:
             if s.mode=='solo' and s.camera and s.faces:
                 filt=_crop(s.camera,w,h)+','+_fill(720,HEIGHT-BAND)

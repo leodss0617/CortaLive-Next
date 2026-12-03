@@ -72,6 +72,17 @@ public class MainActivity extends Activity {
     CheckBox enabled=new CheckBox(this);enabled.setText("Ativar avisos de início de monitoramento");enabled.setChecked(prefs().getBoolean("notify_enabled",true));holder.addView(enabled);
     CheckBox clips=new CheckBox(this);clips.setText("Avisar quando um clipe estiver pronto");clips.setChecked(prefs().getBoolean("notify_clips",false));holder.addView(clips);
     holder.addView(line("Os avisos são do CortaLive. Funcionam em segundo plano enquanto o serviço estiver ativo; o Android pode restringi-lo. Não repetem a cada reconexão.",13,0xffb3c4d5));
+    long last=prefs().getLong("notify_last_poll",0);
+    holder.addView(line("Estado: "+prefs().getString("notify_status","Ainda não verificado")+(last>0?"\nÚltima consulta: "+new java.text.SimpleDateFormat("dd/MM HH:mm:ss",java.util.Locale.getDefault()).format(new java.util.Date(last)):""),13,0xffb3c4d5));
+    Button test=styledButton("Enviar notificação de teste",true);holder.addView(test);
+    test.setOnClickListener(v->{
+        if(!LiveNotifications.test(this)){
+            Toast.makeText(this,"Permita as notificações nas configurações do Android.",Toast.LENGTH_LONG).show();
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
+        }else Toast.makeText(this,"Teste enviado ao Android. Confira a barra de notificações.",Toast.LENGTH_LONG).show();
+    });
+    Button system=styledButton("Permissões do Android",false);holder.addView(system);
+    system.setOnClickListener(v->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
     new AlertDialog.Builder(this).setTitle("Notificações do CortaLive").setView(holder).setNegativeButton("Cancelar",null).setPositiveButton("Salvar",(d,w)->{
        SharedPreferences.Editor edit=prefs().edit().putBoolean("notify_enabled",enabled.isChecked()).putBoolean("notify_clips",clips.isChecked());
        if(enabled.isChecked()&&!prefs().getBoolean("notify_enabled",false))edit.putLong("notify_since",System.currentTimeMillis()/1000);
@@ -401,7 +412,7 @@ public class MainActivity extends Activity {
   }
   @JavascriptInterface public void rememberPairing(String key){
      if(key==null||key.length()<16||key.length()>256)return;
-     prefs().edit().putString("key_"+pairingProfile(),key).apply();
+     prefs().edit().putString("key_"+pairingProfile(),key).apply();runOnUiThread(()->ensureNotifications(false));
   }
   @JavascriptInterface public void shareClip(String id){fetchClip(id,false);}
   @JavascriptInterface public void downloadClip(String id){fetchClip(id,true);}

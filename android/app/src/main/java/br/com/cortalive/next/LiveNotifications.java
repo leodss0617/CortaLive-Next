@@ -24,10 +24,19 @@ public class LiveNotifications extends Service {
     }
     static void start(Context c){
         if(!permitted(c)||!c.getSharedPreferences("config",MODE_PRIVATE).getBoolean("notify_enabled",false))return;
-        try{c.startForegroundService(new Intent(c,LiveNotifications.class));}catch(RuntimeException ignored){}
+        try{c.startForegroundService(new Intent(c,LiveNotifications.class));}catch(RuntimeException e){c.getSharedPreferences("config",MODE_PRIVATE).edit().putString("notify_status","Android bloqueou o serviço: "+e.getClass().getSimpleName()).apply();}
     }
     @Override public IBinder onBind(Intent i){return null;}
     private NotificationManager manager(){return getSystemService(NotificationManager.class);}
+    static boolean test(Context c){
+        if(!permitted(c))return false;
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        if(!nm.areNotificationsEnabled())return false;
+        nm.createNotificationChannel(new NotificationChannel(EVENTS,"Lives e clipes",NotificationManager.IMPORTANCE_DEFAULT));
+        if(nm.getNotificationChannel(EVENTS).getImportance()==NotificationManager.IMPORTANCE_NONE)return false;
+        nm.notify(702,new Notification.Builder(c,EVENTS).setSmallIcon(R.drawable.ic_notify).setContentTitle("CortaLive · Teste de notificação").setContentText("Se você recebeu este aviso, o Android está permitindo as notificações.").setAutoCancel(true).build());
+        return true;
+    }
     private PendingIntent openApp(){
         Intent i=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(this,0,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -51,7 +60,7 @@ public class LiveNotifications extends Service {
         return START_STICKY;
     }
     private void status(String s){
-        if(running&&!lastStatus.equals(s)){lastStatus=s;manager().notify(WATCH_ID,watch(s));}
+        if(running&&!lastStatus.equals(s)){lastStatus=s;prefs().edit().putString("notify_status",s).apply();manager().notify(WATCH_ID,watch(s));}
     }
     private String endpoint(String mode){
         if(mode.equals("vps"))return prefs().getString("vps_address","");
@@ -90,6 +99,9 @@ public class LiveNotifications extends Service {
                         JSONObject result=new JSONObject(out.toString("UTF-8"));JSONArray list=result.getJSONArray("events");
                         // Do not dispatch stale responses after the motor or settings change.
                         if(!running||!prefs().getBoolean("notify_enabled",false)||!endpoint.equals(endpoint(prefs().getString("preferred","termux")).replaceAll("/+$","")))return;
+                        if(!manager().areNotificationsEnabled() || manager().getNotificationChannel(EVENTS).getImportance()==NotificationManager.IMPORTANCE_NONE){
+                            status("Canal de avisos bloqueado pelo Android");return;
+                        }
                         for(int x=0;x<list.length();x++){
                             JSONObject e=list.getJSONObject(x);long seq=e.getLong("seq");if(seq<=cursor)continue;
                             String kind=e.optString("kind"),name=e.optString("name","Canal"),platform=e.optString("platform","");
@@ -100,10 +112,11 @@ public class LiveNotifications extends Service {
                                   .setContentText(name+(platform.isEmpty()?"":" · "+platform.toUpperCase(java.util.Locale.ROOT)))
                                   .setStyle(new Notification.BigTextStyle().bigText(name+(live?" — captura confirmada. Os cortes serão analisados automaticamente.":" — novo corte disponível no CortaLive.")))
                                   .setAutoCancel(true).setContentIntent(openApp()).setWhen((long)(e.optDouble("created",System.currentTimeMillis()/1000.0)*1000)).build();
-                                manager().notify(cursorKey+":"+seq,701,n);
+                                manager().notify(cursorKey+":"+seq,701,n);prefs().edit().putLong("notify_last_event",System.currentTimeMillis()).apply();
                             }
                             cursor=seq;prefs().edit().putLong(cursorKey,cursor).commit();
                         }
+                        prefs().edit().putLong("notify_last_poll",System.currentTimeMillis()).apply();
                         status("Motor conectado · aguardando eventos");
                         if(list.length()==100)delay=1;
                     }finally{conn.disconnect();}
@@ -112,5 +125,5 @@ public class LiveNotifications extends Service {
         }catch(Exception e){status("Motor indisponível · tentando reconectar");delay=30;}
         finally{if(running&&executor!=null&&!executor.isShutdown())try{executor.schedule(this::tick,delay,TimeUnit.SECONDS);}catch(RejectedExecutionException ignored){}}
     }
-    @Override public void onDestroy(){running=false;if(executor!=null)executor.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+    @Override public void onDestroy(){running=false;prefs().edit().putString("notify_status","Serviço de avisos parado").apply();if(executor!=null)executor.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
 }
