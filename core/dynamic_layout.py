@@ -106,7 +106,7 @@ def contextual_mode(local,faces,cam,advice):
         if not cam and len(faces)==1 and faces[0][2]>=.18:return 'solo',()
         return local,cam
     if mode=='reaction_large' and len(people)==1 and advice['confidence']>=.90:return mode,cam
-    if mode=='content' and advice['confidence']>=.93:return ('reaction' if cam else 'content'),cam
+    if mode=='content' and advice['confidence']>=.90:return 'content',cam
     if mode=='reaction' and cam:return 'reaction',cam
     return local,cam
 
@@ -318,7 +318,9 @@ def context_camera_policy(advice,duration):
     solo=sum(a['end']-a['start'] for a in advice if a['mode']=='solo' and not a['camera'] and a['confidence']>=.90)
     absent=sum(a['end']-a['start'] for a in advice if a['mode']=='content' and not a['camera'] and a['confidence']>=.93)
     known=[tuple(a['camera']) for a in advice if a['camera'] and a['mode'] in ('reaction','group','reaction_large','content') and a['confidence']>=.90]
-    return solo>=duration*.65 or absent>=duration*.80,known
+    # Explicit single-camera evidence outweighs a guessed inset, unless
+    # a genuine split is also described in the same clip.
+    return (not known and (solo>=duration*.45 or absent>=duration*.80)),known
 
 
 def same_camera(a,b):
@@ -535,15 +537,27 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
     advice=validate_context(context,duration) if preference=='auto' else []
     veto,known=context_camera_policy(advice,duration)
     base_candidates=[] if veto else verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
-    if known:base_candidates=[c for c in base_candidates if any(same_camera(c,k) for k in known)]
+    if known:
+        matched=[]
+        for c in base_candidates:
+            k=next((k for k in known if same_camera(c,k)),None)
+            if k:
+                # A rectangular proposal can absorb adjacent scene pixels.
+                # Intersect the two confirmed regions rather than enlarging.
+                l=max(c[0],k[0]);t=max(c[1],k[1]);r=min(c[0]+c[2],k[0]+k[2]);b=min(c[1]+c[3],k[1]+k[3])
+                if r-l>=.07 and b-t>=.08:matched.append((l,t,r-l,b-t))
+        base_candidates=matched
     recovered=base_candidates[0] if base_candidates else ()
     full_track=None
-    if preference in ('auto','layout_solo') and (not recovered or veto):
+    if preference in ('auto','layout_solo') and (not recovered or veto or not known):
         full_track=track_subject(source,start,duration,cancel_event=cancel_event)
         focus,coverage,single=full_track
         # A confirmed webcam takes priority over a larger face in the content.
         # Without one, only a stable scene with temporal evidence gets a solo crop.
-        if focus and coverage>=.12 and single and not recovered:
+        outside=(sum(not recovered[0]-.03<=x<=recovered[0]+recovered[2]+.03 for _,x in focus)/max(1,len(focus))) if recovered else 1.
+        # A large central body track in a stable studio is better evidence
+        # than a corner-pattern guess. Never override a described real webcam.
+        if focus and coverage>=.12 and (single or veto) and (not recovered or (not known and single and coverage>=.40 and outside>=.85)):
             cap.release()
             return [Scene(0,duration,'solo',focus=focus)]
 
@@ -760,7 +774,7 @@ def _tracked_fill(w,h,tw,th,focus=(),region=()):
 
 def _editorial_filter(scene,tw,th):
     if scene.effect=='monochrome':return ',hue=s=0'
-    if scene.effect=='closeup':
+    if scene.effect=='closeup' and not near_camera(scene) and not any(f[3]>.42 for f in scene.faces):
         return f",zoompan=z='1+0.10*min(1,on/24)*min(1,max(0,({(scene.end-scene.start)*24:.3f}-on)/24))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={tw}x{th}:fps=24,setsar=1"
     return ''
 
@@ -774,9 +788,20 @@ def _object_region(scene,w,h,tw,th):
     if rw>r or rh>s:return ()
     return max(u,min(u+r-rw,x+bw/2-rw/2)),max(v,min(v+s-rh,y+bh/2-rh/2)),rw,rh
 
+def near_camera(scene):
+    if not scene.camera:return False
+    _,_,w,h=scene.camera
+    faces=[f for f in scene.faces if _inside(f,scene.camera)]
+    faces.extend(f for _,f in scene.tracks if _inside(f,scene.camera))
+    return any(f[2]>=w*.40 or f[3]>=h*.55 for f in faces)
+
+def natural_camera_panel(scene,w,h,tw,th):
+    return _crop(scene.camera,w,h)+','+_fit(tw,th)
+
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
-        return {'reaction':778,'group':818,'reaction_large':818,'content':440}[scene.mode]
+        if scene.mode=='content' or near_camera(scene):return 440
+        return {'reaction':778,'group':818,'reaction_large':818}[scene.mode]
     return HEIGHT-BAND
 
 def graph(plan,w,h,subtitles=False,brand=True):
@@ -789,22 +814,33 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{src}]split=2[{p}cam][{p}game]')
             # Keep every participant visible for a group; never crop the lower game.
             positions=tuple((t,f[0]+f[2]/2) for t,f in s.tracks if _inside(f,s.camera))
-            if s.mode=='group':
-                people=[f for f in s.faces if _inside(f,s.camera)]
-                span=max((f[0]+f[2] for f in people),default=0)-min((f[0] for f in people),default=0)
-                capacity=s.camera[3]*h*720/upper/w
-                top=_crop(s.camera,w,h)+','+(_fit(720,upper) if span>capacity*.9 else _fill(720,upper))
+            if near_camera(s) or s.mode in ('group','content'):
+                top=natural_camera_panel(s,w,h,720,upper)
             else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
-            g.append(f'[{p}cam]'+top+_editorial_filter(s,720,upper)+f'[{p}top]')
+            # Do not add an extra zoom to an inset.
+            effect=_editorial_filter(s,720,upper) if s.effect=='monochrome' else ''
+            g.append(f'[{p}cam]'+top+effect+f'[{p}top]')
             g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
-            g.append(f'[{p}game]'+(_fit(720,HEIGHT-BAND-upper) if s.mode=='reaction' else _fill(720,HEIGHT-BAND-upper))+f'[{p}bottom]')
+            lower=HEIGHT-BAND-upper
+            if s.mode=='content':
+                # IRL: the actual scene/objects are more important than a face.
+                g.append(f'[{p}game]'+_fill(720,lower)+f'[{p}bottom]')
+            elif upper==440:
+                # A close source webcam must not be enlarged. Keep all gameplay
+                # pixels and fill the spare panel area with subdued background.
+                g.append(f'[{p}game]split=2[{p}bg][{p}fg]')
+                g.append(f'[{p}bg]'+_fill(720,lower)+f',gblur=sigma=24,eq=brightness=-0.18[{p}back]')
+                g.append(f'[{p}fg]scale=720:{lower}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[{p}front]')
+                g.append(f'[{p}back][{p}front]overlay=(W-w)/2:(H-h)/2[{p}bottom]')
+            else:
+                g.append(f'[{p}game]'+_fit(720,lower)+f'[{p}bottom]')
             g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
         else:
             # Even the error/fallback plan fills the portrait. No duplicated
             # picture, no small landscape strip in the middle of the screen.
             focus=s.focus or tuple((t,f[0]+f[2]/2) for t,f in s.tracks)
             if s.mode=='solo' and s.camera:
-                filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus,s.camera)
+                filt=natural_camera_panel(s,w,h,720,HEIGHT-BAND)
             elif s.mode=='group' and not s.camera:
                 # Keep group centroid rather than jumping between individual faces.
                 center=sum(f[0]+f[2]/2 for f in s.faces)/len(s.faces) if s.faces else .5
@@ -827,6 +863,34 @@ def graph(plan,w,h,subtitles=False,brand=True):
         g.append('[marked]ass=dynamic-labels.ass[branded]');label='branded'
     g.append(f'[{label}]'+('ass=subtitles.ass[out]' if subtitles else 'null[out]'))
     return ';'.join(g)
+
+def output_quality(path,plan,duration):
+    """Cheap full-timeline luma check. Does not claim semantic quality."""
+    import numpy as np
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-i',str(path),'-an','-vf','fps=4,scale=72:128:flags=area,format=gray','-f','rawvideo','pipe:1']
+    try:r=subprocess.run(args,capture_output=True,timeout=max(35,min(180,duration*.8)))
+    except subprocess.TimeoutExpired:return 'QUALITY_SCAN_TIMEOUT'
+    if r.returncode:return 'QUALITY_DECODE_ERROR'
+    n=len(r.stdout)//(72*128)
+    if n<max(4,math.floor(duration*4)-4):return 'QUALITY_TRUNCATED'
+    frames=np.frombuffer(r.stdout[:n*72*128],np.uint8).reshape(n,128,72)
+    streak=0;panel_streak=0
+    for i,f in enumerate(frames):
+        scene=next((s for s in plan if s.start<=i/4<s.end),plan[-1])
+        y=round(band_position(scene)/10);end=min(128,y+math.ceil(BAND/10)+1)
+        # Mask branding and subtitles in the bottom edge of each panel.
+        view=np.concatenate((f[:max(0,y-1)].ravel(),f[end:124].ravel()))
+        dark=bool(view.size and np.percentile(view,98)<30 and view.std()<9)
+        streak=streak+1 if dark else 0
+        if streak>=6:return 'BLACK_SCREEN'
+        if scene.camera and y<118:
+            upper=f[:max(0,y-1)];lower=f[end:124]
+            def dark_panel(a):
+                return bool(a.size and np.percentile(a,98)<24 and a.std()<7)
+            panel_streak=panel_streak+1 if (dark_panel(upper) or dark_panel(lower)) else 0
+            if panel_streak>=8:return 'BLACK_PANEL'
+        else:panel_streak=0
+    return ''
 
 def make_brand(assets,scratch,plan,name,title):
     """Reuse exact channel logo and existing platform icons; add YouTube play mark."""

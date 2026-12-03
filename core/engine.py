@@ -896,6 +896,21 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
             if cancel_event is not None and cancel_event.is_set():return None
+            queue.update_progress(95,'Verificando qualidade do vídeo')
+            issue=dynamic_layout.output_quality(staged,scene_plan,duration)
+            if issue:
+                _render_log(jid,'visual_quality','retry',reason=issue)
+                # A single software retry with the same timeline and verified
+                # geometry, without visual effects. Never publish a black or
+                # truncated output just because its container is valid.
+                from dataclasses import replace
+                scene_plan=[replace(sc,effect='none',detail=()) for sc in scene_plan]
+                filters=scene_filters(scene_plan);result=encode(False)
+                if result in ('interrupted','cancelled'):return None
+                if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
+                issue=dynamic_layout.output_quality(staged,scene_plan,duration)
+                if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
+            _render_log(jid,'visual_quality','complete')
             if edit_parent:
                 with LOCK:
                     if not qry('SELECT id FROM clips WHERE id=?',(edit_parent,),True):return None
