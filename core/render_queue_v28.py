@@ -124,13 +124,14 @@ def _remove_auto_candidate(engine, task):
     return True
 
 
-def recover_auto_backlog(engine, job_id):
+def recover_auto_backlog(engine, job_id, explicit=False):
     path=_backlog_path(engine,job_id)
     items=_read_auto_backlog(path)
     if items is None:return 0
     folder=(engine.DATA/'sessions'/job_id).resolve()
     recovered=0
     for item in items:
+        if not explicit and 'qualidade visual reprovada' in str(item.get('last_error','')).casefold():continue
         try:
             ident=str(item['id'])
             files=tuple(Path(name).resolve(strict=True) for name in item['files'])
@@ -148,8 +149,15 @@ def recover_auto_backlog(engine, job_id):
 def recover_all_auto_backlogs(engine):
     root=engine.DATA/'sessions'
     if not root.is_dir():return 0
-    return sum(recover_auto_backlog(engine,path.parent.name)
-               for path in root.glob('*/render-backlog.json'))
+    recovered=0
+    for path in root.glob('*/render-backlog.json'):
+        jid=path.parent.name
+        job=engine.qry('SELECT state,updated FROM jobs WHERE id=?',(jid,),True)
+        # Preserve files/backlog for explicit recovery, but do not revive
+        # intentionally stopped or hours-old broadcasts during a normal boot.
+        if not job or job['state']=='STOPPED' or (job['state']=='DONE' and time.time()-job['updated']>MAX_STORY_TAIL_AGE):continue
+        recovered+=recover_auto_backlog(engine,jid)
+    return recovered
 
 def _wait_for_resources(engine, cancel_event):
     mode=engine.RESOURCE_MODE
@@ -679,7 +687,7 @@ def recover(job_id,include_errors=False,include_auto=False):
               (job_id,))
     before=snapshot()['queued']
     schedule(job_id,parts,final=True)
-    auto_recovered=recover_auto_backlog(e,job_id)
+    auto_recovered=recover_auto_backlog(e,job_id,explicit=include_auto)
     if include_auto and not e.qry('SELECT id FROM clips WHERE job_id=? LIMIT 1',(job_id,)):
         queued=any(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
         if not queued:

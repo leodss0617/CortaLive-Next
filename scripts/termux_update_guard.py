@@ -101,7 +101,10 @@ def api_status_is_idle(payload):
     render = payload.get("render")
     if not isinstance(render, dict):
         return False
-    if set(render) != {"current", "queued", "manual_queued", "tasks"}:
+    fields={"current","queued","manual_queued","tasks"}
+    if set(render) not in (fields,fields|{"remote"}):
+        return False
+    if "remote" in render and render["remote"]!={}:
         return False
 
     queued = render["queued"]
