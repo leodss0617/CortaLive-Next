@@ -49,7 +49,7 @@ class RenderQueueRecoveryTests(unittest.TestCase):
                 queue._engine=engine
                 with patch('core.capture_v26.restore_timeline',return_value=[
                     {'path':str(source),'dur':100,'score':95,'connection':'connection_01'}
-                ]), patch('core.context_v27.appears_unfinished',return_value=False):
+                ]), patch('core.context_v27.plan_story',return_value=((source,),0,90,0,90,False)):
                     result=queue.recover(job,include_auto=True)
                 self.assertEqual(result['auto_recovered'],1)
                 self.assertEqual(queue.snapshot()['tasks'][0]['kind'],'auto')

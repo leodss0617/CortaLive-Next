@@ -24,8 +24,8 @@ class CaptureScoreTests(unittest.TestCase):
  def test_restart_carries_score(self):
   a=engine.create('https://kick.com/gaules',65);engine.exe('UPDATE jobs SET state="STOPPED",stop=1 WHERE id=?',(a['id'],));b=engine.restart_stopped_job(a['id']);self.assertEqual(engine.job_min_score(b['id']),65)
  def test_schedule_uses_current_threshold(self):
-  a=engine.create('https://kick.com/gaules',80);segment={'path':'block.ts','dur':100,'score':70};centers=set()
-  with patch.object(rq,'_engine',engine),patch.object(rq,'_enqueue',return_value=True) as enq,patch.object(rq,'_enqueue_hybrid_source'),patch.object(rq,'_persist_auto_candidate'),patch('core.context_v27.planned_half',return_value=45),patch('core.context_v27.clip_slice',return_value=(('block.ts',),5,90)):
+  a=engine.create('https://kick.com/gaules',80);source=self.root/'block.ts';source.write_bytes(b'block');segment={'path':str(source),'dur':100,'score':70};centers=set()
+  with patch.object(rq,'_engine',engine),patch.object(rq,'_enqueue',return_value=True) as enq,patch.object(rq,'_enqueue_hybrid_source'),patch.object(rq,'_persist_auto_candidate'),patch('core.context_v27.plan_story',return_value=((source,),5,90,5,95,False)):
    rq.schedule(a['id'],[segment],centers);enq.assert_not_called();engine.set_min_score('jobs',a['id'],70);rq.schedule(a['id'],[segment],centers);enq.assert_called_once();self.assertEqual(centers,{0})
  def test_low_score_admitted_to_publisher_but_not_legacy(self):
   q=Queue(self.root/'pub',self.root);(self.root/'clips').mkdir();j=engine.create('https://kick.com/gaules',70)

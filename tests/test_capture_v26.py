@@ -17,8 +17,8 @@ class CaptureRecoveryTests(unittest.TestCase):
    self.assertNotEqual(same,after)
  def test_reconnect_delay_is_capped(self):
   self.assertGreater(retry_delay(4),retry_delay(1))
-  self.assertLessEqual(retry_delay(100),60)
-  self.assertGreater(STALL_SECONDS,95)
+  self.assertLessEqual(retry_delay(100),25)
+  self.assertEqual(STALL_SECONDS,45)
  def test_android_displays_reconnecting(self):
   root=Path(__file__).resolve().parents[1]
   s=(root/"web"/"app.js").read_text()

@@ -247,7 +247,7 @@ class ChannelMonitor:
                     raise RuntimeError('Provedor retornou estado inválido')
                 if not result['online']:
                     self.conn.execute("UPDATE channels SET state='WAITING',last_checked=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                      (now, now + channel['poll_interval'] + random.uniform(0,channel['poll_interval']*.15), now, channel_id))
                     self.conn.commit()
                     return {'state': 'WAITING'}
                 sid = str(result.get('stream_id') or '').strip()
@@ -259,6 +259,9 @@ class ChannelMonitor:
                     job = self.conn.execute('SELECT state,stop FROM jobs WHERE id=?', (row['job_id'],)).fetchone() if row['job_id'] else None
                     if row['manual_stop']:
                         state = 'LIVE'
+                    elif row['state']=='DONE' and job and job['state']=='DONE':
+                        # A confirmed ended broadcast is never reopened under the same ID.
+                        state='WAITING'
                     elif (row['state'] in ('PAUSED','ERROR') or
                           (job and not job['stop'] and job['state'] in ('DONE','FAILED')) or
                           (row['job_id'] and not job)):
@@ -278,7 +281,7 @@ class ChannelMonitor:
                     else:
                         state = job['state'] if job else row['state']
                     self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (state, now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                      (state, now, now, now + min(60,channel['poll_interval']) + random.uniform(0,5), now, channel_id))
                     self.conn.commit()
                     return {'state': state, 'stream_id': sid, 'duplicate': True}
                 # A different broadcast may appear while the old worker is reconnecting.
@@ -289,7 +292,7 @@ class ChannelMonitor:
                     "ORDER BY cs.detected_at DESC LIMIT 1",(channel_id,)).fetchone()
                 if active:
                     self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (active['state'],now,now,now+60,now,channel_id))
+                                      (active['state'],now,now,now+15,now,channel_id))
                     self.conn.commit()
                     return {'state':active['state'],'stream_id':sid,'deferred':True}
                 payload = {'channel_id': channel_id, 'channel_key': channel['channel_key'],
@@ -301,7 +304,7 @@ class ChannelMonitor:
                 self.conn.execute('INSERT INTO channel_streams(id,channel_id,channel_key,channel_name,platform,channel_url,stream_id,title,started_at,detected_at,state,updated) VALUES(?,?,?,?,?,?,?,?,?,?,\'QUEUED\',?)',
                                   (stream_pk, channel_id, channel['channel_key'], channel['display_name'], channel['platform'], channel['url'], sid, payload['title'], payload['started_at'], now, now))
                 self.conn.execute("UPDATE channels SET state='QUEUED',last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                  (now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                  (now, now, now + min(60,channel['poll_interval']) + random.uniform(0,5), now, channel_id))
                 self.conn.commit()
                 try:
                     job_id = self.enqueue(payload)
@@ -320,8 +323,8 @@ class ChannelMonitor:
                 failures = min(12, int(row['failures'] if row else 0) + 1)
                 classification = classify_extractor_error(exc, channel['platform'], channel['handle'])
                 if classification['kind'] == 'transient':
-                    base_delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
-                    delay = min(1800, max(60, int(base_delay * random.uniform(0.85, 1.15))))
+                    base_delay = min(120, 15 * (2 ** min(failures - 1, 4)))
+                    delay = min(120, max(12, int(base_delay * random.uniform(0.85, 1.15))))
                     state = 'RECONNECTING'
                     message = 'Verificando conexão. Nova tentativa automática'
                 else:

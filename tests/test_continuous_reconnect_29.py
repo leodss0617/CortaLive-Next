@@ -71,10 +71,10 @@ class ContinuousRetryTests(unittest.TestCase):
 
     def test_outage_longer_than_day_then_manual_stop(self):
         with tempfile.TemporaryDirectory() as d:
-            e=FakeEngine(d,stop_after=1500)
+            e=FakeEngine(d,stop_after=4000)
             clock=self.run_case(e,lambda *args:None)
             self.assertGreater(clock.now,24*3600)
-            self.assertEqual(e.attempts,1500)
+            self.assertEqual(e.attempts,4000)
             self.assertEqual(e.states[-1],'STOPPED')
             self.assertNotIn('DONE',e.states)
             self.assertNotIn('FAILED',e.states)
@@ -83,7 +83,7 @@ class ContinuousRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             e=FakeEngine(d)
             self.run_case(e,lambda *args:('offline',))
-            self.assertEqual(e.attempts,1)
+            self.assertEqual(e.attempts,0)
             self.assertEqual(e.states[-1],'DONE')
 
     def test_unknown_resets_end_confirmation(self):
@@ -91,14 +91,14 @@ class ContinuousRetryTests(unittest.TestCase):
         self.assertFalse(c.observe(('offline',),0))
         self.assertFalse(c.observe(None,40))
         self.assertFalse(c.observe(('offline',),80))
-        self.assertFalse(c.observe(('offline',),109))
-        self.assertTrue(c.observe(('offline',),110))
+        self.assertFalse(c.observe(('offline',),91))
+        self.assertTrue(c.observe(('offline',),92))
 
     def test_different_stream_requires_consistent_id(self):
         c=capture.EndConfirmation()
         self.assertFalse(c.observe(('new_stream','a'),0))
         self.assertFalse(c.observe(('new_stream','b'),60))
-        self.assertTrue(c.observe(('new_stream','b'),90))
+        self.assertTrue(c.observe(('new_stream','b'),72))
 
     def test_probe_does_not_treat_network_failure_as_offline(self):
         with tempfile.TemporaryDirectory() as d:

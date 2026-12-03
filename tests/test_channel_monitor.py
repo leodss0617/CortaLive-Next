@@ -120,7 +120,8 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(row['state'], 'RECONNECTING')
         self.assertEqual(row['error'], 'Verificando conexão. Nova tentativa automática')
         self.assertEqual(row['failures'], 1)
-        self.assertGreaterEqual(row['next_poll'], 151)
+        self.assertGreaterEqual(row['next_poll'], 112)
+        self.assertLessEqual(row['next_poll'], 118)
         diagnostic = sanitized_diagnostic(ConnectionResetError('https://example.invalid/?token=secret access_token=abc refresh_token=def sessionid=ghi Cookie: sid=jkl'))
         for secret in ('secret', 'abc', 'def', 'ghi', 'jkl'):
             self.assertNotIn(secret, diagnostic)
@@ -351,7 +352,8 @@ class ChannelMonitorTests(unittest.TestCase):
         self.assertEqual(row['state'], 'RECONNECTING')
         self.assertEqual(row['error'], 'Verificando conexão. Nova tentativa automática')
         self.assertEqual(row['failures'], 1)
-        self.assertGreaterEqual(row['next_poll'], 160)
+        self.assertGreaterEqual(row['next_poll'], 112)
+        self.assertLessEqual(row['next_poll'], 118)
 
     def test_kick_network_download_error_uses_retry_state_in_channel_api(self):
         import yt_dlp

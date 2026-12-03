@@ -21,6 +21,8 @@ _started=False
 _engine=None
 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
 MAX_AUTO_PENDING=1
+MAX_AUTO_SOURCE_AGE=420
+MAX_STORY_TAIL_AGE=600
 RESOURCE_WAIT_SECONDS=20.0
 RETRY_BASE_SECONDS=2.0
 RETRY_MAX_SECONDS=60.0
@@ -278,6 +280,14 @@ def recover_edits(engine,boot=False):
         enqueue_edit(engine,row['id'])
 
 
+def fresh_source(item,now=None,limit=MAX_AUTO_SOURCE_AGE):
+    """Use original capture time, not time of rendering or recovery."""
+    now=time.time() if now is None else now
+    try:
+        captured=float(item.get('received_at') or Path(item['path']).stat().st_mtime)
+        return 0<=now-captured<=limit
+    except (OSError,ValueError,TypeError,KeyError):return False
+
 def _story_resume_path(engine,jid):
     return engine.DATA/'sessions'/jid/'story-resume.json'
 
@@ -310,8 +320,13 @@ def _recover_final_story(engine):
         jid=p.parent.name;marker=_read_story_resume(engine,jid)
         if not marker:continue
         job=engine.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
-        if not job or job['state'] not in ('DONE','STOPPED'):continue
+        if not job:continue
+        if job['state']=='STOPPED':
+            _save_story_resume(engine,jid,None);continue
+        if job['state']!='DONE':continue
         parts=restore_timeline(p.parent,engine,job)
+        if not parts or not fresh_source(parts[-1],limit=MAX_STORY_TAIL_AGE):
+            _save_story_resume(engine,jid,None);continue
         centers=set(range(len(parts)));centers.add(marker)
         schedule(jid,parts,centers,marker[1],final=True,allow_auto_with_manual=True)
         break
@@ -373,7 +388,7 @@ def _enqueue_hybrid_source(engine,clip_id,job_id,files,offset,duration,score):
         _append_render_event(engine,job_id,'hybrid_source','deferred',reason=type(exc).__name__)
 
 
-def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto_with_manual=False):
+def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto_with_manual=False,explicit_recovery=False):
     e=_engine
     if e is None:return lastclip
     from . import context_v27 as context
@@ -409,6 +424,13 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
         saved=_read_story_resume(e,job_id)
         if saved:resumes=[saved];centers.add(saved)
     resume_at=resumes[0][1] if resumes else None
+    if resume_at is not None and not explicit_recovery:
+        # A reserved tail is useful only while it is recent. Do not process
+        # hours-old footage simply because a renderer has become free.
+        current=next((seg for seg in reversed(segments) if Path(seg['path']).is_file()),None)
+        if current is None or total-resume_at>MAX_STORY_TAIL_AGE or not fresh_source(current,limit=MAX_STORY_TAIL_AGE):
+            centers.discard(resumes[0]);_save_story_resume(e,job_id,None)
+            resumes=[];resume_at=None
     if resume_at is not None:
         # Only continue within the original connection. Do not bridge a gap.
         before=context.segment_at(segments,resume_at-.01)
@@ -429,12 +451,13 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
                 centers.discard(resumes[0]);_save_story_resume(e,job_id,None)
         else:
             centers.discard(resumes[0]);_save_story_resume(e,job_id,None)
-    if not eligible:
+    if not eligible and (not final or explicit_recovery):
         for i,item in enumerate(segments):
             anchor=cursor+float(item['dur'])/2
             cursor+=float(item['dur'])
             if i in centers or item['score']<min_score or anchor<15 or anchor<lastclip+10:continue
             if not Path(item['path']).is_file():continue
+            if not explicit_recovery and (total-anchor>MAX_AUTO_SOURCE_AGE or not fresh_source(item)):continue
             if eligible:break
             plan=context.plan_story(segments,anchor,total,final,previous_end=max(0.,lastclip))
             if plan is None:
@@ -613,7 +636,7 @@ def recover(job_id,include_errors=False,include_auto=False):
         queued=any(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
         if not queued:
             before_auto=sum(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
-            schedule(job_id,parts,centers=set(),lastclip=-999.,final=True,allow_auto_with_manual=True)
+            schedule(job_id,parts,centers=set(),lastclip=-999.,final=True,allow_auto_with_manual=True,explicit_recovery=True)
             after_auto=sum(item['kind']=='auto' and item['job_id']==job_id for item in snapshot()['tasks'])
             auto_recovered+=max(0,after_auto-before_auto)
     return {'scheduled':max(0,snapshot()['queued']-before),'auto_recovered':auto_recovered,'segments':len(parts),

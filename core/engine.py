@@ -950,10 +950,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
 def find_source(url):
     """Prefer streamlink for live continuity, fall back to yt-dlp for platform changes."""
     if importlib.util.find_spec('streamlink') is not None:
-        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'1080p,720p,best'], True
+        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2','--stream-timeout','20','--stream-segment-timeout','10',url,'1080p,720p,best'], True
     if importlib.util.find_spec('yt_dlp') is not None or shutil.which('yt-dlp'):
         runner=[sys.executable,'-m','yt_dlp'] if importlib.util.find_spec('yt_dlp') is not None else ['yt-dlp']
-        r=subprocess.run(runner+['--no-playlist','-g','-f','b',url],capture_output=True,text=True,timeout=55)
+        r=subprocess.run(runner+['--no-playlist','--match-filter','is_live','--socket-timeout','10','--retries','0','-g','-f','b',url],capture_output=True,text=True,timeout=20)
         if r.returncode:raise RuntimeError('Fonte indisponível: '+r.stderr.strip()[-250:])
         stream=next((x.strip() for x in r.stdout.splitlines() if x.startswith('https://')),None)
         if not stream:raise RuntimeError('Nenhuma mídia acessível nesta transmissão')
@@ -1578,14 +1578,8 @@ def main():
                 print('RESTORE_MARKS',job['job_id'],queue.recover(job['job_id'],include_errors=True),flush=True)
             except Exception as err:print('RESTORE_ERROR',str(err)[:130],flush=True)
     threading.Thread(target=restore_marks,daemon=True,name='recover-marks').start()
-    def restore_unpersisted_auto_candidates():
-        for job in qry('SELECT id FROM jobs WHERE state IN ("QUEUED","DONE","STOPPED") AND seconds>=90 ORDER BY updated DESC LIMIT 50'):
-            try:
-                queue.recover(job['id'],include_auto=True)
-            except Exception as err:
-                _render_log(job['id'],'backlog','recovery_failed',reason=str(err))
-    threading.Thread(target=restore_unpersisted_auto_candidates,daemon=True,
-                     name='recover-auto-candidates').start()
+    # Only restore explicitly persisted render tasks. Do not rescan finished
+    # broadcasts for new automatic moments at every engine restart.
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     threading.Thread(target=channel_monitor_loop,daemon=True,name='cortalive-channel-supervisor').start()
