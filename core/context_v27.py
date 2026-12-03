@@ -9,7 +9,9 @@ BASE_HALF=45
 MAX_HALF=75
 STEP=15
 MAX_STORY_SECONDS=300
-MIN_STORY_SECONDS=60
+MIN_STORY_SECONDS=90
+STORY_PREROLL=75
+STORY_LOOKAHEAD=25
 
 def window(anchor,total,half=BASE_HALF):
     anchor=max(0.,float(anchor));total=max(0.,float(total))
@@ -111,13 +113,58 @@ def story_slice(segments,left,right):
     return chosen,max(0.,left-first),round(right-left,3)
 
 
+@lru_cache(maxsize=512)
+def _segment_silences(path,duration,size,mtime):
+    """Analyze closed blocks once; timestamps are relative to each block."""
+    cmd=['ffmpeg','-hide_banner','-nostdin','-loglevel','info','-threads','1',
+         '-i',path,'-vn','-af','silencedetect=noise=-34dB:d=1.2','-f','null','-']
+    try:
+        r=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=20)
+        if r.returncode or 'Audio:' not in r.stderr:return None
+        start=None;intervals=[]
+        for kind,value in re.findall(r'silence_(start|end):\s*(-?[\d.]+)',r.stderr):
+            t=max(0.,min(duration,float(value)))
+            if kind=='start':start=t
+            elif start is not None:
+                intervals.append((start,max(start,t)));start=None
+        if start is not None:intervals.append((start,duration))
+        return tuple(intervals)
+    except (OSError,subprocess.TimeoutExpired,ValueError):return None
+
+def quiet_fraction(segments,left,right):
+    if right<=left:return None
+    cursor=0.;covered=quiet=0.;groups=set()
+    for seg in segments:
+        duration=float(seg['dur']);end=cursor+duration
+        if cursor<right and end>left:
+            l=max(left,cursor);r=min(right,end)
+            p=Path(seg['path'])
+            try:st=p.stat()
+            except OSError:return None
+            intervals=_segment_silences(str(p),round(duration,3),st.st_size,st.st_mtime_ns)
+            if intervals is None:return None
+            groups.add(seg.get('connection') or '')
+            covered+=r-l
+            quiet+=sum(max(0.,min(r,cursor+b)-max(l,cursor+a)) for a,b in intervals)
+        cursor=end
+        if cursor>=right:break
+    if len(groups)>1 or 'unavailable' in groups or covered<right-left-.03:return None
+    return min(1.,quiet/max(.001,covered))
+
+def story_continues(segments,timestamp):
+    # A short pause, reaction without speech, missing audio or silence only
+    # before the cut does not establish the end of a story.
+    around=quiet_fraction(segments,timestamp-5,timestamp+5)
+    later=quiet_fraction(segments,timestamp+5,timestamp+20)
+    return not (around is not None and later is not None and around>=.70 and later>=.75)
+
 def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None):
     """Audio-guided variable window, with a hard 300s limit per part.
 
     The audio test is not a semantic guarantee. The subsequent Gemini quality
     gate can still reject a candidate that lacks a complete story.
     """
-    if continuation is None:continuation=appears_unfinished
+    if continuation is None:continuation=story_continues
     anchor=float(anchor);total=float(total)
     if not 0<=anchor<=total:return None
     # Limit the window to the contiguous capture group containing the anchor.
@@ -130,12 +177,12 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
     group=next((g for g in groups if g[0]<=anchor<g[1] or anchor==total==g[1]),None)
     if not group or group[2]=='unavailable':return None
     lo,hi,_=group
-    left=max(lo,previous_end,anchor if resume else anchor-45.)
+    left=max(lo,previous_end,anchor if resume else anchor-STORY_PREROLL)
     if left>anchor:return None
     limit=left+MAX_STORY_SECONDS
     available=min(total,hi)
     closed=final or hi<total-.01
-    right=max(left+MIN_STORY_SECONDS,anchor+15.)
+    right=max(left+(60 if resume else MIN_STORY_SECONDS),anchor+30.)
     right=min(right,limit)
     while True:
         if right>available:
@@ -143,10 +190,20 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
             right=available
             more=False
             break
+        # Need actual recorded footage after a potential ending. At the
+        # per-part limit, preserve the continuation rather than assume final.
+        if right+STORY_LOOKAHEAD>available:
+            if right>=limit-.001:
+                more=not (closed and right>=available-.01)
+                break
+            if not closed:return None
+            right=min(limit,available)
+            more=right<available-.01
+            break
         more=bool(continuation(segments,right))
         if not more or right>=limit-.001:break
         right=min(limit,right+STEP)
-    if right-left<(15 if resume and closed else 45 if closed else MIN_STORY_SECONDS):return None
+    if right-left<(5 if resume and closed else 45 if closed else 60 if resume else MIN_STORY_SECONDS):return None
     plan=story_slice(segments,left,right)
     if plan is None:return None
     return (*plan,left,right,bool(more and right>=limit-.001 and not (closed and right>=available-.01)))

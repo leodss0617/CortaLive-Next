@@ -278,6 +278,44 @@ def recover_edits(engine,boot=False):
         enqueue_edit(engine,row['id'])
 
 
+def _story_resume_path(engine,jid):
+    return engine.DATA/'sessions'/jid/'story-resume.json'
+
+def _read_story_resume(engine,jid):
+    try:
+        d=json.loads(_story_resume_path(engine,jid).read_text(encoding='utf8'))
+        end=float(d['end']);score=float(d['score'])
+        if __import__('math').isfinite(end) and end>0 and 0<=score<=100:return ('story_resume',end,score)
+    except (OSError,ValueError,TypeError,KeyError):pass
+    return None
+
+def _save_story_resume(engine,jid,marker):
+    p=_story_resume_path(engine,jid)
+    if marker is None:
+        p.unlink(missing_ok=True);return
+    p.parent.mkdir(parents=True,exist_ok=True)
+    tmp=p.with_name('.story-resume-'+str(threading.get_ident())+'.tmp')
+    try:
+        tmp.write_text(json.dumps({'end':marker[1],'score':marker[2]},allow_nan=False),encoding='utf8')
+        os.replace(tmp,p)
+    finally:tmp.unlink(missing_ok=True)
+
+def _recover_final_story(engine):
+    # A live can end while the preceding part is still being rendered.
+    # Drain only explicitly reserved continuations once the queue is free.
+    with _guard:
+        if _heap or _current['kind'] is not None:return
+    from .capture_v26 import restore_timeline
+    for p in sorted((engine.DATA/'sessions').glob('*/story-resume.json')):
+        jid=p.parent.name;marker=_read_story_resume(engine,jid)
+        if not marker:continue
+        job=engine.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+        if not job or job['state'] not in ('DONE','STOPPED'):continue
+        parts=restore_timeline(p.parent,engine,job)
+        centers=set(range(len(parts)));centers.add(marker)
+        schedule(jid,parts,centers,marker[1],final=True,allow_auto_with_manual=True)
+        break
+
 def _resource_watchdog():
     while True:
         time.sleep(15)
@@ -288,6 +326,7 @@ def _resource_watchdog():
             _release_idle_cache(engine, engine.RESOURCE_MODE.snapshot())
             recover_edits(engine)
             engine.cleanup_clip_edits()
+            _recover_final_story(engine)
         except Exception:
             pass
 
@@ -366,6 +405,9 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
     # lastclip is the previous reserved end, not the loudest instant.
     # Keep one contiguous continuation candidate per capture in memory.
     resumes=[v for v in centers if isinstance(v,tuple) and len(v)==3 and v[0]=='story_resume']
+    if not resumes:
+        saved=_read_story_resume(e,job_id)
+        if saved:resumes=[saved];centers.add(saved)
     resume_at=resumes[0][1] if resumes else None
     if resume_at is not None:
         # Only continue within the original connection. Do not bridge a gap.
@@ -383,17 +425,23 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
                 task=('auto',job_id,ident,tuple(files),offset,duration,origin_score)
                 eligible.append((left,None,task,right,more))
             elif not final:return lastclip
-            else:centers.discard(resumes[0])
+            else:
+                centers.discard(resumes[0]);_save_story_resume(e,job_id,None)
         else:
-            centers.discard(resumes[0])
+            centers.discard(resumes[0]);_save_story_resume(e,job_id,None)
     if not eligible:
         for i,item in enumerate(segments):
             anchor=cursor+float(item['dur'])/2
             cursor+=float(item['dur'])
             if i in centers or item['score']<min_score or anchor<15 or anchor<lastclip+10:continue
-            if eligible and anchor-eligible[0][0]>90:break
+            if not Path(item['path']).is_file():continue
+            if eligible:break
             plan=context.plan_story(segments,anchor,total,final,previous_end=max(0.,lastclip))
-            if plan is None:continue
+            if plan is None:
+                # An unresolved earlier story cannot be skipped merely because
+                # a later moment has a louder score or a pause.
+                if not final:return lastclip
+                continue
             files,offset,duration,left,right,more=plan
             ident=hashlib.sha256(f'{job_id}:{i}'.encode()).hexdigest()[:32]
             task=('auto',job_id,ident,tuple(files),offset,duration,float(item['score']))
@@ -408,7 +456,10 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
                 _persist_auto_candidate(e,task,'queued')
                 if i is not None:centers.add(i)
                 for marker in resumes:centers.discard(marker)
-                if more:centers.add(('story_resume',right,score))
+                marker=('story_resume',right,score) if more else None
+                if marker:centers.add(marker)
+                try:_save_story_resume(e,job_id,marker)
+                except OSError:_append_render_event(e,job_id,'story','checkpoint_failed')
                 return right
     return lastclip
 
