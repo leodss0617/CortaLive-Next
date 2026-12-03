@@ -1,12 +1,15 @@
 """CortaLive 2.7: marks centered with 45s on each side; optionally expand to 75s per side."""
 from __future__ import annotations
 import re
+from functools import lru_cache
 import subprocess
 from pathlib import Path
 
 BASE_HALF=45
 MAX_HALF=75
 STEP=15
+MAX_STORY_SECONDS=300
+MIN_STORY_SECONDS=60
 
 def window(anchor,total,half=BASE_HALF):
     anchor=max(0.,float(anchor));total=max(0.,float(total))
@@ -30,6 +33,12 @@ def appears_unfinished(segments,timestamp):
     point=segment_at(segments,timestamp-0.1)
     if point is None:return False
     path,local,dur=point
+    try:st=path.stat()
+    except OSError:return False
+    return _audio_boundary(str(path),round(local,3),round(dur,3),st.st_size,st.st_mtime_ns)
+
+@lru_cache(maxsize=512)
+def _audio_boundary(path,local,dur,size,mtime):
     start=max(0.,local-6.)
     length=min(6.,max(0.,dur-start))
     if length<2.:return False
@@ -85,3 +94,59 @@ def clip_slice(segments,anchor,total,half):
         cursor=end
     if not chosen or right-left<5:return None
     return chosen,max(0.,left-first),min(150.,round(right-left,3))
+
+def story_slice(segments,left,right):
+    """Slice closed segments without crossing an interruption."""
+    cursor=0.;chosen=[];first=0.;groups=set()
+    for seg in segments:
+        end=cursor+float(seg['dur'])
+        if end>left and cursor<right:
+            path=Path(seg['path'])
+            if not path.is_file():return None
+            if not chosen:first=cursor
+            chosen.append(path)
+            if seg.get('connection'):groups.add(seg['connection'])
+        cursor=end
+    if not chosen or len(groups)>1 or 'unavailable' in groups or right>cursor+.01:return None
+    return chosen,max(0.,left-first),round(right-left,3)
+
+
+def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None):
+    """Audio-guided variable window, with a hard 300s limit per part.
+
+    The audio test is not a semantic guarantee. The subsequent Gemini quality
+    gate can still reject a candidate that lacks a complete story.
+    """
+    if continuation is None:continuation=appears_unfinished
+    anchor=float(anchor);total=float(total)
+    if not 0<=anchor<=total:return None
+    # Limit the window to the contiguous capture group containing the anchor.
+    pos=0.;groups=[]
+    for seg in segments:
+        end=pos+float(seg['dur']);key=seg.get('connection') or ''
+        if groups and groups[-1][2]==key:groups[-1]=(groups[-1][0],end,key)
+        else:groups.append((pos,end,key))
+        pos=end
+    group=next((g for g in groups if g[0]<=anchor<g[1] or anchor==total==g[1]),None)
+    if not group or group[2]=='unavailable':return None
+    lo,hi,_=group
+    left=max(lo,previous_end,anchor if resume else anchor-45.)
+    if left>anchor:return None
+    limit=left+MAX_STORY_SECONDS
+    available=min(total,hi)
+    closed=final or hi<total-.01
+    right=max(left+MIN_STORY_SECONDS,anchor+15.)
+    right=min(right,limit)
+    while True:
+        if right>available:
+            if not closed:return None
+            right=available
+            more=False
+            break
+        more=bool(continuation(segments,right))
+        if not more or right>=limit-.001:break
+        right=min(limit,right+STEP)
+    if right-left<(15 if resume and closed else 45 if closed else MIN_STORY_SECONDS):return None
+    plan=story_slice(segments,left,right)
+    if plan is None:return None
+    return (*plan,left,right,bool(more and right>=limit-.001 and not (closed and right>=available-.01)))

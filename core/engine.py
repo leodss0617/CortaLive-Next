@@ -219,7 +219,7 @@ def original_window(cid):
             st=path.stat()
             if not path.is_file() or (st.st_size,st.st_mtime_ns)!=(item['size'],item['mtime_ns']):return None
             files.append(path)
-        if not files or not 0<=m['offset'] or not 2<=m['duration']<=150:return None
+        if not files or not 0<=m['offset'] or not 2<=m['duration']<=300:return None
         return m,files
     except (OSError,KeyError,TypeError,ValueError):return None
 
@@ -765,7 +765,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             available=check_media(intermediate)
             _render_log(jid,'concat','complete',time.monotonic()-phase_started)
             if available<5:raise RuntimeError('Material insuficiente para corte')
-            start=min(max(0,offset),max(0,available-5));duration=min(150,seconds,available-start)
+            start=min(max(0,offset),max(0,available-5));duration=min(300,seconds,available-start)
             # Speech is transcribed from a temporary audio-only WAV, before encoding
             # so adding subtitles does not unnecessarily re-encode the MP4 twice.
             wav=scratch/'speech.wav'

@@ -363,33 +363,53 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
         if _current['kind']=='auto':return lastclip
     min_score=e.job_min_score(job_id) if hasattr(e,'job_min_score') else e.MIN_AUTO_SCORE
     cursor=0.;eligible=[]
-    for i,item in enumerate(segments):
-        anchor=cursor+float(item['dur'])/2
-        cursor+=float(item['dur'])
-        if i in centers or item['score']<min_score or anchor<45:
-            continue
-        if anchor-lastclip<120:continue
-        half=context.planned_half(anchor,total,segments,final=final)
-        if half is None:continue
-        plan=context.clip_slice(segments,anchor,total,half)
-        if plan is None:continue
-        files,offset,duration=plan
-        if duration<89.5:continue
-        ident=hashlib.sha256(f'{job_id}:{i}'.encode()).hexdigest()[:32]
-        task=('auto',job_id,ident,tuple(files),offset,duration,float(item['score']))
-        if eligible and anchor-eligible[0][0]>90:break
-        eligible.append((anchor,i,task))
+    # lastclip is the previous reserved end, not the loudest instant.
+    # Keep one contiguous continuation candidate per capture in memory.
+    resumes=[v for v in centers if isinstance(v,tuple) and len(v)==3 and v[0]=='story_resume']
+    resume_at=resumes[0][1] if resumes else None
+    if resume_at is not None:
+        # Only continue within the original connection. Do not bridge a gap.
+        before=context.segment_at(segments,resume_at-.01)
+        after=context.segment_at(segments,resume_at+.01)
+        if after is None and total<=resume_at+.01:
+            if not final:return lastclip
+        if before and after and before[0].parent==after[0].parent:
+            plan=context.plan_story(segments,resume_at,total,final,previous_end=resume_at,resume=True)
+            if plan:
+                files,offset,duration,left,right,more=plan
+                ident=hashlib.sha256(f'{job_id}:story:{left:.3f}'.encode()).hexdigest()[:32]
+                # Admission inherits the originally accepted moment, not a fake higher score.
+                origin_score=resumes[0][2]
+                task=('auto',job_id,ident,tuple(files),offset,duration,origin_score)
+                eligible.append((left,None,task,right,more))
+            elif not final:return lastclip
+            else:centers.discard(resumes[0])
+        else:
+            centers.discard(resumes[0])
+    if not eligible:
+        for i,item in enumerate(segments):
+            anchor=cursor+float(item['dur'])/2
+            cursor+=float(item['dur'])
+            if i in centers or item['score']<min_score or anchor<15 or anchor<lastclip+10:continue
+            if eligible and anchor-eligible[0][0]>90:break
+            plan=context.plan_story(segments,anchor,total,final,previous_end=max(0.,lastclip))
+            if plan is None:continue
+            files,offset,duration,left,right,more=plan
+            ident=hashlib.sha256(f'{job_id}:{i}'.encode()).hexdigest()[:32]
+            task=('auto',job_id,ident,tuple(files),offset,duration,float(item['score']))
+            eligible.append((anchor,i,task,right,more))
     if eligible:
-        # Default remains chronological; only repeated ratings can change the order.
         priority=getattr(e,'rated_candidate_priority',None)
-        ranked=sorted(eligible,key=lambda x:(-(priority(job_id,x[2][-1]) if priority else 0),x[0]))
-        for anchor,i,task in ranked:
+        ranked=sorted(eligible,key=lambda x:(-(priority(job_id,x[2][-1]) if priority and x[1] is not None else 0),x[0]))
+        for anchor,i,task,right,more in ranked:
             _,_,ident,files,offset,duration,score=task
             if _enqueue(10,f'auto:{job_id}:{ident}',task):
                 _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,score)
                 _persist_auto_candidate(e,task,'queued')
-                centers.add(i)
-                return anchor
+                if i is not None:centers.add(i)
+                for marker in resumes:centers.discard(marker)
+                if more:centers.add(('story_resume',right,score))
+                return right
     return lastclip
 
 def _pop_ready_task():

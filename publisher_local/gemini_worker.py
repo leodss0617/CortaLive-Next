@@ -280,6 +280,9 @@ def _prompt(row,candidates=()):
     context=json.dumps(list(candidates),ensure_ascii=False,separators=(',',':'))[:3000]
     return PROMPT.format(id=str(row['id'])[:40],duration=float(row['duration']),
         streamer=str(row['source_name'] or 'não identificado')[:70],candidates=context) + (
+        "Avalie a história inteira: identifique preparação, acontecimento e desfecho, não apenas o pico de emoção. "
+        "Se a cena continuar no fim, sinalize cut_incomplete=true e descreva a continuidade; nunca invente um desfecho. "
+        "Uma duração longa por si só não é motivo de rejeição. "
         " Analise também a composição do vídeo original e o sentido de cada cena. "
         "Preencha layout_scenes com até oito intervalos contíguos em segundos relativos ao início do arquivo, de pelo menos quatro segundos quando possível. "
         "reaction: streamer está jogando ou reagindo; é o padrão mesmo quando o jogo fica parado. "

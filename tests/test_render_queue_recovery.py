@@ -75,8 +75,7 @@ class RenderQueueRecoveryTests(unittest.TestCase):
             try:
                 with patch.object(queue,'_enqueue_hybrid_source',side_effect=lambda *args:observed.append(args)), \
                      patch.object(queue,'_persist_auto_candidate'), \
-                     patch('core.context_v27.planned_half',return_value=60), \
-                     patch('core.context_v27.clip_slice',return_value=((source,),10,90)):
+                     patch('core.context_v27.plan_story',return_value=((source,),10,90,10,100,False)):
                     queue._engine=Engine()
                     queue.schedule('job-source',[{'path':str(source),'dur':100,'score':95}],set(),-999)
                 self.assertEqual(len(observed),1)

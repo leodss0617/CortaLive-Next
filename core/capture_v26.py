@@ -359,7 +359,7 @@ def run_capture(jid,engine):
     if completed and not storage_limited:
         try:e.render_pending_marks(jid,completed,final=True)
         except Exception as exc:(folder/'render.log').open('a').write(str(exc)+'\n')
-        if all_seconds>=90 and not e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
+        if all_seconds>=45:
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip,final=True)
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
     if storage_limited:

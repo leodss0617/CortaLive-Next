@@ -59,7 +59,7 @@ def enqueue_source_candidate(q, clip_id, files, offset, duration, payload, now=N
     metadata["media_consent"] = True
     metadata["layout_source_version"] = 1
     manifest = {"files": stable, "offset": max(0.0, float(offset)),
-                "duration": min(150.0, max(1.0, float(duration)))}
+                "duration": min(300.0, max(1.0, float(duration)))}
     outbox = HybridOutbox(q.home / "queue.sqlite3")
     try:
         return outbox.enqueue_candidate(clip_id, media_digest, metadata, now=now,
@@ -108,9 +108,9 @@ def _proxy(q, event, source, source_manifest=None):
         command=base_command+(compressed if source_manifest else ["-c","copy"])+tail
         from core.heavy_work import heavy_work_slot
         with heavy_work_slot(q.source / "heavy-work.lock", blocking=False):
-            result = subprocess.run(command, capture_output=True, timeout=180)
+            result = subprocess.run(command, capture_output=True, timeout=360)
             if not source_manifest and not result.returncode and stage.is_file() and stage.stat().st_size>HybridClient.MAX_BYTES:
-                result=subprocess.run(base_command+compressed+tail,capture_output=True,timeout=180)
+                result=subprocess.run(base_command+compressed+tail,capture_output=True,timeout=360)
         if result.returncode != 0 or not stage.is_file() or not stage.stat().st_size:
             raise ValueError("Não foi possível gerar proxy audiovisual")
         if stage.stat().st_size > HybridClient.MAX_BYTES:
