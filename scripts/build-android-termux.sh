@@ -14,7 +14,7 @@ import sys,xml.etree.ElementTree as ET
 source,destination,pkg=sys.argv[1:]
 ns='http://schemas.android.com/apk/res/android';ET.register_namespace('android',ns)
 tree=ET.parse(source);r=tree.getroot();r.set('package',pkg)
-r.set('{'+ns+'}versionCode','39');r.set('{'+ns+'}versionName','2.8.3')
+r.set('{'+ns+'}versionCode','40');r.set('{'+ns+'}versionName','2.8.4')
 sdk=ET.Element('uses-sdk',{'{'+ns+'}minSdkVersion':'26','{'+ns+'}targetSdkVersion':'35'});r.insert(0,sdk)
 app=r.find('application')
 for e in app:
@@ -42,10 +42,10 @@ if [ ! -f "$private/signing.jks" ]; then
   python -c 'import secrets;print(secrets.token_hex(24))' > "$private/signing.pass"
   keytool -genkeypair -keystore "$private/signing.jks" -storepass:file "$private/signing.pass" -keypass:file "$private/signing.pass" -alias cortalive -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=CortaLive Local' -storetype PKCS12
 fi
-apksigner sign --ks "$private/signing.jks" --ks-key-alias cortalive --ks-pass "file:$private/signing.pass" --out "$build/CortaLive-2.8.3-Notificacoes.apk" "$build/aligned.apk"
-apksigner verify --verbose "$build/CortaLive-2.8.3-Notificacoes.apk"
-zipalign -c 4 "$build/CortaLive-2.8.3-Notificacoes.apk"
-dest="${1:-/sdcard/Download/CortaLive-2.8.3-Notificacoes.apk}"
-cp "$build/CortaLive-2.8.3-Notificacoes.apk" "$dest"
+apksigner sign --ks "$private/signing.jks" --ks-key-alias cortalive --ks-pass "file:$private/signing.pass" --out "$build/CortaLive-2.8.4.apk" "$build/aligned.apk"
+apksigner verify --verbose "$build/CortaLive-2.8.4.apk"
+zipalign -c 4 "$build/CortaLive-2.8.4.apk"
+dest="${1:-/sdcard/Download/CortaLive-2.8.4.apk}"
+cp "$build/CortaLive-2.8.4.apk" "$dest"
 sha256sum "$dest"
 aapt dump badging "$dest" | head -n 6

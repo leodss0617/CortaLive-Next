@@ -583,8 +583,17 @@ public class MainActivity extends Activity {
    prefs().edit().putString(key,values.toString()).apply();
   }catch(Exception ignored){}
  }
+ private final Object clipTransferLock=new Object();
+ private String activeTransferId=null;
+ private boolean transferCancelled=false;
+ private void checkClipTransfer() throws java.io.IOException {
+  synchronized(clipTransferLock){if(transferCancelled)throw new java.io.IOException("Transferência cancelada");}
+ }
  private boolean deleteManagedCopies(String id){
   if(id==null||!id.matches("[a-f0-9]{32}"))return false;
+  synchronized(clipTransferLock){
+   if(id.equals(activeTransferId))transferCancelled=true;
+  }
   boolean complete=true;
   File cache=new File(getCacheDir(),id+".mp4");
   if(cache.exists()&&!cache.delete())complete=false;
@@ -638,13 +647,82 @@ public class MainActivity extends Activity {
   }catch(Exception ignored){prefs().edit().remove("managed_delete_pending").apply();}
  }
 
- private void fetchClip(String id,boolean download){if(id==null||!id.matches("[a-f0-9]{32}"))return;
-  new Thread(()->{HttpURLConnection con=null;try{String path=server+"/api/clips/"+id+"/video";con=(HttpURLConnection)new URL(path).openConnection();con.setConnectTimeout(15000);con.setReadTimeout(60000);con.setRequestProperty("Cookie",CookieManager.getInstance().getCookie(server));if(con.getResponseCode()!=200)throw new Exception("Arquivo não disponível");
-    int length=con.getContentLength();if(length>200000000)throw new Exception("Clipe ultrapassa 200 MB");File file=new File(getCacheDir(),id+".mp4");long copied=0;
-    try(InputStream in=con.getInputStream();OutputStream out=new java.io.FileOutputStream(file)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1){copied+=n;if(copied>200000000)throw new Exception("Clipe muito grande");out.write(buf,0,n);}}
-    if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");rememberManagedMediaUri(id,dest);try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
-    else{Uri content=Uri.parse("content://"+getPackageName()+".clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
-  }catch(Exception ex){runOnUiThread(()->Toast.makeText(this,"Erro: "+ex.getMessage(),Toast.LENGTH_LONG).show());}finally{if(con!=null)con.disconnect();}}).start();
+ private void clipToast(String message){
+  runOnUiThread(()->Toast.makeText(this,message,Toast.LENGTH_LONG).show());
+ }
+ private void fetchClip(String id,boolean download){
+  if(id==null||!id.matches("[a-f0-9]{32}"))return;
+  synchronized(clipTransferLock){
+   if(activeTransferId!=null){clipToast("Aguarde a transferência atual");return;}
+   activeTransferId=id;transferCancelled=false;
+  }
+  final String origin=server,profile=pairingProfile();
+  new Thread(()->{
+   HttpURLConnection con=null;
+   File part=null;
+   Uri pending=null;
+   boolean published=false;
+   try{
+    URL url=new URL(origin+"/api/clips/"+id+"/video");
+    con=(HttpURLConnection)url.openConnection();
+    con.setInstanceFollowRedirects(false);
+    con.setConnectTimeout(15000);con.setReadTimeout(120000);
+    String cookies=CookieManager.getInstance().getCookie(origin);
+    if(cookies!=null)con.setRequestProperty("Cookie",cookies);
+    if(con.getResponseCode()!=200)throw new java.io.IOException("Arquivo não disponível");
+    long length=con.getContentLengthLong();
+    ClipTransfer.checkLength(length);
+    boolean mediaStore=download&&Build.VERSION.SDK_INT>=29;
+    File storage=mediaStore?Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS):getCacheDir();
+    if(!storage.exists())storage=mediaStore?Environment.getExternalStorageDirectory():getCacheDir();
+    ClipTransfer.checkSpace(storage,length);
+    clipToast(download?"Baixando clipe…":"Preparando compartilhamento…");
+    if(mediaStore){
+     ContentValues cv=new ContentValues();
+     cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");
+     cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");
+     cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
+     cv.put(MediaStore.MediaColumns.IS_PENDING,1);
+     pending=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);
+     if(pending==null)throw new java.io.IOException("Não foi possível abrir Downloads");
+     try(InputStream in=con.getInputStream();OutputStream out=getContentResolver().openOutputStream(pending)){
+      if(out==null)throw new java.io.IOException("Não foi possível gravar o vídeo");
+      ClipTransfer.copy(in,out,length,storage,this::checkClipTransfer);
+     }
+     synchronized(clipTransferLock){
+      checkClipTransfer();
+      if(!profile.equals(pairingProfile()))throw new java.io.IOException("Motor alterado durante a transferência");
+      ContentValues ready=new ContentValues();ready.put(MediaStore.MediaColumns.IS_PENDING,0);
+      if(getContentResolver().update(pending,ready,null,null)!=1)throw new java.io.IOException("Não foi possível concluir o download");
+      rememberManagedMediaUri(id,pending);published=true;
+     }
+     clipToast("Vídeo salvo em Downloads");
+    }else{
+     File file=new File(getCacheDir(),id+".mp4");
+     part=File.createTempFile(id+"-",".part",getCacheDir());
+     try(InputStream in=con.getInputStream();OutputStream out=new java.io.FileOutputStream(part)){
+      ClipTransfer.copy(in,out,length,storage,this::checkClipTransfer);
+     }
+     synchronized(clipTransferLock){
+      checkClipTransfer();
+      if(!profile.equals(pairingProfile()))throw new java.io.IOException("Motor alterado durante a transferência");
+      java.nio.file.Files.move(part.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+     }
+     Uri content=Uri.parse("content://"+getPackageName()+".clips/"+id+".mp4");
+     Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);
+     send.setClipData(android.content.ClipData.newRawUri("Clipe CortaLive",content));
+     send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+     runOnUiThread(()->{try{startActivity(Intent.createChooser(send,download?"Salvar clipe":"Compartilhar clipe"));}
+      catch(Exception ex){clipToast("Nenhum aplicativo disponível para receber o vídeo");}});
+    }
+   }catch(Exception ex){clipToast("Erro: "+ex.getMessage());}
+   finally{
+    if(con!=null)con.disconnect();
+    if(part!=null)part.delete();
+    if(pending!=null&&!published){try{getContentResolver().delete(pending,null,null);}catch(Exception ignored){}}
+    synchronized(clipTransferLock){activeTransferId=null;transferCancelled=false;}
+   }
+  },"cortalive-clip-transfer").start();
  }
  @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
   super.onActivityResult(requestCode,resultCode,data);
