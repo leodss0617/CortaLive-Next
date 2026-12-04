@@ -31,6 +31,13 @@ def read_json(p):
 def digest(p):
     with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
+def disk_ready(data, source_size=MAX_SOURCE):
+    from .disk_guard import minimum_free_gb_from_environment
+    reserve=max(2.,minimum_free_gb_from_environment(os.environ.get('CORTALIVE_MIN_FREE_GB','2')))
+    # Uploaded original, intermediate remux, final MP4 and scratch allowance.
+    needed=int(reserve*1024**3)+2*source_size+MAX_RESULT+128*1024**2
+    return shutil.disk_usage(data).free>=needed
+
 def enabled(engine):
     return (engine.DATA/'remote-render.enabled').is_file()
 
@@ -98,7 +105,7 @@ def handle_get(handler,engine,path):
         from .heavy_work import available_ram_kb
         from . import render_queue_v28 as q
         busy=_slot.locked() or bool(q.snapshot()['current']['kind'])
-        return handler.out(200,{'enabled':True,'available':not busy and (available_ram_kb() or 0)>=640*1024 and shutil.disk_usage(engine.DATA).free>=2*1024**3 and engine.RESOURCE_MODE.admit_work()})
+        return handler.out(200,{'enabled':True,'available':not busy and (available_ram_kb() or 0)>=640*1024 and disk_ready(engine.DATA) and engine.RESOURCE_MODE.admit_work()})
     match=re.fullmatch(r'/api/hybrid/render/([a-f0-9]{32})(/video)?',path)
     if not match:return handler.out(404,{'error':'Rota inválida'})
     if not allowed(handler,engine):return handler.out(403,{'error':'Renderização remota indisponível'})
@@ -132,7 +139,7 @@ def handle_post(handler,engine,path):
     try:
         from .heavy_work import available_ram_kb
         from . import render_queue_v28 as q
-        if q.snapshot()['current']['kind'] or (available_ram_kb() or 0)<640*1024 or shutil.disk_usage(engine.DATA).free<2*1024**3:
+        if q.snapshot()['current']['kind'] or (available_ram_kb() or 0)<640*1024 or not disk_ready(engine.DATA,size):
             return handler.out(503,{'error':'Recursos indisponíveis'})
         cleanup(engine)
         if p.exists():shutil.rmtree(p)
@@ -166,8 +173,11 @@ def run_remote(engine,p):
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid,signal.SIGKILL);proc.wait();raise RuntimeError('Tempo limite')
             if code or read_json(p/'status.json').get('state')!='DONE':raise RuntimeError('Renderização remota falhou')
-    except Exception:
-        write_json(p/'status.json',{'state':'FAILED','note':'Renderização remota indisponível'})
+    except Exception as exc:
+        previous=read_json(p/'status.json')
+        if previous.get('state')!='FAILED':
+            code='RESOURCE_BUSY' if isinstance(exc,BlockingIOError) else 'REMOTE_RENDER_FAILED'
+            write_json(p/'status.json',{'state':'FAILED','note':'Renderização remota adiada' if code=='RESOURCE_BUSY' else 'Falha na renderização remota','error_code':code})
     finally:
         (p/'source.mkv').unlink(missing_ok=True)
         shutil.rmtree(p/'isolated',ignore_errors=True)
@@ -257,7 +267,12 @@ def offload(engine,task,cfg,progress):
         while s.get('state') in ('UPLOADING','RENDERING') and time.monotonic()<deadline:
             progress(min(95,max(3,int(s.get('progress',0)))),str(s.get('note','Renderizando na VPS'))[:100])
             time.sleep(3);s=json_request(cfg,route)
-        if s.get('state')!='DONE' or not SHA.fullmatch(str(s.get('sha256',''))) or type(s.get('size')) is not int or not 0<s['size']<=MAX_RESULT:return False
+        if s.get('state')!='DONE':
+            from .render_queue_v28 import _append_render_event
+            code=str(s.get('error_code','REMOTE_NOT_COMPLETE'))
+            _append_render_event(engine,jid,'remote_render','failed',reason=code if re.fullmatch('[A-Z_]{1,50}',code) else 'REMOTE_NOT_COMPLETE')
+            return False
+        if not SHA.fullmatch(str(s.get('sha256',''))) or type(s.get('size')) is not int or not 0<s['size']<=MAX_RESULT:return False
         stage=p/'result.mp4';progress(96,'Recebendo vídeo final')
         with request(cfg,route+'/video') as r,stage.open('wb') as f:
             remain=s['size']
@@ -292,4 +307,9 @@ def offload(engine,task,cfg,progress):
     finally:shutil.rmtree(p,ignore_errors=True)
 
 if __name__=='__main__':
-    child(Path(sys.argv[1]))
+    p=Path(sys.argv[1])
+    try:child(p)
+    except Exception as exc:
+        code='DISK_RESERVE' if 'Reserva mínima de espaço' in str(exc) else 'RENDER_'+type(exc).__name__.upper()
+        write_json(p/'status.json',{'state':'FAILED','note':'Reserva de disco insuficiente' if code=='DISK_RESERVE' else 'Falha na edição remota','error_code':code})
+        raise SystemExit(1)

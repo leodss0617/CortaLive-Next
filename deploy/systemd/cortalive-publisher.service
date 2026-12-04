@@ -12,7 +12,7 @@ Slice=cortalive.slice
 WorkingDirectory=/opt/cortalive/current
 Environment=CORTALIVE_DATA=/var/lib/cortalive
 Environment=CORTALIVE_PUBLISHER_HOME=/var/lib/cortalive/publisher
-Environment=CORTALIVE_MIN_FREE_GB=5
+Environment=CORTALIVE_MIN_FREE_GB=2
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/cortalive/current/.venv/bin/python -m publisher_local.background run

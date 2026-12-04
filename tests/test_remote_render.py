@@ -18,6 +18,12 @@ class RemoteRenderTests(unittest.TestCase):
  def test_five_minute_original_size_limit(self):
   self.assertGreaterEqual(r.MAX_SOURCE,302*1024*1024)
   self.assertEqual(r.MAX_SOURCE,600*1024*1024)
+ def test_reserve_accounts_for_original_and_intermediate(self):
+  with patch.dict(r.os.environ,{'CORTALIVE_MIN_FREE_GB':'2'}):
+   with patch.object(r.shutil,'disk_usage',return_value=SimpleNamespace(free=5*1024**3)):
+    self.assertTrue(r.disk_ready(self.root))
+   with patch.object(r.shutil,'disk_usage',return_value=SimpleNamespace(free=3*1024**3)):
+    self.assertFalse(r.disk_ready(self.root))
  def test_metadata(self):
   self.assertEqual(r.validated(self.meta)['duration'],90)
   for key,value in [('duration',301),('offset',-1),('id','../escape'),('sha256','invalid'),('platform','local')]:
