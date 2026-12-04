@@ -11,7 +11,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 _opener=build_opener(NoRedirect())
 
-MAX_SOURCE=512*1024*1024
+MAX_SOURCE=600*1024*1024
 MAX_RESULT=256*1024*1024
 TTL=1800
 ID=re.compile(r'[a-f0-9]{32}')

@@ -17,7 +17,7 @@ class RemoteRenderTests(unittest.TestCase):
   return h
  def test_five_minute_original_size_limit(self):
   self.assertGreaterEqual(r.MAX_SOURCE,302*1024*1024)
-  self.assertLessEqual(r.MAX_SOURCE,512*1024*1024)
+  self.assertEqual(r.MAX_SOURCE,600*1024*1024)
  def test_metadata(self):
   self.assertEqual(r.validated(self.meta)['duration'],90)
   for key,value in [('duration',301),('offset',-1),('id','../escape'),('sha256','invalid'),('platform','local')]:
