@@ -53,7 +53,7 @@ def validated(meta):
     platform=meta.get('platform')
     if platform not in ('kick','twitch','youtube','tiktok'):raise ValueError('Plataforma inválida')
     from .dynamic_layout import normalize_preference,validate_context
-    return {k:meta[k] for k in ('id','sha256','duration','offset','score','platform')}|{'source_name':name,'camera':normalize_preference(str(meta.get('camera','auto'))[:40]),'context':validate_context(meta.get('context'),meta['duration'])}
+    return {k:meta[k] for k in ('id','sha256','duration','offset','score','platform')}|{'offset':round(meta['offset'],6),'source_name':name,'camera':normalize_preference(str(meta.get('camera','auto'))[:40]),'context':validate_context(meta.get('context'),meta['duration'])}
 
 def folder(engine,cid):
     if not ID.fullmatch(str(cid)):raise ValueError('ID inválido')

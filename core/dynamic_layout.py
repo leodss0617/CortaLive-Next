@@ -343,7 +343,7 @@ def track_subject(source,start,duration,region=(),cancel_event=None):
     # Decode once, not a separate expensive seek for every observation.
     W,H=384,216;fps=2
     # Keep the process and the amount of memory bounded.
-    args=['ffmpeg','-v','error','-nostdin','-threads','2','-ss',str(max(0,start)),'-i',str(source),'-t',str(duration),'-an','-vf',f'fps={fps},scale={W}:{H}:flags=fast_bilinear,format=gray','-f','rawvideo','pipe:1']
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-ss',f"{max(0,start):.6f}",'-i',str(source),'-t',f"{duration:.6f}",'-an','-vf',f'fps={fps},scale={W}:{H}:flags=fast_bilinear,format=gray','-f','rawvideo','pipe:1']
     if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
     try:r=subprocess.run(args,capture_output=True,timeout=100)
     except subprocess.TimeoutExpired:return (),0.,False

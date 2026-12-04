@@ -94,7 +94,7 @@ def _proxy(q, event, source, source_manifest=None):
             concat.write_text("".join("file '" + escape(item["path"]) + "'\n"
                                         for item in source_manifest["files"]), encoding="utf-8")
             command += ["-f", "concat", "-safe", "0", "-i", str(concat),
-                        "-ss", str(source_manifest["offset"]), "-t", str(source_manifest["duration"])]
+                        "-ss", format(source_manifest['offset'],'.6f'), "-t", format(source_manifest['duration'],'.6f')]
         else:
             command += ["-i", str(source)]
         # Closed capture segments are already encoded. Remux only the selected

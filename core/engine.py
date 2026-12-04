@@ -773,7 +773,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             wav=scratch/'speech.wav'
             phase_started=time.monotonic();queue.update_progress(18,'Extraindo áudio para análise')
             _render_log(jid,'audio_extract','start')
-            has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
+            has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',f"{start:.6f}",'-i',str(intermediate),'-t',f"{duration:.6f}",'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
             _render_log(jid,'audio_extract','complete' if has_audio and wav.exists() else 'unavailable',time.monotonic()-phase_started)
             phase_started=time.monotonic();queue.update_progress(24,'Transcrevendo áudio em português')
             _render_log(jid,'transcription','start')
@@ -840,7 +840,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 progress.unlink(missing_ok=True)
                 cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
                      '-stats_period','2','-progress',str(progress),
-                     '-ss',str(start),'-i',str(intermediate),'-t',str(duration),
+                     '-ss',f"{start:.6f}",'-i',str(intermediate),'-t',f"{duration:.6f}",
                      '-filter_complex_threads','2','-filter_complex',filters,'-map','[out]','-map','0:a:0?',
                      '-r','24']
                 if hardware:
@@ -895,7 +895,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
-                reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
+                reason=' | '.join(detail[-4:])[-600:] if detail else 'vídeo inválido ou tempo limite'
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
             if cancel_event is not None and cancel_event.is_set():return None
             queue.update_progress(95,'Verificando qualidade do vídeo')

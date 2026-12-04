@@ -481,7 +481,7 @@ if(progress){
  if(last.state==='saved'&&Array.isArray(data.clips)&&data.clips.some(c=>c.id===last.clip_id)){
   progress.append(el('div','✓ 100% · Clipe confirmado em Meus cortes','render-progress-label'));
  }else if(last.state==='failed'||last.state==='waiting'){
-  progress.append(el('div',last.message||'Corte ainda não salvo','render-progress-label'));
+  progress.append(el('div','Corte anterior: '+(last.message||'Corte ainda não salvo'),'render-progress-label'));
  }
  if(task.kind||remote.kind||queued||last.state==='failed'||last.state==='waiting'||(last.state==='saved'&&data.clips?.some(c=>c.id===last.clip_id)))progress.classList.remove('hidden');
 }
