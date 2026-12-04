@@ -11,7 +11,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 _opener=build_opener(NoRedirect())
 
-MAX_SOURCE=256*1024*1024
+MAX_SOURCE=512*1024*1024
 MAX_RESULT=256*1024*1024
 TTL=1800
 ID=re.compile(r'[a-f0-9]{32}')
@@ -240,7 +240,11 @@ def offload(engine,task,cfg,progress):
         media=p/'source.mkv'
         progress(1,'Preparando original')
         r=subprocess.run(['ffmpeg','-v','error','-nostdin','-y','-f','concat','-safe','0','-i',str(listing),'-c','copy','-fs',str(MAX_SOURCE+1),str(media)],capture_output=True,timeout=100)
-        if r.returncode or not media.is_file() or not 0<media.stat().st_size<=MAX_SOURCE or engine.check_media(media)<offset+duration-.5:return False
+        if r.returncode or not media.is_file():return False
+        if not 0<media.stat().st_size<=MAX_SOURCE or engine.check_media(media)<offset+duration-.5:
+            from .render_queue_v28 import _append_render_event
+            _append_render_event(engine,jid,'remote_render','source_limit',reason='Original excede limite ou janela incompleta')
+            return False
         if any((Path(x['path']).stat().st_size,Path(x['path']).stat().st_mtime_ns)!=(x['size'],x['mtime_ns']) for x in originals):return False
         _,context=read_source_context(Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local'))),cid,files,offset,duration)
         meta=validated(dict(id=cid,sha256=digest(media),offset=offset,duration=duration,score=score,source_name=source['source_name'],platform=source['source_platform'],camera=camera.get('camera','auto'),context=context))
