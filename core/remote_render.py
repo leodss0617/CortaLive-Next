@@ -68,7 +68,7 @@ def cleanup(engine):
     if not root.is_dir():return
     for p in root.iterdir():
         if p.is_symlink() or not p.is_dir() or not ID.fullmatch(p.name):continue
-        if time.time()-p.stat().st_mtime>TTL:shutil.rmtree(p)
+        if time.time()-p.stat().st_mtime>TTL and read_json(p/'status.json').get('state')!='DONE':shutil.rmtree(p)
 
 def remote_deleted(engine,cid):
     from publisher_local.hybrid_remote import HybridRemoteStore
@@ -116,7 +116,29 @@ def handle_get(handler,engine,path):
         return handler.servefile(p,'video/mp4')
     return handler.out(200,s)
 
+def acknowledge_result(handler,engine,cid):
+    if not allowed(handler,engine):return handler.out(403,{'error':'Não autorizado'})
+    expected=handler.headers.get('X-CortaLive-Result-SHA256','')
+    if not SHA.fullmatch(expected):return handler.out(400,{'error':'Hash inválido'})
+    if not _slot.acquire(False):return handler.out(503,{'error':'Vaga ocupada'})
+    try:
+        p=folder(engine,cid);s=read_json(p/'status.json')
+        if not s:return handler.out(404,{'error':'Resultado ausente'})
+        if s.get('state') not in ('DONE','ACKED') or not hmac.compare_digest(str(s.get('sha256','')),expected):
+            return handler.out(409,{'error':'Identidade não confirmada'})
+        # Client has verified and committed the result on the origin device.
+        # Keep only a receipt; repeating this request is safe.
+        (p/'result.mp4').unlink(missing_ok=True)
+        (p/'source.mkv').unlink(missing_ok=True)
+        shutil.rmtree(p/'isolated',ignore_errors=True)
+        write_json(p/'status.json',{'state':'ACKED','sha256':expected})
+        return handler.out(200,{'state':'ACKED','sha256':expected})
+    except OSError:return handler.out(503,{'error':'Limpeza pendente'})
+    finally:_slot.release()
+
 def handle_post(handler,engine,path):
+    receipt=re.fullmatch(r'/api/hybrid/render/([a-f0-9]{32})/ack',path)
+    if receipt:return acknowledge_result(handler,engine,receipt.group(1))
     match=re.fullmatch(r'/api/hybrid/render/([a-f0-9]{32})',path)
     if not match:return handler.out(404,{'error':'Rota inválida'})
     if not allowed(handler,engine) or handler.headers.get('X-CortaLive-Media-Consent')!='yes':
@@ -130,6 +152,7 @@ def handle_post(handler,engine,path):
         p=folder(engine,cid)
         old=status(engine,cid)
         if old.get('state')=='DELETED':return handler.out(410,{'error':'Clipe excluído'})
+        if old.get('state')=='ACKED':return handler.out(200,old)
         if old.get('state')=='DONE':
             if any(read_json(p/'meta.json').get(k)!=meta[k] for k in ('sha256','duration','offset','camera')):return handler.out(409,{'error':'ID já utilizado'})
             return handler.out(200,old)
@@ -225,6 +248,25 @@ def available(cfg):
     try:return json_request(cfg,'/api/hybrid/render-slot').get('available') is True
     except Exception:return False
 
+def queue_receipt(engine,cid,sha):
+    root=engine.DATA/'remote-receipts';root.mkdir(mode=0o700,exist_ok=True)
+    write_json(root/(cid+'.json'),{'sha256':sha})
+
+def flush_receipts(engine,cfg):
+    root=engine.DATA/'remote-receipts'
+    if not root.is_dir():return
+    for f in sorted(root.glob('*.json'))[:4]:
+        cid=f.stem;sha=read_json(f).get('sha256','')
+        if not ID.fullmatch(cid) or not SHA.fullmatch(sha):continue
+        try:
+            row=engine.qry('SELECT filename FROM clips WHERE id=?',(cid,),True)
+            if not row:continue
+            media=engine.DATA/'clips'/row['filename']
+            if not media.is_file() or media.is_symlink() or digest(media)!=sha:continue
+            result=json_request(cfg,'/api/hybrid/render/'+cid+'/ack',b'',{'X-CortaLive-Result-SHA256':sha})
+            if result.get('state')=='ACKED' and result.get('sha256')==sha:f.unlink(missing_ok=True)
+        except Exception:continue
+
 def offload(engine,task,cfg,progress):
     """Return True only after the origin has validated and committed the result."""
     _,jid,cid,files,offset,duration,score=task
@@ -298,6 +340,9 @@ def offload(engine,task,cfg,progress):
                     db.execute('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':offset,'duration':duration})))
             except BaseException:
                 out.unlink(missing_ok=True);raise
+        try:
+            queue_receipt(engine,cid,s['sha256']);flush_receipts(engine,cfg)
+        except OSError:pass
         progress(100,'Corte salvo')
         return True
     except Exception as exc:

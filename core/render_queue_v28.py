@@ -366,13 +366,17 @@ def _remote_worker():
     """Reserve a second automatic task for a different live, never a manual mark."""
     global _remote_available
     from . import remote_render
+    next_receipt=0.
     while True:
         time.sleep(2)
         engine=_engine
         if engine is None:continue
         with _guard:busy=bool(_current.get('kind'))
-        cfg=remote_render.client_config() if busy else None
-        _remote_available=bool(cfg and remote_render.available(cfg))
+        cfg=remote_render.client_config()
+        if cfg and time.monotonic()>=next_receipt:
+            next_receipt=time.monotonic()+30
+            remote_render.flush_receipts(engine,cfg)
+        _remote_available=bool(busy and cfg and remote_render.available(cfg))
         if not _remote_available:continue
         with _condition:
             index=_remote_index(engine)

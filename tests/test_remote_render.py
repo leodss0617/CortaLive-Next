@@ -24,6 +24,21 @@ class RemoteRenderTests(unittest.TestCase):
     self.assertTrue(r.disk_ready(self.root))
    with patch.object(r.shutil,'disk_usage',return_value=SimpleNamespace(free=3*1024**3)):
     self.assertFalse(r.disk_ready(self.root))
+ def test_receipt_requires_hash_and_releases_only_confirmed_result(self):
+  (self.root/'remote-render.enabled').touch()
+  p=r.folder(self.e,self.cid);p.mkdir();media=p/'result.mp4';media.write_bytes(self.body)
+  sha=hashlib.sha256(self.body).hexdigest()
+  r.write_json(p/'status.json',{'state':'DONE','sha256':sha})
+  h=self.handler();h.headers['X-CortaLive-Result-SHA256']='b'*64
+  route='/api/hybrid/render/'+self.cid+'/ack'
+  self.assertEqual(r.handle_post(h,self.e,route)[0],409);self.assertTrue(media.exists())
+  h.headers['X-CortaLive-Result-SHA256']=sha
+  self.assertEqual(r.handle_post(h,self.e,route)[0],200);self.assertFalse(media.exists())
+  self.assertEqual(r.handle_post(h,self.e,route)[0],200)
+ def test_unreceived_result_is_not_expired(self):
+  import os,time
+  p=r.folder(self.e,self.cid);p.mkdir();r.write_json(p/'status.json',{'state':'DONE'})
+  os.utime(p,(time.time()-r.TTL-5,)*2);r.cleanup(self.e);self.assertTrue(p.exists())
  def test_metadata(self):
   self.assertEqual(r.validated(self.meta)['duration'],90)
   for key,value in [('duration',301),('offset',-1),('id','../escape'),('sha256','invalid'),('platform','local')]:
