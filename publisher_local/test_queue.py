@@ -22,7 +22,7 @@ class TestLocalQueue(unittest.TestCase):
     def add(self,i,score=90,duration=90,data=None):
         name=i+'.mp4'
         (self.source/'clips'/name).write_bytes(data or i.encode())
-        self.db.execute('INSERT INTO clips VALUES(?,?,?,?,?,?,?)',(i,name,'Título',score,duration,time.time(),'Streamer'))
+        self.db.execute('INSERT INTO clips(id,filename,title,score,duration,created,source_name) VALUES(?,?,?,?,?,?,?)',(i,name,'Título',score,duration,time.time(),'Streamer'))
         self.db.commit()
     def test_manual_live_recovers_streamer_from_exact_job(self):
         self.add('one')
@@ -82,6 +82,17 @@ class TestLocalQueue(unittest.TestCase):
             self.assertEqual(len(pending),1)
             self.assertEqual(pending[0]["clip_id"],"a"*32)
         finally:outbox.close()
+
+    def test_five_minute_clips_and_accepted_tail(self):
+        self.db.execute("ALTER TABLE clips ADD COLUMN capture_accepted INTEGER DEFAULT 0")
+        self.add('long',duration=300)
+        self.add('tail',duration=25)
+        self.add('short',duration=10)
+        self.add('too_long',duration=302)
+        self.db.execute("UPDATE clips SET capture_accepted=1 WHERE id='tail'")
+        self.db.commit()
+        self.q.scan()
+        self.assertEqual({r['id'] for r in self.q.rows()},{'long','tail'})
 
     def test_requires_approval(self):
         self.add('one')

@@ -18,6 +18,10 @@ ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
 DB=DATA/'next.sqlite3'
+
+def worker_only():
+    return (DATA/'worker-only.enabled').is_file()
+
 RESOURCE_MODE=ResourceMode(DATA/'resource-mode.json')
 KEYFILE=DATA/'token.txt'
 if not KEYFILE.exists():
@@ -1381,6 +1385,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/'+secure)
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if worker_only() and (path in ('/api/jobs','/api/channels') or re.fullmatch(r'/api/channels/[a-f0-9]{32}/resume',path) or re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(restart|resume|mark)',path) or re.fullmatch(r'/api/clips/[a-f0-9]{32}/edit',path)):
+            return self.out(409,{'error':'VPS dedicada ao Gemini e à renderização do Termux'})
         if path=='/api/resource-mode':
             try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
             except ValueError as e:return self.out(400,{'error':str(e)})
@@ -1590,6 +1596,18 @@ def main():
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
     configure_service_logging()
     # Recover interrupted live sessions after Termux:Boot or an engine restart.
+    if worker_only():
+        # Dedicated VPS: no local capture, historical queue recovery or independent rendering.
+        # Existing archives are retained for verified migration; remote requests use an
+        # isolated child process and do not invoke this main() function.
+        exe("UPDATE channels SET enabled=0,state='PAUSED' WHERE enabled<>0")
+        exe("UPDATE jobs SET state='STOPPED',stop=1,message='VPS dedicada ao processamento remoto' WHERE platform<>'hybrid' AND state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING')")
+        print('CORTALIVE-WORKER-ONLY',flush=True)
+        server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)
+        try:server.serve_forever()
+        except KeyboardInterrupt:pass
+        finally:server.server_close()
+        return
     recover_jobs_after_boot()
     from . import render_queue_v28 as queue
     queue.start(sys.modules[__name__])

@@ -338,6 +338,13 @@ def tick(q,now=None):
     rows=q.db.execute("""SELECT * FROM clips c WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         ORDER BY c.created,c.id""").fetchall()
+    if (q.source/'worker-only.enabled').is_file():
+        # Only uploaded Termux analysis proxies, not legacy independent VPS clips.
+        from .queue_local import connect_source
+        import contextlib
+        with contextlib.closing(connect_source(q.source)) as source:
+            allowed={r[0] for r in source.execute("SELECT id FROM clips WHERE source_platform='hybrid'")}
+        rows=[row for row in rows if row['id'] in allowed]
     if not rows:return 'GEMINI_SEM_PENDENCIAS'
     if cfg.get('model')=='gemini-2.5-flash-lite':return 'GEMINI_MODELO_LEGADO_DESATIVADO'
     if cfg.get('model') not in api.MODEL_ALLOWLIST:return 'GEMINI_MODELO_INDISPONIVEL'
