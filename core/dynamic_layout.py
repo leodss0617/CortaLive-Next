@@ -873,10 +873,17 @@ def graph(plan,w,h,subtitles=False,brand=True):
                     filt=_fit(720,HEIGHT-BAND)
                 else:filt=_tracked_fill(w,h,720,HEIGHT-BAND,((0,center),))
             elif not s.camera and (s.preserve or s.effect=='object'):
-                # Unsplit IRL footage may contain objects, a moving camera or
-                # native close-ups. Preserve the full source instead of blindly
-                # cropping 16:9 to a narrow portrait and losing the subject.
-                filt=_fit(720,HEIGHT-BAND)
+                mid=900
+                g.append(f'[{src}]split=2[{p}context][{p}subject]')
+                g.append(f'[{p}context]'+_fill(720,HEIGHT-BAND)+f',gblur=sigma=30,eq=brightness=-0.22[{p}bg]')
+                if s.effect=='object' and s.detail:
+                    # Keep the full image for objects; never zoom into a guessed detail.
+                    main=_fit(720,mid)
+                else:
+                    main=_tracked_fill(w,h,720,mid,focus)
+                g.append(f'[{p}subject]'+main+f'[{p}fg]')
+                g.append(f'[{p}bg][{p}fg]overlay=0:(H-h)/2,pad=720:1280:0:0:color=0x0b1a2b[{out}]')
+                continue
             else:
                 if not focus and s.faces:
                     f=max(s.faces,key=lambda f:f[2]*f[3]);focus=((0,f[0]+f[2]/2),)

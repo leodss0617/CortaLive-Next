@@ -179,7 +179,7 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
     lo,hi,_=group
     left=max(lo,previous_end,anchor if resume else anchor-(12 if editorial else STORY_PREROLL))
     if left>anchor:return None
-    limit=left+MAX_STORY_SECONDS
+    limit=left+(90 if editorial and not resume else MAX_STORY_SECONDS)
     available=min(total,hi)
     closed=final or hi<total-.01
     right=max(left+(60 if resume else (25 if editorial else MIN_STORY_SECONDS)),anchor+(15 if editorial and not resume else 30.))
@@ -210,4 +210,4 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
     if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
     plan=story_slice(segments,left,right)
     if plan is None:return None
-    return (*plan,left,right,bool(more and right>=limit-.001 and not (closed and right>=available-.01)))
+    return (*plan,left,right,bool(more and right>=limit-.001 and not (closed and right>=available-.01) and not (editorial and not resume)))
