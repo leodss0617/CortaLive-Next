@@ -899,7 +899,7 @@ def output_quality(path,plan,duration):
     n=len(r.stdout)//(72*128)
     if n<max(4,math.floor(duration*4)-4):return 'QUALITY_TRUNCATED'
     frames=np.frombuffer(r.stdout[:n*72*128],np.uint8).reshape(n,128,72)
-    streak=0;panel_streak=0
+    streak=0;panel_streak=0;frozen=0;previous=None
     for i,f in enumerate(frames):
         scene=next((s for s in plan if s.start<=i/4<s.end),plan[-1])
         y=round(band_position(scene)/10);end=min(128,y+math.ceil(BAND/10)+1)
@@ -908,6 +908,13 @@ def output_quality(path,plan,duration):
         dark=bool(view.size and np.percentile(view,98)<30 and view.std()<9)
         streak=streak+1 if dark else 0
         if streak>=6:return 'BLACK_SCREEN'
+        # Detect long exact repeated frames, not merely a quiet streamer.
+        if previous is not None and np.array_equal(view,previous):
+            frozen+=1
+        else:frozen=0
+        previous=view.copy()
+        if frozen>=48:return 'FROZEN_VIDEO'
+
         if scene.camera and y<118:
             upper=f[:max(0,y-1)];lower=f[end:124]
             def dark_panel(a):

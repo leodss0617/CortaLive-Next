@@ -215,20 +215,32 @@ async function pubThumbnail(id){
  const video=el('video');video.muted=true;video.playsInline=true;video.preload='auto';
  try{
   const image=await new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>reject(new Error('Prévia indisponível.')),12000);
+   const timer=setTimeout(()=>best?resolve(best):reject(new Error('Prévia indisponível.')),18000);
    function finish(error,value){clearTimeout(timer);error?reject(error):resolve(value)}
    video.addEventListener('error',()=>finish(new Error('Vídeo indisponível.')),{once:true});
+   let times=[],index=0,best=null,bestScore=-Infinity;
    video.addEventListener('loadedmetadata',()=>{
-    try{video.currentTime=Math.min(2,Math.max(0,(video.duration||1)/2))}catch(e){finish(e)}
+    const d=video.duration||1;times=[.08,.22,.42,.65,.82].map(f=>Math.max(.05,Math.min(d-.05,d*f)));
+    try{video.currentTime=times[0]}catch(e){finish(e)}
    },{once:true});
    video.addEventListener('seeked',()=>{
     try{
      if(!video.videoWidth||!video.videoHeight)throw new Error('Quadro indisponível.');
      const canvas=document.createElement('canvas');canvas.width=120;canvas.height=Math.max(1,Math.min(240,Math.round(120*video.videoHeight/video.videoWidth)));
-     canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
-     finish(null,canvas.toDataURL('image/jpeg',.72));
-    }catch(e){finish(e)}
-   },{once:true});
+     const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,canvas.width,canvas.height);
+     const p=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+     let sum=0,sq=0,edges=0,n=0,black=0,bright=0;
+     for(let y=2;y<canvas.height-2;y+=2)for(let x=2;x<canvas.width-2;x+=2){
+      const k=(y*canvas.width+x)*4,v=(p[k]+p[k+1]+p[k+2])/3;
+      const prev=(p[k-8]+p[k-7]+p[k-6])/3;
+      sum+=v;sq+=v*v;edges+=Math.abs(v-prev);n++;if(v<24)black++;if(v>246)bright++;
+     }
+     const avg=sum/n,contrast=Math.sqrt(Math.max(0,sq/n-avg*avg));
+     const score=contrast*.65+edges/n*1.6-80*(black+bright)/n-Math.abs(avg-125)*.12-index*.7;
+     if(score>bestScore){bestScore=score;best=canvas.toDataURL('image/jpeg',.78)}
+     index++;if(index<times.length){video.currentTime=times[index]}else{finish(null,best)}
+    }catch(e){best?finish(null,best):finish(e)}
+   });
    video.src='/api/clips/'+encodeURIComponent(id)+'/video';
   });
   if(pubThumbs.size>=40)pubThumbs.delete(pubThumbs.keys().next().value);

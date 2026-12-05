@@ -540,7 +540,7 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
             if not Path(item['path']).is_file():continue
             if not explicit_recovery and (total-anchor>MAX_AUTO_SOURCE_AGE or not fresh_source(item)):continue
             if len(eligible)>=5:break
-            plan=context.plan_story(segments,anchor,total,final,previous_end=max(0.,lastclip))
+            plan=context.plan_story(segments,anchor,total,final,previous_end=max(0.,lastclip),editorial=True)
             if plan is None:
                 # An unresolved earlier story cannot be skipped merely because
                 # a later moment has a louder score or a pause.
