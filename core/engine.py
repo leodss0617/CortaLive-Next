@@ -194,8 +194,10 @@ def rated_candidate_priority(job_id,score):
     parent=qry('SELECT url,platform FROM jobs WHERE id=?',(job_id,),True)
     identity=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
     rows=qry("SELECT moment FROM clip_feedback WHERE source_name=? AND source_platform=? AND moment<>0 AND abs(score-?)<=5 ORDER BY updated DESC LIMIT 20",(identity['source_name'],identity['source_platform'],score))
-    if len(rows)<3:return 0
-    return sum(r['moment'] for r in rows)/len(rows)
+    manual=sum(r['moment'] for r in rows)/len(rows) if len(rows)>=3 else 0.
+    from publisher_local.performance import priority
+    home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+    return max(-1.,min(1.,manual+priority(home/'queue.sqlite3',identity['source_name'],identity['source_platform'],score)))
 
 
 def streamer_stats():

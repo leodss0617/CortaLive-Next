@@ -189,6 +189,11 @@ def hybrid_owned_ids(q):
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
+    try:
+        from publisher_local.performance import collect
+        n=collect(q,now)
+        if n:print('TIKTOK_METRICS',n,flush=True)
+    except Exception as exc:print('TIKTOK_METRICS_RETRY',type(exc).__name__,flush=True)
     q.scan()
     migrate_visual(q)
     retry_old_empty_results(q)
