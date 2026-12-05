@@ -288,6 +288,12 @@ def sync_once(q, client=None, now=None):
         if not config.get("endpoint") or not config.get("token"):
             return "HYBRID_DISABLED" if config.get("enabled") else "HYBRID_DELETE_CONFIG_REQUIRED"
         client = client or HybridClient(config["endpoint"], config["token"])
+        if config.get("enabled"):
+            try:
+                from publisher_local.performance import sync
+                sync(q,client,now)
+            except (OSError,ValueError,sqlite3.Error,HybridTransportError):pass
+
         with outbox.db:
             outbox.db.execute("""UPDATE hybrid_events
                 SET state='RETRY',next_attempt=?,lease_until=0,failure_attempts=0,updated=?

@@ -1239,6 +1239,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/api/hybrid/render/'):
             from . import remote_render
             return remote_render.handle_post(self,sys.modules[__name__],path)
+        if path=='/api/hybrid/performance':
+            if not self.auth():return self.out(401,{'error':'Não autenticado'})
+            if self.headers.get('X-CortaLive-Hybrid-Protocol')!='1':return self.out(400,{'error':'Protocolo inválido'})
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=256000:return self.out(413,{'error':'Lote inválido'})
+                data=json.loads(self.rfile.read(length))
+                from publisher_local.performance import receive
+                home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+                with sqlite3.connect(home/'queue.sqlite3',timeout=5) as db:
+                    count=receive(db,data['rows'])
+                return self.out(200,{'accepted':count})
+            except (ValueError,TypeError,KeyError):return self.out(400,{'error':'Métricas inválidas'})
+            except (OSError,sqlite3.Error):return self.out(503,{'error':'Histórico indisponível'})
         hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
         hybrid_part=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/parts/(\d+)',path)

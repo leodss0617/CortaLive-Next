@@ -70,3 +70,40 @@ def priority(path,streamer,platform,score):
         return max(-.25,min(.25,(sum(subset)/len(subset)-baseline)*4*len(subset)/(len(subset)+10)))
     except (sqlite3.Error,OSError,ValueError,TypeError):return 0.
 
+
+
+def receive(db,rows):
+    import re
+    if not isinstance(rows,list) or len(rows)>200:raise ValueError('Invalid samples')
+    now=time.time()
+    clean=[]
+    for r in rows:
+        if not isinstance(r,list) or len(r)!=14:raise ValueError('Invalid row')
+        cid,horizon,sampled,published,streamer,platform,duration,score,views,likes,comments,shares,completion,promoted=r
+        if not isinstance(cid,str) or not re.fullmatch(r'[a-f0-9]{32}',cid) or horizon not in (0,24,48,72):raise ValueError('Invalid identity')
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (sampled,published,duration,score)):raise ValueError('Invalid numeric')
+        if not published<=sampled<=now+300 or not 0<duration<=600 or not 0<=score<=100:raise ValueError('Invalid range')
+        if any(not isinstance(v,str) or len(v)>100 for v in (streamer,platform)):raise ValueError('Invalid source')
+        if any(type(v)!=int or not 0<=v<=10**12 for v in (views,likes,comments,shares)):raise ValueError('Invalid counts')
+        if completion is not None and (type(completion) not in (int,float) or not 0<=completion<=1):raise ValueError('Invalid completion')
+        if promoted not in (0,1,None):raise ValueError('Invalid promotion')
+        clean.append(r)
+    init(db)
+    with db:
+        db.executemany("""INSERT INTO performance_samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(clip_id,horizon) DO UPDATE SET sampled=excluded.sampled,published=excluded.published,streamer=excluded.streamer,platform=excluded.platform,duration=excluded.duration,score=excluded.score,views=excluded.views,likes=excluded.likes,comments=excluded.comments,shares=excluded.shares,completion=excluded.completion,promoted=excluded.promoted
+        WHERE excluded.sampled>=performance_samples.sampled""",clean)
+    return len(clean)
+
+def sync(q,client,now):
+    import json
+    init(q.db)
+    last=q.db.execute("SELECT value FROM performance_meta WHERE key='sync_success'").fetchone()
+    if last and now-float(last[0])<3600:return
+    rows=[list(r) for r in q.db.execute("SELECT * FROM performance_samples WHERE sampled>=? ORDER BY sampled DESC LIMIT 2000",(now-90*86400,))]
+    for i in range(0,len(rows),100):
+        batch=rows[i:i+100]
+        result=client._request('POST','/api/hybrid/performance',json.dumps({'rows':batch}).encode(),{'Content-Type':'application/json'})
+        if result.get('accepted')!=len(batch):raise ValueError('Incomplete metrics sync')
+    q.db.execute("INSERT OR REPLACE INTO performance_meta VALUES('sync_success',?)",(str(now),));q.db.commit()
+    return len(rows)
