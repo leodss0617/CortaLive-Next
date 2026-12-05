@@ -104,7 +104,7 @@ class HybridOutbox:
         failed=sum(int(row['count']) for row in rows if row['state']=='FAILED')
         recent=self.db.execute("SELECT action,clip_id,state,stage,attempts,failure_attempts,polls,last_error,bytes_transferred,prep_ms,upload_ms,gemini_wait_ms,updated FROM hybrid_events WHERE state NOT IN ('DONE','CANCELLED','STALE') ORDER BY updated DESC LIMIT 12").fetchall()
         return {'pending_analysis':pending_analyses,'pending_deletions':pending_deletes,
-                'failed':failed,'counts':counts,'recent':[dict(row) for row in recent]}
+                'failed':failed,'unavailable_analysis':counts.get('ANALYZE:UNAVAILABLE',0),'counts':counts,'recent':[dict(row) for row in recent]}
 
     def close(self):
         self.db.close()
@@ -252,7 +252,7 @@ class HybridOutbox:
         rows = self.db.execute(
             """SELECT * FROM hybrid_events
                WHERE state IN ('PENDING','RETRY') AND next_attempt<=?
-               ORDER BY CASE WHEN action=? THEN 0 ELSE 1 END,created,event_id LIMIT ?""",
+               ORDER BY CASE WHEN action=? THEN 0 ELSE 1 END,next_attempt,created,event_id LIMIT ?""",
             (now, preferred, limit),
         ).fetchall()
         return [dict(row) for row in rows]

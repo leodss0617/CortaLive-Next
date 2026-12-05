@@ -17,7 +17,7 @@ start(){
  fi
  rm -f "$PIDFILE"; rotate_log "$LOG"; termux-wake-lock 2>/dev/null || true; cd "$BASE"
  export CORTALIVE_RENDER_FAST=1 CORTALIVE_DATA="$DATA" CORTALIVE_TRANSCRIBE=0 CORTALIVE_RENDER_WIDTH=540 CORTALIVE_LOCAL_CONTROLLER=1
- nohup python -m core.engine --host 127.0.0.1 --port 8766 >>"$LOG" 2>&1 </dev/null &
+ setsid python -m core.engine --host 127.0.0.1 --port 8766 >>"$LOG" 2>&1 </dev/null &
  echo $! > "$PIDFILE"
  for _ in 1 2 3 4 5 6 7 8; do sleep 1; if healthy; then record_pid; bash "$BASE/scripts/termux-watchdog.sh" start >/dev/null 2>&1 || true; echo TERMUX_STARTED; return 0; fi; done
  echo 'TERMUX_START_FAILED: consulte server.log'; return 1

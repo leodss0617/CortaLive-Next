@@ -1,0 +1,960 @@
+"""Bounded scene-adaptive portrait composition; never synthesize participants."""
+from __future__ import annotations
+import math, re, time, wave, json, sqlite3, os, subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+MODES=('reaction','solo','group','reaction_large','content')
+# Old saved choices are migrated at read time; never render an obsolete layout.
+ALIASES={'single':'solo','full':'content','left':'reaction','right':'reaction','legacy':'auto',
+ 'layout_gameplay':'reaction','layout_duo':'group','layout_side':'reaction',
+ 'layout_duo_reaction':'group','layout_gameplay_dominant':'content','layout_alert':'reaction_large'}
+PREFERENCES=('auto',)+tuple('layout_'+m for m in MODES)+tuple(ALIASES)
+WIDTH,HEIGHT,BAND=720,1280,96
+def normalize_preference(value):
+    v=ALIASES.get(value,value)
+    if v=='auto':return v
+    if v.startswith('layout_') and v[7:] in MODES:return v
+    if v in MODES:return 'layout_'+v
+    return 'auto'
+@dataclass(frozen=True)
+class Scene:
+    start: float
+    end: float
+    mode: str
+    faces: tuple=()
+    camera: tuple=()
+    tracks: tuple=()
+    focus: tuple=()
+    effect: str="none"
+    detail: tuple=()
+
+def validate_context(raw,duration):
+    """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
+    if not isinstance(raw,list) or not 1<=len(raw)<=8:return []
+    result=[];last=0.
+    for item in raw:
+        if not isinstance(item,dict):return []
+        a,b,c=(item.get(k) for k in ('start','end','confidence'))
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (a,b,c)):return []
+        if not 0<=a<b<=duration+.25 or a<last-.05 or not 0<=c<=1:return []
+        mode=item.get('mode');reason=item.get('reason');cam=item.get('camera',[])
+        if mode not in MODES or not isinstance(reason,str) or not reason.strip() or len(reason)>500:return []
+        if not isinstance(cam,list) or len(cam) not in (0,4):return []
+        if cam:
+            if any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=1 for v in cam):return []
+            x,y,w,h=cam
+            if w<.08 or h<.08 or x+w>1.001 or y+h>1.001 or w*h>.7:cam=[]
+        last=b
+        if c>=.85 and b-a>=3.5:
+            item_out=dict(start=float(a),end=min(float(b),duration),mode=mode,confidence=float(c),reason=reason[:500],camera=cam)
+            effect=item.get('effect','none');detail=item.get('detail',[])
+            if isinstance(effect,str) and effect in ('closeup','monochrome','object') and c>=.94:
+                if effect!='object':item_out['effect']=effect
+                elif isinstance(detail,list) and len(detail)==4 and all(type(v) in (int,float) and math.isfinite(v) for v in detail):
+                    x,y,w,h=detail
+                    if 0<=x<=1 and 0<=y<=1 and .10<=w<=.65 and .12<=h<=.90 and x+w<=1 and y+h<=1:
+                        item_out.update(effect=effect,detail=detail)
+            result.append(item_out)
+    return result
+
+def read_source_context(home,clip_id,files,offset,duration):
+    """Read only the current event for the same immutable original source window."""
+    if not clip_id:return 'UNAVAILABLE',[]
+    try:
+        from publisher_local.hybrid_client import load_config
+        cfg=load_config(home)
+        if cfg.get('enabled') is not True or cfg.get('media_consent') is not True:return 'UNAVAILABLE',[]
+        if (Path(home)/'context.stop').exists():return 'UNAVAILABLE',[]
+        dbpath=Path(home)/'queue.sqlite3'
+        if not dbpath.is_file():return 'MISSING',[]
+        db=sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)
+        db.row_factory=sqlite3.Row
+        try:
+            row=db.execute("""SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON c.event_id=e.event_id
+                WHERE c.clip_id=? AND e.action='ANALYZE' AND NOT EXISTS
+                (SELECT 1 FROM hybrid_tombstones t WHERE t.clip_id=c.clip_id)""",(clip_id,)).fetchone()
+        finally:db.close()
+        if not row:return 'MISSING',[]
+        if row['state'] not in ('PENDING','RETRY','IN_FLIGHT','SENT','DONE'):return 'UNAVAILABLE',[]
+        if json.loads(row['payload_json']).get('layout_source_version')!=1:return 'UNAVAILABLE',[]
+        manifest=json.loads(row['source_manifest_json'] or '{}')
+        if abs(float(manifest.get('offset',-1))-offset)>.05 or abs(float(manifest.get('duration',-1))-duration)>.25:return 'UNAVAILABLE',[]
+        expected=manifest.get('files',[])
+        if len(expected)!=len(files):return 'UNAVAILABLE',[]
+        for raw,item in zip(files,expected):
+            p=Path(raw);stat=p.stat()
+            if p.resolve()!=Path(item['path']).resolve() or stat.st_size!=item['size'] or stat.st_mtime_ns!=item['mtime_ns']:return 'UNAVAILABLE',[]
+        result=json.loads(row['result_json'] or '{}')
+        plan=validate_context(result.get('layout_scenes'),duration)
+        if plan:return 'READY',plan
+        if row['state']=='DONE' or time.time()-row['created']>180:return 'UNAVAILABLE',[]
+        return 'WAITING',[]
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return 'UNAVAILABLE',[]
+
+def contextual_mode(local,faces,cam,advice):
+    if not advice:return local,cam
+    mode=advice['mode']
+    people=[f for f in faces if cam and _inside(f,cam)]
+    # Gemini supplies meaning; local evidence controls actual cropping.
+    if mode=='group':
+        if len(people)>=2 and max(f[0]+f[2]/2 for f in people)-min(f[0]+f[2]/2 for f in people)>cam[2]*.25:return 'group',cam
+        if cam:return 'reaction',cam
+        return ('group' if len(faces)>=2 else 'content'),()
+    if mode=='solo':
+        if len(people)==1 and advice['confidence']>=.93 and advice.get('camera') and same_camera(cam,advice['camera']):return 'solo',cam
+        if cam:return local,cam
+        if not cam and len(faces)==1 and faces[0][2]>=.18:return 'solo',()
+        return local,cam
+    if mode=='reaction_large' and len(people)==1 and advice['confidence']>=.90:return mode,cam
+    if mode=='content' and advice['confidence']>=.90:return 'content',cam
+    if mode=='reaction' and cam:return 'reaction',cam
+    return local,cam
+
+def _inside(face,cam):
+    x,y,w,h=face
+    a,b,c,d=cam
+    return a<=x+w/2<=a+c and b<=y+h/2<=b+d
+
+def choose_mode(faces,camera,inside_motion=0.,outside_motion=0.,speech=False,impact=False):
+    # A confirmed camera with content always outranks incidental game faces.
+    if camera:
+        people=tuple(f for f in faces if _inside(f,camera))
+        if len(people)>=2 and max(f[0]+f[2]/2 for f in people)-min(f[0]+f[2]/2 for f in people)>camera[2]*.25:return 'group'
+        if impact and people and inside_motion>18 and inside_motion>outside_motion*1.8:return 'reaction_large'
+        return 'reaction'
+    prominent=tuple(f for f in faces if f[2]>=.075 and f[3]>=.10)
+    if len(prominent)>=2:return 'group'
+    if len(prominent)==1:return 'solo'
+    return 'content'
+
+def safe_mode(mode,faces,camera):
+    if mode in ('reaction','reaction_large') and not camera:
+        return 'solo' if len(faces)==1 and faces[0][2]>=.22 else 'content'
+    if mode=='group' and (len(tuple(f for f in faces if _inside(f,camera)))<2 if camera else len(faces)<2):return 'reaction' if camera else 'content'
+    if mode=='solo' and not faces:return 'reaction' if camera else 'content'
+    return mode
+
+def _same(a,b):
+    return a[1]==b[1] and (not a[3] and not b[3] or bool(a[3] and b[3]) and max(abs(x-y) for x,y in zip(a[3],b[3]))<.10)
+
+def stable_plan(samples,duration,max_segments=5):
+    # Accept a layout change only after 2 observations spanning >=4 seconds.
+    # An isolated miss in an otherwise confirmed webcam is not a scene change.
+    if not samples:return [Scene(0,duration,'content')]
+    runs=[]
+    for sample in samples:
+        if runs and _same(sample,runs[-1][-1]):runs[-1].append(sample)
+        else:runs.append([sample])
+    reliable=[r for r in runs if len(r)>=2 and r[-1][0]-r[0][0]>=3.5]
+    if not reliable:
+        camera_runs=[r for r in runs if r[0][3]]
+        reliable=[max(camera_runs or runs,key=len)] if any(len(r)>=2 for r in runs) else [[(0,'content',(),())]]
+    merged=[]
+    for r in reliable:
+        if merged and _same(merged[-1][-1],r[0]):merged[-1].extend(r)
+        else:merged.append(r)
+    # If the limit is reached, retain the last validated layout, not a blurred fallback.
+    if len(merged)>max_segments:
+        merged=merged[:max_segments]
+    result=[]
+    for i,r in enumerate(merged):
+        begin=0. if not i else round((merged[i-1][-1][0]+r[0][0])/2*24)/24
+        end=duration if i==len(merged)-1 else round((r[-1][0]+merged[i+1][0][0])/2*24)/24
+        mid=r[len(r)//2];mode,faces,cam=mid[1:]
+        tracks=[]
+        previous=None
+        for t,_,fs,c in r:
+            people=[f for f in fs if not cam or _inside(f,cam)]
+            if not people:continue
+            f=max(people,key=lambda f:f[2]*f[3]/(1+6*abs(f[0]+f[2]/2-previous)) if previous is not None else f[2]*f[3])
+            previous=f[0]+f[2]/2
+            tracks.append((max(0,min(end-begin,t-begin)),f))
+        tracks=tuple(tracks)
+        if end>begin:result.append(Scene(begin,end,safe_mode(mode,faces,cam),faces,cam,tracks))
+    return result or [Scene(0,duration,'content')]
+
+def _edge_present(gray,cam):
+    # Verify the existing rectangle boundary, not the current facial expression.
+    import numpy as np
+    h,w=gray.shape;x,y,bw,bh=cam
+    x0,y0=int(x*w),int(y*h);x1,y1=int((x+bw)*w),int((y+bh)*h)
+    if x1-x0<18 or y1-y0<18:return False
+    a=gray.astype('float32')
+    strengths=[]
+    for xx in (x0,x1):
+        if 5<xx<w-5:
+            strengths.append(max(float(np.abs(a[y0+3:y1-3,k+1]-a[y0+3:y1-3,k]).mean()) for k in range(xx-4,xx+4)))
+    for yy in (y0,y1):
+        if 5<yy<h-5:
+            strengths.append(max(float(np.abs(a[k+1,x0+3:x1-3]-a[k,x0+3:x1-3]).mean()) for k in range(yy-4,yy+4)))
+    return len([v for v in strengths if v>=12])>=2
+
+def audio_impacts(path):
+    # Relative loudness in the clip, not an absolute volume or inferred emotion.
+    import numpy as np
+    if not path:return set()
+    try:
+        with wave.open(str(path),'rb') as wav:
+            if wav.getsampwidth()!=2:return set()
+            rate=wav.getframerate();channels=wav.getnchannels()
+            values=[]
+            while True:
+                data=wav.readframes(rate*2)
+                if not data:break
+                a=np.frombuffer(data,dtype='<i2').astype('float32')/32768
+                values.append(float(np.sqrt(np.mean(a*a))))
+        if len(values)<4:return set()
+        baseline=max(.02,float(np.median(values)))
+        return {i for i,v in enumerate(values) if v>=max(.09,baseline*2.3)}
+    except (OSError,wave.Error,ValueError,EOFError):return set()
+
+def corner_webcam(source,start,duration,cancel_event=None):
+    """Recover a real corner inset using recurring faces AND localized borders.
+
+    Search the entire corner at enlarged resolution: small faces that fail
+    the full-frame detector must not force a letterboxed export.
+    """
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return ()
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
+    cap=cv2.VideoCapture(str(source));frames=[];deadline=time.monotonic()+32
+    try:
+        for fraction in (.04,.19,.35,.51,.68,.84,.95):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            if time.monotonic()>deadline:break
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+duration*fraction)*1000)
+            ok,frame=cap.read()
+            if not ok:continue
+            if frame.shape[1]<frame.shape[0]:return ()
+            frame=cv2.resize(frame,(720,406),interpolation=cv2.INTER_AREA)
+            frames.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+    finally:cap.release()
+    if len(frames)<3:return ()
+    best=None
+    for flipx,flipy in ((False,False),(True,False),(False,True),(True,True)):
+        normalized=[f[::-1 if flipy else 1,::-1 if flipx else 1] for f in frames]
+        hits=[]
+        for gray in normalized:
+            roi=gray[:162,:280]
+            upright=roi[::-1] if flipy else roi
+            zoom=cv2.resize(upright,None,fx=2,fy=2)
+            boxes=detector.detectMultiScale(cv2.equalizeHist(zoom),1.1,4,minSize=(26,26),maxSize=(150,150))
+            if flipy:boxes=[(x,324-y-h,w,h) for x,y,w,h in boxes]
+            eligible=[(x/2,y/2,w/2,h/2) for x,y,w,h in boxes if 12<=w/2<=75 and 14<=x/2+w/4<=235 and 14<=y/2+h/4<=135]
+            hits.append(eligible)
+        all_faces=[f for group in hits for f in group]
+        processed=[]
+        for anchor in all_faces:
+            ax,ay,aw,ah=anchor;cx=ax+aw/2;cy=ay+ah/2
+            matches=[min((f for f in group if abs(f[0]+f[2]/2-cx)<28 and abs(f[1]+f[3]/2-cy)<30 and .55< f[2]/aw<1.8),key=lambda f:abs(f[0]+f[2]/2-cx)+abs(f[1]+f[3]/2-cy),default=None) for group in hits]
+            found=[f for f in matches if f is not None]
+            if len(found)<max(3,math.ceil(len(frames)*.55)):continue
+            if any(abs(cx-u)<20 and abs(cy-v)<20 for u,v in processed):continue
+            processed.append((cx,cy))
+            x,y,fw,fh=np.median(found,axis=0);cx=x+fw/2;cy=y+fh/2
+            a=np.stack(normalized).astype('float32')
+            dx=np.median(np.abs(a[:,:,1:]-a[:,:,:-1]),axis=0)
+            dy=np.median(np.abs(a[:,1:,:]-a[:,:-1,:]),axis=0)
+            # Search a rectangle enclosing the face, with actual right/bottom borders.
+            lefts=[0]+list(range(2,min(36,max(3,int(x-5))),2))
+            tops=[0]+list(range(2,min(40,max(3,int(y-5))),2))
+            # Prefer real outer borders over internal furniture seams.
+            left=max(lefts,key=lambda l: float(dx[max(0,int(y-12)):min(406,int(y+fh*2)),l-1].mean()) if l else 8)
+            top=max(tops,key=lambda z: float(dy[z-1,max(0,int(x-15)):min(720,int(x+fw+15))].mean()) if z else 8)
+            right_min=max(int(x+fw+8),int(left+fw*2.2),70);right_max=min(278,int(left+fw*9))
+            bottom_min=max(int(y+fh+8),int(top+fh*1.8),45);bottom_max=min(168,int(top+fh*6))
+            for right in range(right_min,right_max+1,2):
+                for bottom in range(bottom_min,bottom_max+1,2):
+                    rw=right-left;rh=bottom-top
+                    if not 1.25<=rw/rh<=2.35:continue
+                    if not .2<=(cx-left)/rw<=.8 or not .15<=(cy-top)/rh<=.78:continue
+                    v=max(float(dx[top+4:bottom-3,k].mean()) for k in range(right-3,right+2))
+                    h=max(float(dy[k,left+4:right-3].mean()) for k in range(bottom-3,bottom+2))
+                    if min(v,h)<9:continue
+                    vout=float(dx[bottom+3:min(406,bottom+22),right-1].mean())
+                    hout=float(dy[bottom-1,right+3:min(720,right+27)].mean())
+                    localized=min(v-vout*.65,h-hout*.65)
+                    if localized<4:continue
+                    score=len(found)*10+min(v,h)+localized-abs(rw/rh-1.78)*5
+                    rect=(left/720,top/406,rw/720,rh/406)
+                    if flipx:rect=(1-rect[0]-rect[2],rect[1],rect[2],rect[3])
+                    if flipy:rect=(rect[0],1-rect[1]-rect[3],rect[2],rect[3])
+                    if best is None or score>best[0]:best=(score,rect)
+    if best is None:return ()
+    return best[1]
+
+def profile_detector(cv2,path):
+    p=Path(path).with_name('haarcascade_profileface.xml')
+    if p.is_file():
+        d=cv2.CascadeClassifier(str(p))
+        if not d.empty():return d
+    return None
+
+def find_faces(gray,detector,profile=None,neighbors=4):
+    import cv2
+    im=cv2.equalizeHist(gray)
+    raw=list(detector.detectMultiScale(im,1.1,neighbors,minSize=(22,22)))
+    if profile is not None:
+        for flip in (False,True):
+            for x,y,w,h in profile.detectMultiScale(im[:,::-1] if flip else im,1.1,neighbors,minSize=(22,22)):
+                if flip:x=im.shape[1]-x-w
+                if not any(abs(x+w/2-a-c/2)<max(w,c)*.65 and abs(y+h/2-b-d/2)<max(h,d)*.65 for a,b,c,d in raw):raw.append((x,y,w,h))
+    return raw
+
+def local_face_motion(frames,i,box):
+    """Motion in a fixed face ROI, minus global brightness changes.
+    This is temporal evidence, not proof of liveness or identity."""
+    import numpy as np
+    h,w=frames.shape[1:];x,y,bw,bh=box
+    l=max(0,round(x+bw*.16));r=min(w,round(x+bw*.84))
+    t=max(0,round(y+bh*.15));b=min(h,round(y+bh*.85))
+    if r-l<8 or b-t<8:return 0.
+    ref=frames[i,t:b,l:r].astype('float32');scores=[]
+    for j in (i-2,i-1,i+1,i+2):
+        if not 0<=j<len(frames):continue
+        delta=frames[j,t:b,l:r].astype('float32')-ref
+        delta-=np.median(delta)
+        scores.append(float(np.mean(np.abs(delta)>12)))
+    return max(scores,default=0.)
+
+
+def context_camera_policy(advice,duration):
+    # A face seen in the reacted video cannot establish a webcam. Explicit
+    # full-screen/absent-camera advice vetoes invented inset geometry.
+    solo=sum(a['end']-a['start'] for a in advice if a['mode']=='solo' and not a['camera'] and a['confidence']>=.90)
+    absent=sum(a['end']-a['start'] for a in advice if a['mode']=='content' and not a['camera'] and a['confidence']>=.93)
+    known=[tuple(a['camera']) for a in advice if a['camera'] and a['mode'] in ('reaction','group','reaction_large','content') and a['confidence']>=.90]
+    # Explicit single-camera evidence outweighs a guessed inset, unless
+    # a genuine split is also described in the same clip.
+    return (not known and (solo>=duration*.45 or absent>=duration*.80)),known
+
+
+def same_camera(a,b):
+    # Overlap rather than matching any face anywhere in the source.
+    x,y,w,h=a;u,v,r,s=b
+    inter=max(0,min(x+w,u+r)-max(x,u))*max(0,min(y+h,v+s)-max(y,v))
+    return inter/max(1e-9,w*h+r*s-inter)>=.40
+
+
+def track_subject(source,start,duration,region=(),cancel_event=None):
+    """Sample the original video in order; follow face and body motion through short occlusions.
+    Return smoothed horizontal focus keyframes. No facial identity recognition.
+    """
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return (),0.,False
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
+    if detector.empty():return (),0.,False
+    # Decode once, not a separate expensive seek for every observation.
+    W,H=384,216;fps=2
+    # Keep the process and the amount of memory bounded.
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-ss',f"{max(0,start):.6f}",'-i',str(source),'-t',f"{duration:.6f}",'-an','-vf',f'fps={fps},scale={W}:{H}:flags=fast_bilinear,format=gray','-f','rawvideo','pipe:1']
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    try:r=subprocess.run(args,capture_output=True,timeout=100)
+    except subprocess.TimeoutExpired:return (),0.,False
+    if r.returncode:return (),0.,False
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    n=min(len(r.stdout)//(W*H),math.ceil(duration*fps)+1)
+    if n<2:return (),0.,False
+    frames=np.frombuffer(r.stdout[:n*W*H],np.uint8).reshape(n,H,W)
+    x,y,bw,bh=region or (0.,0.,1.,1.)
+    l,t=int(x*W),int(y*H);rr,bb=min(W,round((x+bw)*W)),min(H,round((y+bh)*H))
+    if min(rr-l,bb-t)<20:return (),0.,False
+    crops=frames[:,t:bb,l:rr];rh,rw=crops.shape[1:]
+    bg=np.median(crops[::max(1,n//24)],axis=0).astype('float32')
+    stable=float(np.mean(np.median(np.abs(crops[::max(1,n//24)].astype('float32')-bg),axis=0)<9))
+    observations=[];last=None;group_hits=0
+    for i,im in enumerate(crops):
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+        if i%2:observations.append(None);continue
+        ratio=max(1.,min(2.5,384/rw));z=cv2.resize(im,None,fx=ratio,fy=ratio)
+        faces=find_faces(z,detector,None,4)
+        if not faces:faces=find_faces(z,detector,profile,4)
+        faces=[(a/ratio,b/ratio,c/ratio,d/ratio) for a,b,c,d in faces if c/z.shape[1]>.065 and d/z.shape[0]>.08]
+        # Reject fixed portraits and decorative objects, even when the face
+        # detector returns high confidence. Stationary real people are bridged
+        # by previously established live anchors, not replaced by another face.
+        # Once a moving face establishes an anchor, keep a stationary
+        # detection near that anchor rather than drifting toward background motion.
+        faces=[f for f in faces if local_face_motion(crops,i,f)>=.065 or
+               (last is not None and abs((f[0]+f[2]/2)/rw-last)<.12)]
+        if not faces:observations.append(None);continue
+        moving=[]
+        for a,b,c,d in faces:
+            l0,t0=max(0,int(a)),max(0,int(b));r0,b0=min(rw,round(a+c)),min(rh,round(b+d))
+            patch=im[t0:b0,l0:r0].astype('float32')
+            if patch.size and float(np.abs(patch-bg[t0:b0,l0:r0]).mean())>9:moving.append((a+c/2)/rw)
+        if len(moving)>=2 and max(moving)-min(moving)>.22:group_hits+=1
+        f=max(faces,key=lambda b:b[2]*b[3] * (1. if last is None else 1/(1+3*abs((b[0]+b[2]/2)/rw-last))))
+        last=(f[0]+f[2]/2)/rw
+        observations.append((last,(f[1]+f[3]/2)/rh,f[2]/rw))
+    anchors=[(i,o) for i,o in enumerate(observations) if o is not None]
+    if len(anchors)<2:return (),0.,False
+    # Median background only used in stable studio scenes (not gameplay).
+    anchor_x=float(np.median([o[0] for _,o in anchors]))
+    current=anchors[0][1][0];out=[];prev=None
+    for i,im in enumerate(crops):
+        o=observations[i]
+        if o is not None:target=o[0]
+        else:
+            # A torso can be visible while a face is above the source frame.
+            # Use localized motion/foreground, not a different decorative face.
+            cur=im.astype('float32')
+            delta=np.abs(cur-bg)
+            motion=np.maximum(np.abs(cur-crops[max(0,i-2)].astype('float32')),np.abs(cur-crops[min(n-1,i+2)].astype('float32')))
+            mask=(delta>20).astype('uint8')
+            mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((3,3),np.uint8))
+            mask=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((7,7),np.uint8))
+            num,labels,stats,centers=cv2.connectedComponentsWithStats(mask)
+            choices=[]
+            for j in range(1,num):
+                a,b,c,d,area=stats[j];cx=centers[j][0]/rw
+                if .008*rw*rh<=area<=.60*rw*rh and d>=rh*.18 and abs(cx-current)<.32:
+                    region_pixels=labels[b:b+d,a:a+c]==j
+                    evidence=motion[b:b+d,a:a+c][region_pixels]
+                    if evidence.size:
+                        moving=float(np.mean(evidence>12))
+                        # Static chair/poster differences are not a person's motion.
+                        if moving>=.10:choices.append((area*moving/(1+.4*abs(cx-current)),cx))
+            target=max(choices)[1] if choices else current
+            if choices and i==0:current=target
+        # Limited pan speed and deadband prevent jitter.
+        delta=target-current
+        if abs(delta)>.018:
+            # Reacquire a directly observed subject faster than uncertain motion.
+            limit=.23 if o is not None and abs(delta)>.16 else .11
+            current+=max(-limit,min(limit,delta*(.88 if o is not None else .68)))
+        out.append((min(duration,i/fps),x+bw*max(0.,min(1.,current))))
+    # Keep enough keyframes for motion, but bound FFmpeg expression depth.
+    step=max(1,math.ceil(len(out)/90));keyframes=out[::step]
+    if keyframes[-1]!=out[-1]:keyframes.append(out[-1])
+    return tuple(keyframes),len(anchors)/max(1,math.ceil(n/2)),stable>=.55 and group_hits/max(1,len(anchors))<.20
+
+def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None):
+    """Rank real insets using repeated facial evidence, not circular HUD/border geometry."""
+    import cv2,numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:return []
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path);cap=cv2.VideoCapture(str(source));frames=[]
+    try:
+        for frac in (.03,.17,.31,.48,.64,.81,.96):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+duration*frac)*1000)
+            ok,f=cap.read()
+            if ok:
+                if f.shape[1]<f.shape[0]:return []
+                frames.append(cv2.cvtColor(cv2.resize(f,(640,360)),cv2.COLOR_BGR2GRAY))
+    finally:cap.release()
+    if len(frames)<3:return []
+    candidates=list(candidates)
+    for hint in advice:
+        if hint.get('camera'):candidates.append(tuple(hint['camera']))
+    # Rounded inset boxes on each corner, including large IRL facecams.
+    for w,h in ((.42,.42),(.34,.34),(.28,.34),(.28,.28),(.22,.28),(.22,.22),(.36,.28)):
+        for x in (.004,1-w-.004):
+            for y in (.004,1-h-.004):candidates.append((x,y,w,h))
+    stack=np.stack(frames).astype('float32')
+    dx=np.median(np.abs(np.diff(stack,axis=2)),axis=0)
+    dy=np.median(np.abs(np.diff(stack,axis=1)),axis=0)
+    def refine(c):
+        x,y,w,h=c;x0,y0=round(x*640),round(y*360);x1,y1=round((x+w)*640),round((y+h)*360)
+        # Border coordinates can be off by 10-20 px in a Gemini/legacy proposal.
+        # Snap only near a genuine persistent rectangular edge; never infer a box
+        # from a circular HUD.
+        def peak(indices,fn):
+            return max(indices,key=fn,default=None)
+        if x0<35:x0=0
+        if y0<25:y0=0
+        if x1>605:x1=640
+        if y1>335:y1=360
+        if x0==0 and 50<x1<310:
+            k=peak(range(max(32,x1-20),min(320,x1+20)),lambda k:float(dx[y0+8:y1-8,k].mean()))
+            if k is not None:x1=k+1
+        elif x1==640 and 330<x0<590:
+            k=peak(range(max(320,x0-20),min(608,x0+20)),lambda k:float(dx[y0+8:y1-8,k].mean()))
+            if k is not None:x0=k+1
+        if y0==0 and 32<y1<190:
+            k=peak(range(max(24,y1-15),min(200,y1+15)),lambda k:float(dy[k,x0+8:x1-8].mean()))
+            if k is not None:y1=k+1
+        elif y1==360 and 170<y0<328:
+            k=peak(range(max(160,y0-15),min(336,y0+15)),lambda k:float(dy[k,x0+8:x1-8].mean()))
+            if k is not None:y0=k+1
+        return (x0/640,y0/360,(x1-x0)/640,(y1-y0)/360)
+    tested=[];rank=[]
+    for proposal in candidates:
+        if proposal[2]*640<30 or proposal[3]*360<25:continue
+        c=refine(proposal)
+        if any(max(abs(a-b) for a,b in zip(c,t))<.025 for t in tested):continue
+        tested.append(c)
+        x,y,w,h=c
+        if w*h>.23 or not .07<=w<=.48 or not .08<=h<=.50:continue
+        # Reject near-square circular HUDs and implausibly narrow candidates.
+        # Geometry alone is never sufficient: repeated moving faces remain mandatory.
+        if not 1.20 <= (w*640)/(h*360) <= 2.85:continue
+        x0,y0=round(x*640),round(y*360);x1,y1=min(640,round((x+w)*640)),min(360,round((y+h)*360))
+        if min(x1-x0,y1-y0)<20:continue
+        sides=[]
+        if x0>5:sides.append(float(dx[y0+8:y1-8,x0-1].mean()))
+        if x1<635:sides.append(float(dx[y0+8:y1-8,x1-1].mean()))
+        if y0>5:sides.append(float(dy[y0-1,x0+8:x1-8].mean()))
+        if y1<355:sides.append(float(dy[y1-1,x0+8:x1-8].mean()))
+        strength=sorted(sides,reverse=True)[1] if len(sides)>1 else 0
+        if strength<7:continue
+        hits=[];patches=[];motion_hits=0;edges=0
+        for fi,f in enumerate(frames):
+            roi=f[y0:y1,x0:x1];scale=3 if strength>=13 else 2;z=cv2.resize(roi,None,fx=scale,fy=scale)
+            boxes=find_faces(z,detector,None,3)
+            if not len(boxes):boxes=find_faces(z,detector,profile,2 if strength>=13 else 3)
+            eligible=[(a,b,bw,bh) for a,b,bw,bh in boxes if bw/z.shape[1]>=.075 and bw/z.shape[1]<=.9 and bh/z.shape[0]>=.13]
+            if eligible:
+                hit=max(eligible,key=lambda b:b[2]*b[3]);hits.append(hit)
+                a,b,fw,fh=hit;patch=z[b:b+fh,a:a+fw]
+                if local_face_motion(stack,fi,(x0+a/scale,y0+b/scale,fw/scale,fh/scale))>=.08:motion_hits+=1
+                if patch.size:patches.append(cv2.resize(patch,(32,32)).astype('float32'))
+            edges+=int(_edge_present(f,c))
+        # Strong persistent rectangular borders allow a profile/occlusion
+        # case with two detections; weak geometry needs repeated evidence.
+        if len(hits)<max(3,math.ceil(len(frames)*.57)) or edges<2:continue
+        # A static map/HUD must not count as a camera. Genuine webcam pixels change.
+        crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
+        movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
+        if movement<3:continue
+        # A moving scene around a static printed photo is not a live webcam.
+        facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
+        if facial_motion<3 or motion_hits<2:continue
+        # Prefer full inset, with border evidence and enough space around the face.
+        score=len(hits)*12+motion_hits*4+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*.35
+        rank.append((score,c))
+    if not rank:return []
+    rank.sort(reverse=True)
+    best=rank[0][1]
+    return [best]+[c for score,c in rank[1:] if score>=rank[0][0]-.5 and not _inside((c[0]+c[2]/2,c[1]+c[3]/2,0,0),best) and not _inside((best[0]+best[2]/2,best[1]+best[3]/2,0,0),c)]
+
+def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+    import cv2
+    cv2.setNumThreads(2)
+    import numpy as np
+    from .camera_single import resolve_haar_cascade
+    path=resolve_haar_cascade(cv2)
+    if not path:raise RuntimeError('Detector facial indisponível')
+    detector=cv2.CascadeClassifier(path);profile=profile_detector(cv2,path)
+    cap=cv2.VideoCapture(str(source))
+    if not cap.isOpened() or detector.empty():
+        cap.release();raise RuntimeError('Detector de cenas indisponível')
+    samples=[];previous=None;last_cam=();misses=0;peaks=audio_impacts(audio_path)
+    count=max(3,min(32,math.ceil(duration/5)+1));deadline=time.monotonic()+85
+    preference=normalize_preference(preference)
+    base_candidates=[tuple(map(float,c[3:7])) for c in cameras if c and len(c)>=7]
+    advice=validate_context(context,duration) if preference=='auto' else []
+    veto,known=context_camera_policy(advice,duration)
+    base_candidates=verified_webcams(source,start,duration,base_candidates,advice,cancel_event)
+    if base_candidates:veto=False
+    # Semantic suggestions cannot override verified local camera geometry.
+    # Do not intersect a true webcam with an unverified map/HUD rectangle.
+    recovered=base_candidates[0] if base_candidates else ()
+    full_track=None
+    if preference in ('auto','layout_solo') and (not recovered or veto or not known):
+        full_track=track_subject(source,start,duration,cancel_event=cancel_event)
+        focus,coverage,single=full_track
+        # A confirmed webcam takes priority over a larger face in the content.
+        # Without one, only a stable scene with temporal evidence gets a solo crop.
+        outside=(sum(not recovered[0]-.03<=x<=recovered[0]+recovered[2]+.03 for _,x in focus)/max(1,len(focus))) if recovered else 1.
+        # A large central body track in a stable studio is better evidence
+        # than a corner-pattern guess. Never override a described real webcam.
+        if focus and coverage>=.12 and (single or veto) and (not recovered or (not known and single and coverage>=.40 and outside>=.85)):
+            cap.release()
+            return [Scene(0,duration,'solo',focus=focus)]
+
+
+    deadline=time.monotonic()+85
+    try:
+        points={min(duration-.05,duration*i/(count-1)) for i in range(count)}
+        for item in advice:
+            if len(points)>=40:break
+            points.update((min(duration-.05,item['start']+.35),max(0,item['end']-.35)))
+        for t in sorted(points):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            if time.monotonic()>deadline:break
+            hint=next((a for a in advice if a['start']<=t<a['end']),None)
+            candidates=list(base_candidates)
+            if not recovered and hint and not hint['camera'] and hint['mode']=='solo' and hint['confidence']>=.90:
+                candidates=[]
+                last_cam=();misses=0
+            scene_recovered=candidates[0] if candidates else ()
+
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+max(0,t))*1000)
+            ok,frame=cap.read()
+            if not ok:continue
+            h,w=frame.shape[:2]
+            scale=min(1,640/w);small=cv2.resize(frame,(max(2,round(w*scale)),max(2,round(h*scale))),interpolation=cv2.INTER_AREA)
+            gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY);hh,ww=gray.shape
+            raw=find_faces(gray,detector,profile,4)
+            faces=[(x/ww,y/hh,bw/ww,bh/hh) for x,y,bw,bh in raw]
+            faces.sort(key=lambda f:f[0]+f[2]/2)
+            for c in candidates:
+                x,y,bw,bh=c;x0,y0=max(0,int(x*ww)),max(0,int(y*hh));x1,y1=min(ww,round((x+bw)*ww)),min(hh,round((y+bh)*hh))
+                roi=cv2.cvtColor(frame[max(0,int(y*h)):min(h,round((y+bh)*h)),max(0,int(x*w)):min(w,round((x+bw)*w))],cv2.COLOR_BGR2GRAY) if x1>x0 and y1>y0 else gray[0:0,0:0]
+                if min(roi.shape,default=0)<12:continue
+                rh,rw=roi.shape;ratio=min(3.,320/max(rh,rw));zoom=cv2.resize(roi,(max(1,round(rw*ratio)),max(1,round(rh*ratio))))
+                for u,v,fw,fh in find_faces(zoom,detector,profile,4):
+                    f=(x+u/ratio/w,y+v/ratio/h,fw/ratio/w,fh/ratio/h)
+                    if not any(abs(f[0]+f[2]/2-g[0]-g[2]/2)<.045 and abs(f[1]+f[3]/2-g[1]-g[3]/2)<.055 for g in faces):faces.append(f)
+            faces.sort(key=lambda f:f[0]+f[2]/2)
+            cam=max((c for c in candidates if any(_inside(f,c) for f in faces)),key=lambda c:(sum(_inside(f,c) for f in faces),c==last_cam),default=())
+            # If two separate validated camera rectangles contain real faces,
+            # preserve the original group region instead of isolated guessed faces.
+            verified=[c for c in candidates if any(_inside(f,c) for f in faces)]
+            if len(verified)>1:
+                distinct=[verified[0]]
+                for c in verified[1:]:
+                    if all(not _inside((c[0]+c[2]/2,c[1]+c[3]/2,0,0),v) and not _inside((v[0]+v[2]/2,v[1]+v[3]/2,0,0),c) for v in distinct):distinct.append(c)
+                if len(distinct)>1:
+                    l=min(c[0] for c in distinct);top=min(c[1] for c in distinct)
+                    r=max(c[0]+c[2] for c in distinct);bottom=max(c[1]+c[3] for c in distinct)
+                    # Avoid treating opposite corners with a whole game between them as a group crop.
+                    if (r-l)*(bottom-top)<=.55:cam=(l,top,r-l,bottom-top)
+            if cam:last_cam=cam;misses=0
+            elif last_cam and misses<2 and _edge_present(gray,last_cam):
+                cam=last_cam;misses+=1
+            else:misses+=1
+            # A persistent detected webcam rectangle can survive short facial occlusion.
+            if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
+            if not cam and scene_recovered and (_edge_present(gray,scene_recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'] and same_camera(scene_recovered,hint['camera']))):cam=scene_recovered
+
+            # Prominent faces or faces inside confirmed webcam rectangles only.
+            faces=tuple(f for f in faces if _inside(f,cam)) if cam else ()
+            # Without a validated webcam, only the temporal full-scene track
+            # can establish a subject. Never zoom into a single raw face hit.
+            if w<h*0.76:cam=()
+            motion=np.abs(gray.astype('float32')-previous) if previous is not None and previous.shape==gray.shape else np.zeros_like(gray,dtype='float32')
+            previous=gray.astype('float32')
+            inside=0.;outside=float(motion.mean())
+            if cam:
+                x,y,bw,bh=cam;x0,y0=max(0,int(x*ww)),max(0,int(y*hh));x1,y1=min(ww,round((x+bw)*ww)),min(hh,round((y+bh)*hh))
+                roi=motion[y0:y1,x0:x1]
+                if roi.size:
+                    inside=float(roi.mean());outside=float((motion.sum()-roi.sum())/max(1,motion.size-roi.size))
+            speech=any(float(a)<=t<=float(b) for a,b,*_ in lines)
+            impact=any(abs(t-(i*2+1))<=2.5 for i in peaks)
+            mode=choose_mode(faces,cam,inside,outside,speech,impact=impact)
+            if hint:mode,cam=contextual_mode(mode,faces,cam,hint)
+            if preference.startswith('layout_'):mode=safe_mode(preference[7:],faces,cam)
+            elif preference=='single':mode=safe_mode('solo',faces,cam)
+            elif preference=='full':mode='content'
+            elif preference in ('left','right'):mode=safe_mode('reaction',faces,cam)
+            if h>w*1.32 and preference in ('auto','full'):mode='content'
+            samples.append((max(0,t),mode,faces,cam))
+    finally:cap.release()
+    if len(samples)<2:
+        if recovered:return [Scene(0,duration,'reaction',(),recovered)]
+        raise RuntimeError('Amostras de cena insuficientes')
+    # Require repeated facial confirmation of a rectangle before its geometry
+    # can be reused across temporarily missed detections.
+    confirmed={}
+    for _,_,fs,cam in samples:
+        if cam and any(_inside(f,cam) for f in fs):confirmed[cam]=confirmed.get(cam,0)+1
+    cleaned=[]
+    for t,mode,fs,cam in samples:
+        if cam and not (recovered and max(abs(a-b) for a,b in zip(cam,recovered))<.035) and not any(n>=2 and max(abs(a-b) for a,b in zip(cam,c))<.05 for c,n in confirmed.items()):
+            cam=();fs=tuple(f for f in fs if f[2]>=.13)
+            mode=choose_mode(fs,cam)
+        cleaned.append((t,mode,fs,cam))
+    plan=stable_plan(cleaned,duration,max_segments=5)
+    from dataclasses import replace
+    # Stable full-screen studio conversation: keep the subject even when the
+    # face is hidden, and do not switch to letterboxed landscape.
+    if not recovered and preference in ('auto','layout_solo') and not any(sc.camera for sc in plan):
+        focus,coverage,single_studio=full_track if full_track is not None else track_subject(source,start,duration,cancel_event=cancel_event)
+        if focus and coverage>=.12:
+            # A dense face track supplies the continuity missing in sparse scene samples.
+            if single_studio or (preference=='layout_solo' and not any(sc.camera for sc in plan)):
+                return [Scene(0,duration,'solo',focus=focus)]
+        if focus and coverage>=.12:
+            # A moving IRL background is not a reason to discard a verified
+            # subject track. Preserve it even when the mode remains content.
+            plan=[replace(sc,focus=tuple((max(0,t-sc.start),x) for t,x in focus if sc.start<=t<=sc.end))
+                  if not sc.camera else sc for sc in plan]
+    # For verified webcam panels, follow its participant within the actual inset.
+    # Sparse samples already include its face positions, so no extra decode.
+    return plan
+
+def _inside_region(box,region):
+    x,y,w,h=box;u,v,r,s=region
+    return x>=u and y>=v and x+w<=u+r+.001 and y+h<=v+s+.001
+
+def editorial_plan(plan,context,duration):
+    """Apply bounded advice only to an already validated subject/layout.
+    Never change webcam identity, audio, timeline or layout vocabulary.
+    """
+    from dataclasses import replace
+    advice=validate_context(context,duration)
+    candidates=[]
+    for hint in advice:
+        effect=hint.get('effect','none')
+        if effect=='none':continue
+        for i,scene in enumerate(plan):
+            a=max(scene.start,hint['start']);b=min(scene.end,hint['end'])
+            if b-a<3.5 or scene.mode not in ('solo','reaction','reaction_large'):continue
+            if scene.mode=='solo':
+                if not (scene.focus or scene.camera):continue
+                if hint['mode']!='solo' or (scene.camera and not hint['camera']):continue
+            elif not (scene.camera and hint['camera'] and same_camera(scene.camera,hint['camera'])):continue
+            if scene.camera and hint['camera'] and not same_camera(scene.camera,hint['camera']):continue
+            detail=tuple(hint.get('detail',[]))
+            if effect=='object':
+                # Only objects actually shown in the streamer's camera; never
+                # zoom a face/object belonging to the reacted media.
+                if scene.mode!='solo' or not detail or not _inside_region(detail,scene.camera or (0,0,1,1)):continue
+            if effect in ('closeup','monochrome') and not (scene.focus or scene.tracks or scene.camera):continue
+            if effect=='closeup' and not scene.focus and not scene.tracks:continue
+            # A brief editorial accent, not a permanent filter. Frame-aligned cuts.
+            a=round(a*24)/24;b=min(scene.end,round(min(b,a+ (8 if effect=='object' else 5))*24)/24)
+            if a-scene.start<.15:a=scene.start
+            if scene.end-b<.15:b=scene.end
+            if b-a>=3.5:candidates.append((i,a,b,effect,detail))
+    selected=[];last=-100.
+    for item in sorted(candidates,key=lambda z:z[1]):
+        if len(selected)==3:break
+        if item[1]-last<6:continue
+        selected.append(item);last=item[2]
+    def slice_scene(s,a,b,effect='none',detail=()):
+        # Preserve interpolation at the new boundary rather than jumping back
+        # to the middle or reusing old relative timestamps.
+        def clipped(points):
+            if not points:return ()
+            def at(t):
+                if t<=points[0][0]:return points[0][1]
+                for (t0,v0),(t1,v1) in zip(points,points[1:]):
+                    if t<=t1:
+                        q=(t-t0)/max(.001,t1-t0)
+                        if isinstance(v0,(tuple,list)):return tuple(x+(y-x)*q for x,y in zip(v0,v1))
+                        return v0+(v1-v0)*q
+                return points[-1][1]
+            lo=a-s.start;hi=b-s.start
+            return ((0.,at(lo)),)+tuple((t-lo,v) for t,v in points if lo<t<hi)+((hi-lo,at(hi)),)
+        return replace(s,start=a,end=b,tracks=clipped(s.tracks),focus=clipped(s.focus),effect=effect,detail=detail)
+    output=[]
+    for i,s in enumerate(plan):
+        edits=[z for z in selected if z[0]==i]
+        if not edits:output.append(s);continue
+        cursor=s.start
+        for _,a,b,effect,detail in edits:
+            if a>cursor:output.append(slice_scene(s,cursor,a))
+            output.append(slice_scene(s,a,b,effect,detail));cursor=b
+        if cursor<s.end:output.append(slice_scene(s,cursor,s.end))
+    return output
+
+def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+    plan=_analyze_base(source,start,duration,cameras,lines,preference,cancel_event,audio_path,context)
+    return editorial_plan(plan,context,duration) if normalize_preference(preference)=='auto' else plan
+
+def _even(x):return max(2,int(x)//2*2)
+def _crop(rect,w,h):
+    x,y,bw,bh=rect
+    x0=max(0,min(w-2,int(x*w)//2*2));y0=max(0,min(h-2,int(y*h)//2*2))
+    x1=min(w//2*2,max(x0+2,_even((x+bw)*w)));y1=min(h//2*2,max(y0+2,_even((y+bh)*h)))
+    return f'crop={x1-x0}:{y1-y0}:{x0}:{y0}'
+
+def _face_rect(face,w,h,tw,th):
+    x,y,bw,bh=face;cx=x+bw/2;cy=y+bh*.82
+    # Include head and shoulders, then enlarge as needed for the panel ratio.
+    rw=min(1.,max(bw*2.25,bh*2.3*h/w*tw/th))
+    rh=min(1.,max(bh*2.3,rw*w/h*th/tw))
+    return max(0,min(1-rw,cx-rw/2)),max(0,min(1-rh,cy-rh*.42)),rw,rh
+
+def _fit(w,h):
+    return f'scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x101820,setsar=1,format=yuv420p'
+def _fill(w,h):
+    return f'scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,crop={w}:{h},setsar=1,format=yuv420p'
+
+def _tracked_fill(w,h,tw,th,focus=(),region=()):
+    from .layout_v3 import crop_position_expression
+    x,y,bw,bh=region or (0.,0.,1.,1.)
+    x0=max(0,int(x*w)//2*2);y0=max(0,int(y*h)//2*2)
+    x1=min(w//2*2,max(x0+2,_even((x+bw)*w)));y1=min(h//2*2,max(y0+2,_even((y+bh)*h)))
+    aw,ah=x1-x0,y1-y0;cw=min(aw,_even(ah*tw/th));ch=min(ah,_even(aw*th/tw))
+    def px(cx):return max(x0,min(x1-cw,int(cx*w-cw/2)//2*2))
+    points=[]
+    for t,cx in sorted(focus):
+        if not (math.isfinite(t) and math.isfinite(cx)):continue
+        t=max(0,float(t)); target=px(cx)
+        if points:
+            pt,last=points[-1]
+            if t<=pt:continue
+            limit=max(2,int(w*(.42 if abs(target-last)>cw*.22 else .22)*(t-pt))//2*2)
+            if abs(target-last)<max(2,w*.012):target=last
+            else:target=max(last-limit,min(last+limit,target))
+        points.append((t,target))
+    if points and points[0][0]>0:points.insert(0,(0,points[0][1]))
+    expr=crop_position_expression(points) if points else str(px(x+bw/2))
+    return f"crop={cw}:{ch}:'{expr}':{y0+(ah-ch)//4*2},"+_fill(tw,th)
+
+def _editorial_filter(scene,tw,th):
+    if scene.effect=='monochrome':return ',hue=s=0'
+    if scene.effect=='closeup' and scene.camera and not near_camera(scene) and not any(f[3]>.42 for f in scene.faces):
+        return f",zoompan=z='1+0.10*min(1,on/24)*min(1,max(0,({(scene.end-scene.start)*24:.3f}-on)/24))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={tw}x{th}:fps=24,setsar=1"
+    return ''
+
+def _object_region(scene,w,h,tw,th):
+    if scene.effect!='object' or not scene.detail:return ()
+    x,y,bw,bh=scene.detail;region=scene.camera or (0,0,1,1)
+    if not _inside_region(scene.detail,region):return ()
+    # Include the entire object and breathing room; decline if the available
+    # camera region cannot fit the object at the output aspect.
+    u,v,r,s=region;rw=max(bw*1.18,bh*1.18*h/w*tw/th);rh=rw*w/h*th/tw
+    if rw>r or rh>s:return ()
+    return max(u,min(u+r-rw,x+bw/2-rw/2)),max(v,min(v+s-rh,y+bh/2-rh/2)),rw,rh
+
+def near_camera(scene):
+    if not scene.camera:return False
+    _,_,w,h=scene.camera
+    faces=[f for f in scene.faces if _inside(f,scene.camera)]
+    faces.extend(f for _,f in scene.tracks if _inside(f,scene.camera))
+    return any(f[2]>=w*.40 or f[3]>=h*.55 for f in faces)
+
+def natural_camera_panel(scene,w,h,tw,th):
+    return _crop(scene.camera,w,h)+','+_fit(tw,th)
+
+def band_position(scene):
+    if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
+        if scene.mode=='content' or near_camera(scene):return 440
+        return {'reaction':778,'group':818,'reaction_large':818}[scene.mode]
+    return HEIGHT-BAND
+
+def graph(plan,w,h,subtitles=False,brand=True):
+    g=[];n=len(plan);labels=[f's{i}' for i in range(n)]
+    g.append('[0:v]fps=24,setpts=PTS-STARTPTS'+(f',split={n}'+''.join(f'[{x}]' for x in labels) if n>1 else '[s0]'))
+    for i,s in enumerate(plan):
+        p=f'd{i}_';src=p+'src';out=p+'out';upper=band_position(s)
+        g.append(f'[{labels[i]}]trim=start={s.start:.6f}:end={s.end:.6f},setpts=PTS-STARTPTS[{src}]')
+        if upper<HEIGHT-BAND:
+            g.append(f'[{src}]split=2[{p}cam][{p}game]')
+            # Keep every participant visible for a group; never crop the lower game.
+            positions=tuple((t,f[0]+f[2]/2) for t,f in s.tracks if _inside(f,s.camera))
+            if near_camera(s) or s.mode in ('group','content'):
+                top=natural_camera_panel(s,w,h,720,upper)
+            else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
+            # Do not add an extra zoom to an inset.
+            effect=_editorial_filter(s,720,upper) if s.effect=='monochrome' else ''
+            g.append(f'[{p}cam]'+top+effect+f'[{p}top]')
+            g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
+            lower=HEIGHT-BAND-upper
+            if s.mode=='content':
+                # IRL: the actual scene/objects are more important than a face.
+                g.append(f'[{p}game]'+_fill(720,lower)+f'[{p}bottom]')
+            elif upper==440:
+                # A close source webcam must not be enlarged. Keep all gameplay
+                # pixels and fill the spare panel area with subdued background.
+                g.append(f'[{p}game]split=2[{p}bg][{p}fg]')
+                g.append(f'[{p}bg]'+_fill(720,lower)+f',gblur=sigma=24,eq=brightness=-0.18[{p}back]')
+                g.append(f'[{p}fg]scale=720:{lower}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[{p}front]')
+                g.append(f'[{p}back][{p}front]overlay=(W-w)/2:(H-h)/2[{p}bottom]')
+            else:
+                g.append(f'[{p}game]'+_fit(720,lower)+f'[{p}bottom]')
+            g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
+        else:
+            # Even the error/fallback plan fills the portrait. No duplicated
+            # picture, no small landscape strip in the middle of the screen.
+            focus=s.focus or tuple((t,f[0]+f[2]/2) for t,f in s.tracks)
+            if s.mode=='solo' and s.camera:
+                filt=natural_camera_panel(s,w,h,720,HEIGHT-BAND)
+            elif s.mode=='group' and not s.camera:
+                # Keep group centroid rather than jumping between individual faces.
+                center=sum(f[0]+f[2]/2 for f in s.faces)/len(s.faces) if s.faces else .5
+                group_width=(max(f[0]+f[2] for f in s.faces)-min(f[0] for f in s.faces)) if s.faces else 0
+                if group_width*w>h*720/(HEIGHT-BAND)*.88:
+                    filt=_fit(720,HEIGHT-BAND)
+                else:filt=_tracked_fill(w,h,720,HEIGHT-BAND,((0,center),))
+            else:
+                if not focus and s.faces:
+                    f=max(s.faces,key=lambda f:f[2]*f[3]);focus=((0,f[0]+f[2]/2),)
+                filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus)
+            detail=_object_region(s,w,h,720,HEIGHT-BAND)
+            if detail:filt=_tracked_fill(w,h,720,HEIGHT-BAND,(),detail)
+            g.append(f'[{src}]'+filt+_editorial_filter(s,720,HEIGHT-BAND)+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
+    outputs=''.join(f'[d{i}_out]' for i in range(n))
+    g.append(outputs+(f'concat=n={n}:v=1:a=0[pre]' if n>1 else 'null[pre]'))
+    label='pre'
+    if brand:
+        expr=str(band_position(plan[-1]))
+        for scene in reversed(plan[:-1]):expr=f'if(lt(t,{scene.end:.6f}),{band_position(scene)},{expr})'
+        g.append('movie=dynamic-brand.png,format=rgba[brand]')
+        g.append(f"[{label}][brand]overlay=0:'{expr}':format=auto:eof_action=repeat[marked]")
+        g.append('[marked]ass=dynamic-labels.ass[branded]');label='branded'
+    g.append(f'[{label}]'+('ass=subtitles.ass[out]' if subtitles else 'null[out]'))
+    return ';'.join(g)
+
+def output_quality(path,plan,duration):
+    """Cheap full-timeline luma check. Does not claim semantic quality."""
+    import numpy as np
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-i',str(path),'-an','-vf','fps=4,scale=72:128:flags=area,format=gray','-f','rawvideo','pipe:1']
+    try:r=subprocess.run(args,capture_output=True,timeout=max(35,min(180,duration*.8)))
+    except subprocess.TimeoutExpired:return 'QUALITY_SCAN_TIMEOUT'
+    if r.returncode:return 'QUALITY_DECODE_ERROR'
+    n=len(r.stdout)//(72*128)
+    if n<max(4,math.floor(duration*4)-4):return 'QUALITY_TRUNCATED'
+    frames=np.frombuffer(r.stdout[:n*72*128],np.uint8).reshape(n,128,72)
+    streak=0;panel_streak=0
+    for i,f in enumerate(frames):
+        scene=next((s for s in plan if s.start<=i/4<s.end),plan[-1])
+        y=round(band_position(scene)/10);end=min(128,y+math.ceil(BAND/10)+1)
+        # Mask branding and subtitles in the bottom edge of each panel.
+        view=np.concatenate((f[:max(0,y-1)].ravel(),f[end:124].ravel()))
+        dark=bool(view.size and np.percentile(view,98)<30 and view.std()<9)
+        streak=streak+1 if dark else 0
+        if streak>=6:return 'BLACK_SCREEN'
+        if scene.camera and y<118:
+            upper=f[:max(0,y-1)];lower=f[end:124]
+            def dark_panel(a):
+                return bool(a.size and np.percentile(a,98)<24 and a.std()<7)
+            panel_streak=panel_streak+1 if (dark_panel(upper) or dark_panel(lower)) else 0
+            if panel_streak>=8:return 'BLACK_PANEL'
+        else:panel_streak=0
+    return ''
+
+def make_brand(assets,scratch,plan,name,title):
+    """Reuse exact channel logo and existing platform icons; add YouTube play mark."""
+    import cv2,numpy as np
+    assets=Path(assets);scratch=Path(scratch)
+    canvas=np.full((BAND,720,3),(43,26,11),dtype=np.uint8)
+    def add(path,x,y,ww,hh):
+        img=cv2.imread(str(path),cv2.IMREAD_UNCHANGED)
+        if img is None:raise FileNotFoundError(path)
+        ratio=min(ww/img.shape[1],hh/img.shape[0]);img=cv2.resize(img,(max(1,round(img.shape[1]*ratio)),max(1,round(img.shape[0]*ratio))),interpolation=cv2.INTER_AREA)
+        iy=y+(hh-img.shape[0])//2;ix=x+(ww-img.shape[1])//2
+        region=canvas[iy:iy+img.shape[0],ix:ix+img.shape[1]]
+        if img.ndim==3 and img.shape[2]==4:
+            alpha=img[:,:,3:4].astype(float)/255;region[:]=(region*(1-alpha)+img[:,:,:3]*alpha).astype(np.uint8)
+        else:region[:]=img[:,:,:3]
+    add(assets/'clipesdss_logo.png',616,8,80,80)
+    for fn,x in [('Kick.com_icon_logo.png',18),('Twitch_icon_2012.png',60),('Tiktok_icon.png',102)]:
+        add(assets/'platform'/fn,x,30,34,34)
+    cv2.rectangle(canvas,(144,34),(174,59),(0,0,255),-1)
+    cv2.ellipse(canvas,(144,46),(5,12),0,90,270,(0,0,255),-1)
+    cv2.ellipse(canvas,(174,46),(5,12),0,-90,90,(0,0,255),-1)
+    cv2.fillConvexPoly(canvas,np.array([[153,38],[153,55],[166,46]],dtype=np.int32),(255,255,255))
+    if not cv2.imwrite(str(scratch/'dynamic-brand.png'),canvas):raise OSError('Marca não gravada')
+    def clean(s,n):return re.sub(r'[\\{}\r\n]+',' ',str(s or '')).strip()[:n]
+    name=(clean(name,36) or 'Canal não identificado').upper()
+    def stamp(t):return f'{int(t//3600)}:{int(t//60)%60:02d}:{t%60:05.2f}'
+    ass='''[Script Info]
+ScriptType: v4.00+
+PlayResX: 720
+PlayResY: 1280
+WrapStyle: 2
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Name,DejaVu Sans,34,&H00FFFFFF,&H00FFFFFF,&H005D239A,&H00000000,-1,-1,0,0,100,100,1,0,1,2,1,5,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+'''
+    font=max(17,min(34,int(380/max(1,len(name))/.65)))
+    for scene in plan:
+        y=band_position(scene)+48
+        ass+=f'Dialogue: 0,{stamp(scene.start)},{stamp(scene.end)},Name,,0,0,0,,{{\\pos(396,{y})\\fs{font}}}'+name+'\n'
+    (scratch/'dynamic-labels.ass').write_text(ass,encoding='utf-8')

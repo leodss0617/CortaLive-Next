@@ -171,7 +171,7 @@ def _adaptive_crop_positions(source,camera,source_w,source_h,crop_width,start=0)
     rw,rh=320,180
     try:
         proc=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin',
-            '-ss',str(max(0,float(start))),'-i',str(source),'-vf',f'fps=1/2,scale={rw}:{rh},format=gray',
+            '-ss',f"{max(0,float(start)):.6f}",'-i',str(source),'-vf',f'fps=1/2,scale={rw}:{rh},format=gray',
             '-frames:v','90','-f','rawvideo','pipe:1'],capture_output=True,timeout=50)
         if proc.returncode:
             return [(0,(source_w-crop_width)//2)]

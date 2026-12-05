@@ -57,8 +57,9 @@ def enqueue_source_candidate(q, clip_id, files, offset, duration, payload, now=N
         return None
     metadata = dict(payload)
     metadata["media_consent"] = True
+    metadata["layout_source_version"] = 1
     manifest = {"files": stable, "offset": max(0.0, float(offset)),
-                "duration": min(150.0, max(1.0, float(duration)))}
+                "duration": min(300.0, max(1.0, float(duration)))}
     outbox = HybridOutbox(q.home / "queue.sqlite3")
     try:
         return outbox.enqueue_candidate(clip_id, media_digest, metadata, now=now,
@@ -93,16 +94,23 @@ def _proxy(q, event, source, source_manifest=None):
             concat.write_text("".join("file '" + escape(item["path"]) + "'\n"
                                         for item in source_manifest["files"]), encoding="utf-8")
             command += ["-f", "concat", "-safe", "0", "-i", str(concat),
-                        "-ss", str(source_manifest["offset"]), "-t", str(source_manifest["duration"])]
+                        "-ss", format(source_manifest['offset'],'.6f'), "-t", format(source_manifest['duration'],'.6f')]
         else:
             command += ["-i", str(source)]
         # Closed capture segments are already encoded. Remux only the selected
         # window; avoid spending Termux CPU on a second video encode.
-        command += ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-                    "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(stage)]
+        base_command=command+["-map","0:v:0","-map","0:a:0?"]
+        # Raw-source layout timestamps require an exact window, not keyframe-only remux.
+        compressed=["-vf","scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=8,setsar=1",
+                    "-c:v","libx264","-preset","ultrafast","-b:v","650k","-maxrate","800k","-bufsize","1200k","-threads","2",
+                    "-c:a","aac","-b:a","64k","-ar","24000"]
+        tail=["-avoid_negative_ts","make_zero","-movflags","+faststart",str(stage)]
+        command=base_command+(compressed if source_manifest else ["-c","copy"])+tail
         from core.heavy_work import heavy_work_slot
-        with heavy_work_slot(q.home / "heavy-work.lock", blocking=False):
-            result = subprocess.run(command, capture_output=True, timeout=180)
+        with heavy_work_slot(q.source / "heavy-work.lock", blocking=False):
+            result = subprocess.run(command, capture_output=True, timeout=360)
+            if not source_manifest and not result.returncode and stage.is_file() and stage.stat().st_size>HybridClient.MAX_BYTES:
+                result=subprocess.run(base_command+compressed+tail,capture_output=True,timeout=360)
         if result.returncode != 0 or not stage.is_file() or not stage.stat().st_size:
             raise ValueError("Não foi possível gerar proxy audiovisual")
         if stage.stat().st_size > HybridClient.MAX_BYTES:
@@ -118,12 +126,9 @@ def _proxy(q, event, source, source_manifest=None):
 def _persist_gallery_title(q, clip, analysis):
     """Apply an accepted VPS title only to the same unchanged generic gallery clip."""
     clip=dict(clip)
-    from publisher_local.gemini_api import usable_for_review
-    if not usable_for_review(analysis,clip.get("duration",0),clip.get("score",0)):
-        return False
-    titles=analysis.get("titles")
-    best=analysis.get("best_title_index")
-    title=" ".join(str(titles[best]).split())[:160]
+    from publisher_local.gemini_worker import validated_render_title
+    try:title=validated_render_title(analysis,clip.get("duration",0),clip.get("score",0))
+    except (ValueError,TypeError,KeyError):return False
     from publisher_local.metadata import generic
     if generic(title,clip.get("source_name","")):
         return False
@@ -171,6 +176,14 @@ def _fallback_source_to_final(q,outbox,event,payload,now):
     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                      (event['clip_id'],)).fetchone()
     if not row:
+        # A candidate whose source expired and whose final clip never materialized
+        # must not occupy the queue forever. Retain the event for diagnostics.
+        if now - float(event.get('created') or now) >= REMOTE_ANALYSIS_TIMEOUT_SECONDS:
+            # Missing source is not a successful analysis. Preserve its
+            # diagnostic record, but distinguish it from a service failure.
+            with outbox.db:
+                outbox.db.execute("UPDATE hybrid_events SET state='UNAVAILABLE',stage='error',last_error='FINAL_CLIP_UNAVAILABLE',updated=?,lease_until=0 WHERE event_id=? AND state='IN_FLIGHT'",(now,event['event_id']))
+            return 'HYBRID_FALLBACK_LOCAL'
         outbox.defer_in_flight(event['event_id'],now=now,poll_after=POLL_SECONDS)
         return 'HYBRID_WAIT_FINAL_CLIP'
     try:
@@ -184,7 +197,7 @@ def _fallback_source_to_final(q,outbox,event,payload,now):
         return 'HYBRID_FALLBACK_LOCAL'
     final_payload=dict(payload)
     final_payload.update({'filename':row['filename'],'score':float(row['score']),
-                          'duration':float(row['duration']),'source_name':str(row['source_name'] or '')[:70]})
+                          'duration':float(row['duration']),'capture_accepted':dict(row).get('capture_accepted')==1,'source_name':str(row['source_name'] or '')[:70]})
     outbox.enqueue_candidate(event['clip_id'],actual,final_payload,now=now)
     return 'HYBRID_SOURCE_FALLBACK_FINAL'
 
@@ -222,6 +235,51 @@ def retry_failed_analysis(q, outbox, clip_id, now=None):
     return outbox.retry_failed_analysis(clip_id,now=now)
 
 
+def recover_failed(q,outbox,client,now):
+    """Recover only current events with verified media; retain missing-media history."""
+    rows=outbox.db.execute("""SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON c.event_id=e.event_id
+        WHERE e.action='ANALYZE' AND e.state IN ('FAILED','UNAVAILABLE')
+        AND e.last_error IN ('FINAL_CLIP_UNAVAILABLE','REMOTE_ANALYSIS_TIMEOUT','REMOTE_SOURCE_UNAVAILABLE')
+        AND e.next_attempt<=? AND NOT EXISTS(SELECT 1 FROM hybrid_tombstones t WHERE t.clip_id=e.clip_id)
+        ORDER BY e.next_attempt,e.created LIMIT 2""",(now,)).fetchall()
+    for raw in rows:
+        event=dict(raw); cid=event['clip_id']
+        with outbox.db:
+            outbox.db.execute("UPDATE hybrid_events SET next_attempt=? WHERE event_id=?",(now+900,event['event_id']))
+        final=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(cid,)).fetchone()
+        if final:
+            try:
+                path=clip_path(q.source,final['filename']); actual=digest(path)
+                if actual!=final['digest']:continue
+                payload=json.loads(event['payload_json'])
+                payload.update(filename=final['filename'],duration=float(final['duration']),score=float(final['score']),capture_accepted=dict(final).get('capture_accepted')==1,source_name=str(final['source_name'] or '')[:70])
+                outbox.enqueue_analysis(cid,actual,event['revision']+1,payload,now=now)
+                continue
+            except (OSError,ValueError,TypeError,KeyError):continue
+        try:
+            answer=client.candidate_status(cid)
+        except HybridTransportError as exc:
+            if exc.code!='HTTP_404':continue
+            answer={}
+        if (answer.get('clip_id')==cid and answer.get('digest')==event['digest'] and answer.get('revision')==event['revision'] and answer.get('state') in ('PENDING','ANALYZING','PROCESSING','DONE')):
+            # Keep remote media and its exact identity, even if local segments expired.
+            # Do not claim completion until a final clip exists.
+            if event['last_error']=='REMOTE_ANALYSIS_TIMEOUT' and event['state']=='FAILED':
+                with outbox.db:
+                    outbox.db.execute("UPDATE hybrid_events SET state='SENT',sent_at=?,next_attempt=?,lease_until=0,last_error='',stage='gemini',updated=? WHERE event_id=? AND state='FAILED'",(now,now+30,now,event['event_id']))
+            continue
+        try:
+            manifest=json.loads(event['source_manifest_json'] or '{}')
+            files=manifest.get('files',[])
+            available=bool(files) and all(Path(f['path']).is_file() and not Path(f['path']).is_symlink() and Path(f['path']).resolve().is_relative_to((q.source/'sessions').resolve()) and (Path(f['path']).stat().st_size,Path(f['path']).stat().st_mtime_ns)==(f['size'],f['mtime_ns']) for f in files)
+        except (OSError,ValueError,TypeError,KeyError):continue
+        if available:
+            if event['state']=='FAILED':retry_failed_analysis(q,outbox,cid,now)
+        elif event['state']=='FAILED':
+            with outbox.db:
+                outbox.db.execute("UPDATE hybrid_events SET state='UNAVAILABLE',stage='error',updated=?,lease_until=0 WHERE event_id=? AND state='FAILED'",(now,event['event_id']))
+
+
 def sync_once(q, client=None, now=None):
     now = time.time() if now is None else float(now)
     config = load_config(q.home)
@@ -230,6 +288,8 @@ def sync_once(q, client=None, now=None):
         if not config.get("endpoint") or not config.get("token"):
             return "HYBRID_DISABLED" if config.get("enabled") else "HYBRID_DELETE_CONFIG_REQUIRED"
         client = client or HybridClient(config["endpoint"], config["token"])
+        if config.get("enabled") and config.get("media_consent"):
+            recover_failed(q,outbox,client,now)
         sent = outbox.due_sent(limit=2, now=now) if config.get("enabled") else []
         for event in sent:
             sent_at=float(event.get("sent_at") or now)
@@ -253,6 +313,15 @@ def sync_once(q, client=None, now=None):
                     outbox.fail(event["event_id"], str(answer.get("error_code") or "REMOTE_ANALYSIS_FAILED"), now)
                     continue
                 analysis = answer.get("analysis")
+                early=answer.get("layout_scenes")
+                if early is None and isinstance(analysis,dict):early=analysis.get("layout_scenes")
+                if event.get("source_manifest_json") and early:
+                    from core.dynamic_layout import validate_context
+                    plan=validate_context(early,json.loads(event["source_manifest_json"])["duration"])
+                    if plan:
+                        with outbox.db:
+                            outbox.db.execute("UPDATE hybrid_events SET result_json=? WHERE event_id=? AND state='IN_FLIGHT' AND EXISTS(SELECT 1 FROM hybrid_current WHERE event_id=?) AND NOT EXISTS(SELECT 1 FROM hybrid_tombstones WHERE clip_id=?)",
+                                (json.dumps({"layout_scenes":plan},ensure_ascii=False),event["event_id"],event["event_id"],event["clip_id"]))
                 if answer.get("state") == "DONE" and isinstance(analysis, dict):
                     current = q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                                            (event["clip_id"],)).fetchone()
@@ -280,7 +349,9 @@ def sync_once(q, client=None, now=None):
             prep_started=None
             try:
                 if event["action"] == "DELETE":
-                    client.delete_candidate(event["clip_id"])
+                    answer=client.delete_candidate(event["clip_id"])
+                    if not isinstance(answer,dict) or answer.get("state")!="DELETED" or answer.get("clip_id")!=event["clip_id"]:
+                        raise ValueError("Confirmação de exclusão inválida")
                     outbox.complete_delete(event["event_id"], now)
                     return "HYBRID_DELETE_SYNCED"
                 if event.get("manual_retry") and float(event.get("sent_at") or 0)>0:

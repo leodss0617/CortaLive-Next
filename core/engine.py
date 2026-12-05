@@ -18,6 +18,10 @@ ASSETS=ROOT/'assets' # v221-upper-logo
 DATA=Path(os.environ.get('CORTALIVE_DATA',str(ROOT/'data')))
 DATA.mkdir(parents=True, exist_ok=True)
 DB=DATA/'next.sqlite3'
+
+def worker_only():
+    return (DATA/'worker-only.enabled').is_file()
+
 RESOURCE_MODE=ResourceMode(DATA/'resource-mode.json')
 KEYFILE=DATA/'token.txt'
 if not KEYFILE.exists():
@@ -64,14 +68,204 @@ def db():
     job_columns={row[1] for row in conn.execute('PRAGMA table_info(jobs)')}
     if 'pause_requested' not in job_columns:
         conn.execute('ALTER TABLE jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0')
+    if 'min_score' not in job_columns:conn.execute('ALTER TABLE jobs ADD COLUMN min_score INTEGER')
     from .channel_monitor import ensure_schema
     ensure_schema(conn)
     columns = {row[1] for row in conn.execute('PRAGMA table_info(clips)')}
+    if 'capture_accepted' not in columns:conn.execute('ALTER TABLE clips ADD COLUMN capture_accepted INTEGER NOT NULL DEFAULT 0')
     if 'sequence_start' not in columns:
         conn.execute('ALTER TABLE clips ADD COLUMN sequence_start REAL')
     if 'sequence_connection' not in columns:
         conn.execute('ALTER TABLE clips ADD COLUMN sequence_connection TEXT')
+    conn.executescript('''CREATE TABLE IF NOT EXISTS phone_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,job_id TEXT NOT NULL,name TEXT NOT NULL,platform TEXT NOT NULL,
+      created REAL NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS phone_capture_started AFTER UPDATE OF segments ON jobs
+      WHEN OLD.segments=0 AND NEW.segments>0 AND length(NEW.id)=32
+      BEGIN
+        INSERT OR IGNORE INTO phone_events(event_key,kind,job_id,name,platform,created)
+        VALUES('live:'||NEW.id,'live_started',NEW.id,
+        COALESCE((SELECT channel_name FROM channel_streams WHERE job_id=NEW.id ORDER BY detected_at DESC LIMIT 1),NEW.url),
+        NEW.platform,(julianday('now')-2440587.5)*86400.0);
+      END;
+      CREATE TRIGGER IF NOT EXISTS phone_clip_ready AFTER INSERT ON clips
+      WHEN length(NEW.id)=32 AND COALESCE(NEW.source_platform,'')<>'hybrid'
+      BEGIN
+        INSERT OR IGNORE INTO phone_events(event_key,kind,job_id,name,platform,created)
+        VALUES('clip:'||NEW.id,'clip_ready',NEW.job_id,COALESCE(NULLIF(NEW.source_name,''),(SELECT url FROM jobs WHERE id=NEW.job_id),''),
+        COALESCE(NULLIF(NEW.source_platform,''),(SELECT platform FROM jobs WHERE id=NEW.job_id),''),
+        (julianday('now')-2440587.5)*86400.0);
+      END;''')
+    conn.executescript('''CREATE TABLE IF NOT EXISTS clip_feedback (
+      clip_id TEXT PRIMARY KEY,source_name TEXT NOT NULL,source_platform TEXT NOT NULL,
+      score REAL NOT NULL,moment INTEGER NOT NULL,layout TEXT NOT NULL,updated REAL NOT NULL);
+      CREATE TABLE IF NOT EXISTS clip_originals (
+      clip_id TEXT PRIMARY KEY,manifest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS clip_edits (
+      id TEXT PRIMARY KEY,parent_id TEXT NOT NULL,job_id TEXT NOT NULL,mode TEXT NOT NULL,
+      state TEXT NOT NULL,created REAL NOT NULL,updated REAL NOT NULL,error TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS clip_edits_parent ON clip_edits(parent_id,created);''')
     return conn
+
+
+def phone_events(after=0,since=0):
+    if not 0<=after<=2**63-1 or not 0<=since<=time.time()+86400:raise ValueError('Cursor inválido')
+    rows=qry('SELECT seq,kind,job_id,name,platform,created FROM phone_events WHERE seq>? AND created>=? ORDER BY seq LIMIT 100',(after,max(since,time.time()-7*86400)))
+    for row in rows:
+        if row['name'].startswith('https://'):
+            row['name']=resolve_clip_source(None,row['name'],row['platform'])['source_name']
+        row['name']=row['name'][:70] or 'Canal'
+    return {'events':rows,'next_cursor':rows[-1]['seq'] if rows else after}
+
+
+def system_diagnostics():
+    """Read-only summary: no credentials, paths, media uploads or mutations."""
+    import fcntl
+    from publisher_local.ui_api import HOME
+    from .render_queue_v28 import snapshot
+    total,used,free=shutil.disk_usage(DATA)
+    result={'checked_at':time.time(),'revision':RUNTIME_REVISION,
+            'storage':{'total':total,'free':free},
+            'render':{'active':bool(snapshot()['current']['kind']),'queued':snapshot()['queued']},
+            'publisher':{'available':False},'hybrid':{'available':False}}
+    def worker_status(lock_name,stop_name):
+        if (HOME/stop_name).exists():return 'paused'
+        path=HOME/lock_name
+        if not path.is_file():return 'offline'
+        try:
+            with path.open('rb') as f:
+                try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:return 'active'
+            return 'offline'
+        except OSError:return 'unknown'
+    dbpath=HOME/'queue.sqlite3'
+    if not dbpath.is_file():return result
+    try:
+        c=sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)
+        c.row_factory=sqlite3.Row
+        try:
+            tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'clips' in tables:
+                from publisher_local.queue_local import clip_path
+                ready=missing=0
+                for row in c.execute("SELECT id,filename FROM clips WHERE state IN ('REVIEW','READY')"):
+                    try:clip_path(DATA,row['filename']);ready+=1
+                    except (ValueError,OSError):missing+=1
+                result['publisher']={'available':True,'sender':worker_status('worker.lock','stop.request'),
+                   'context':worker_status('context-worker.lock','context.stop'),'paused':(HOME/'pause').exists(),
+                   'review_available':ready,'review_missing':missing,
+                   'queued':c.execute("SELECT count(*) FROM zernio_submissions WHERE state='QUEUED'").fetchone()[0] if 'zernio_submissions' in tables else 0}
+            if 'hybrid_events' in tables:
+                rows=c.execute("SELECT action,state,last_error,count(*) AS n FROM hybrid_events GROUP BY action,state,last_error").fetchall()
+                historical=sum(r['n'] for r in rows if r['action']=='ANALYZE' and r['state']=='FAILED' and r['last_error']=='FINAL_CLIP_UNAVAILABLE')
+                failed=sum(r['n'] for r in rows if r['state']=='FAILED')
+                result['hybrid']={'available':True,'pending_analysis':sum(r['n'] for r in rows if r['action']=='ANALYZE' and r['state'] in ('PENDING','RETRY','IN_FLIGHT','SENT')),
+                   'pending_delete':sum(r['n'] for r in rows if r['action']=='DELETE' and r['state'] not in ('DONE','CANCELLED')),
+                   'failed':failed-historical,'historical_unavailable':historical}
+        finally:c.close()
+    except (OSError,sqlite3.Error):result['queue_unavailable']=True
+    return result
+
+
+def save_clip_feedback(cid,moment,layout):
+    from .dynamic_layout import MODES
+    if type(moment) is not int or moment not in (-1,0,1) or layout not in ('',*MODES):
+        raise ValueError('Avaliação inválida')
+    c=qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+    if not c:raise ValueError('Clipe não encontrado')
+    exe("""INSERT INTO clip_feedback VALUES(?,?,?,?,?,?,?) ON CONFLICT(clip_id) DO UPDATE SET
+        moment=excluded.moment,layout=excluded.layout,updated=excluded.updated""",
+        (cid,c['source_name'],c['source_platform'],c['score'],moment,layout,time.time()))
+    return {'ok':True,'moment':moment,'layout':layout}
+
+
+def learned_layout(name,platform):
+    # Only a repeated preference for the ordinary split over impact may
+    # suppress optional zooms. Never override scene safety or a manual choice.
+    rows=qry("SELECT layout FROM clip_feedback WHERE source_name=? AND source_platform=? AND layout<>'' ORDER BY updated DESC LIMIT 20",(name,platform))
+    if len(rows)>=3 and sum(r['layout']=='reaction' for r in rows)/len(rows)>=.75:return 'reaction'
+    return ''
+
+
+def rated_candidate_priority(job_id,score):
+    source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(job_id,),True)
+    parent=qry('SELECT url,platform FROM jobs WHERE id=?',(job_id,),True)
+    identity=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+    rows=qry("SELECT moment FROM clip_feedback WHERE source_name=? AND source_platform=? AND moment<>0 AND abs(score-?)<=5 ORDER BY updated DESC LIMIT 20",(identity['source_name'],identity['source_platform'],score))
+    if len(rows)<3:return 0
+    return sum(r['moment'] for r in rows)/len(rows)
+
+
+def streamer_stats():
+    rows=qry("""SELECT source_name,source_platform,count(*) AS clips,avg(score) AS avg_score,
+      sum(duration) AS seconds FROM clips WHERE coalesce(source_platform,'')<>'hybrid'
+      GROUP BY source_name,source_platform""")
+    result={(r['source_name'],r['source_platform']):r for r in rows}
+    for r in qry("""SELECT source_name,source_platform,count(*) AS rated,
+      sum(moment=1) AS liked,sum(moment=-1) AS disliked FROM clip_feedback GROUP BY source_name,source_platform"""):
+        key=(r['source_name'],r['source_platform'])
+        result.setdefault(key,{'source_name':key[0],'source_platform':key[1],'clips':0,'avg_score':None,'seconds':0}).update(r)
+    return sorted(result.values(),key=lambda x:(-x['clips'],x['source_name'] or ''))
+
+
+def original_window(cid):
+    row=qry('SELECT manifest FROM clip_originals WHERE clip_id=?',(cid,),True)
+    if not row:return None
+    try:
+        m=json.loads(row['manifest']);folder=(DATA/'sessions'/m['job_id']).resolve()
+        if not re.fullmatch(r'[a-f0-9]{32}',m['job_id']):return None
+        files=[]
+        for item in m['files']:
+            path=Path(item['path'])
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(folder):return None
+            st=path.stat()
+            if not path.is_file() or (st.st_size,st.st_mtime_ns)!=(item['size'],item['mtime_ns']):return None
+            files.append(path)
+        if not files or not 0<=m['offset'] or not 2<=m['duration']<=300:return None
+        return m,files
+    except (OSError,KeyError,TypeError,ValueError):return None
+
+
+def clip_tools(cid):
+    c=qry("SELECT id FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+    if not c:raise ValueError('Clipe não encontrado')
+    feedback=qry('SELECT moment,layout FROM clip_feedback WHERE clip_id=?',(cid,),True) or {'moment':0,'layout':''}
+    return {'feedback':feedback,'original_available':original_window(cid) is not None,
+            'edits':qry('SELECT id,mode,state,error FROM clip_edits WHERE parent_id=? ORDER BY created DESC LIMIT 8',(cid,))}
+
+
+def request_clip_edit(cid,mode):
+    from .dynamic_layout import MODES
+    from . import render_queue_v28 as queue
+    if not isinstance(mode,str) or mode not in MODES:raise ValueError('Escolha um dos cinco layouts')
+    with LOCK:
+        c=qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
+        window=original_window(cid)
+        if not c or not window:raise ValueError('Gravação original não disponível para refazer o enquadramento')
+        existing=qry("SELECT id FROM clip_edits WHERE parent_id=? AND mode=? AND state IN ('pending','rendering','done')",(cid,mode),True)
+        if existing:return existing['id']
+        if qry("SELECT id FROM clip_edits WHERE parent_id=? AND state IN ('pending','rendering')",(cid,),True):raise ValueError('Já existe uma edição em andamento')
+        if len(qry("SELECT id FROM clip_edits WHERE state IN ('pending','rendering')"))>=3:raise ValueError('Fila de novas edições cheia')
+        if len(qry("SELECT id FROM clip_edits WHERE parent_id=? AND state='done'",(cid,)))>=5:raise ValueError('Limite de cinco versões alternativas por clipe')
+        ident=uuid.uuid4().hex;now=time.time()
+        exe('INSERT INTO clip_edits(id,parent_id,job_id,mode,state,created,updated) VALUES(?,?,?,?,?,?,?)',(ident,cid,c['job_id'],mode,'pending',now,now))
+        queue.enqueue_edit(sys.modules[__name__],ident)
+        return ident
+
+
+def cleanup_clip_edits():
+    # Only remove managed alternatives when the parent was deleted.
+    for row in qry("SELECT e.id FROM clip_edits e LEFT JOIN clips c ON c.id=e.parent_id WHERE c.id IS NULL AND e.state<>'rendering'"):
+        ident=row['id']
+        if re.fullmatch(r'[a-f0-9]{32}',ident):
+            p=DATA/'edits'/(ident+'.mp4')
+            if not p.is_symlink():
+                try:p.unlink(missing_ok=True)
+                except OSError:continue
+        exe('DELETE FROM clip_edits WHERE id=?',(ident,))
+    exe('DELETE FROM clip_originals WHERE clip_id NOT IN (SELECT id FROM clips)')
 
 
 def qry(sql,params=(),one=False):
@@ -114,13 +308,36 @@ def normalize_url(url):
     except ValueError: raise ValueError('Cole um link HTTPS válido do YouTube, Twitch, Kick ou TikTok')
 
 
-def create(url):
+def validate_min_score(value):
+    if type(value) is not int or not 0<=value<=100:raise ValueError('Escolha uma nota inteira entre 0 e 100')
+    return value
+
+
+def job_min_score(jid):
+    row=qry('SELECT j.min_score AS job_score,c.min_score AS channel_score FROM jobs j LEFT JOIN channel_streams cs ON cs.job_id=j.id LEFT JOIN channels c ON c.id=cs.channel_id WHERE j.id=? ORDER BY cs.detected_at DESC LIMIT 1',(jid,),True)
+    if row:
+        for value in (row['job_score'],row['channel_score']):
+            if type(value) is int and 0<=value<=100:return value
+    return MIN_AUTO_SCORE
+
+
+def set_min_score(kind,ident,value):
+    value=validate_min_score(value)
+    table={'jobs':'jobs','channels':'channels'}.get(kind)
+    if not table:raise ValueError('Configuração inválida')
+    if not exe('UPDATE '+table+' SET min_score=?,updated=? WHERE id=?',(value,time.time(),ident)):raise ValueError('Monitoramento não encontrado')
+    return {'ok':True,'min_score':value}
+
+
+def create(url,min_score=None):
+    if min_score is not None:validate_min_score(min_score)
     platform=normalize_url(url);j=uuid.uuid4().hex;now=time.time()
     with LOCK:
         if len(qry('SELECT id FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")'))>=MAX_STREAMS:
             raise ValueError('Limite de 3 lives simultâneas. Pare uma transmissão para iniciar outra.')
         exe('INSERT INTO jobs (id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES (?,?,?,?,?,?,?,?,?,?)',(j,url.strip(),platform,'QUEUED','Aguardando motor disponível',now,now,0,0,0))
         exe('INSERT INTO layouts (job_id,camera) VALUES (?,?)',(j,'auto'))
+        if min_score is not None:exe('UPDATE jobs SET min_score=? WHERE id=?',(min_score,j))
     return qry('SELECT * FROM jobs WHERE id=?',(j,),True)
 
 
@@ -170,8 +387,9 @@ def channel_monitor_loop():
 
 
 def set_camera(jid,value):
-    if value not in ('auto','single','left','right','full'):
-        raise ValueError('Escolha câmera automática, câmera única, esquerda, direita ou vídeo completo')
+    from .dynamic_layout import PREFERENCES
+    if value not in PREFERENCES:
+        raise ValueError('Escolha um enquadramento válido')
     if not qry('SELECT id FROM jobs WHERE id=?',(jid,),True):raise ValueError('Monitoramento não encontrado')
     exe('INSERT INTO layouts(job_id,camera) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET camera=excluded.camera',(jid,value))
     return {'ok':True,'camera':value,'message':'Configuração aplicada aos próximos cortes'}
@@ -203,6 +421,45 @@ def resume_manual_job(jid):
     exe('UPDATE jobs SET state="QUEUED",pause_requested=0,stop=0,message=?,updated=? WHERE id=? AND state="PAUSED" AND pause_requested=1',
         ('Retomando o mesmo monitoramento',time.time(),jid))
     return {'id':jid,'state':'QUEUED','ok':True}
+
+
+def monitoring_url_key(url):
+    from .channel_monitor import parse_channel_url
+    try:
+        parsed=parse_channel_url(url)
+        return parsed['platform'],parsed['url']
+    except ValueError:
+        # Individual broadcasts remain distinct; do not collapse video IDs.
+        parsed=urlsplit(url.strip())
+        return normalize_url(url),(parsed.hostname or '').lower(),parsed.path.rstrip('/'),parsed.query
+
+
+def restart_stopped_job(jid):
+    """User-requested fresh search; leave completed history and media untouched."""
+    with LOCK:
+        old=qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
+        if not old or old['state']!='STOPPED' or not old['stop']:
+            raise ValueError('Este monitoramento não está parado por você')
+        if qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(jid,),True):
+            raise ValueError('Retome os canais automáticos pela aba Seguindo')
+        key=monitoring_url_key(old['url'])
+        for job in qry('SELECT * FROM jobs WHERE state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING","PAUSED")'):
+            try:matches=monitoring_url_key(job['url'])==key
+            except ValueError:continue
+            if matches:
+                if job['state']=='PAUSED':raise ValueError('Já existe um monitoramento pausado para esta live. Retome-o na lista de ativos.')
+                return {'ok':True,'id':job['id'],'state':job['state'],'already_active':True}
+        # A followed channel owns its capture lifecycle; avoid competing workers.
+        for channel in qry('SELECT url FROM channels WHERE enabled=1'):
+            try:matches=monitoring_url_key(channel['url'])==key
+            except ValueError:continue
+            if matches:raise ValueError('Este canal já é acompanhado automaticamente. Confira a aba Seguindo.')
+        layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
+        new=create(old['url'],job_min_score(jid))
+        from .dynamic_layout import PREFERENCES
+        if layout and layout['camera'] in PREFERENCES:
+            set_camera(new['id'],layout['camera'])
+        return {'ok':True,'id':new['id'],'state':new['state'],'already_active':False}
 
 
 def mark_moment(jid,note=''):
@@ -468,8 +725,27 @@ def make_brand_title(title,duration,path):
     path.write_text(s,encoding='utf-8-sig')
 
 
-def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None):
+def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,cancel_event=None,clip_id=None,edit_parent=None,edit_mode=None,semantic_override=None):
     if not files:return None
+    # Give the already-authorized VPS analysis a bounded head start BEFORE
+    # acquiring the heavy rendering slot. Never block capture or manual priority.
+    semantic=[]
+    from . import dynamic_layout
+    layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
+    if semantic_override is not None:
+        semantic=dynamic_layout.validate_context(semantic_override,seconds);home=Path(os.environ.get("CORTALIVE_PUBLISHER_HOME",str(Path.home()/".cortalive-publisher-local")))
+    elif not edit_parent and clip_id and dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))=='auto':
+        home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+        deadline=time.monotonic()+150;initial=time.monotonic()+5
+        from . import render_queue_v28 as queue
+        while True:
+            if cancel_event is not None and cancel_event.is_set():return None
+            if priority=='auto' and queue.manual_pending():return None
+            state,semantic=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
+            if state=='READY' or state=='UNAVAILABLE' or (state=='MISSING' and time.monotonic()>initial) or time.monotonic()>=deadline:break
+            queue.update_progress(3,'Aguardando contexto visual da VPS (limite de espera)')
+            time.sleep(1)
+        _render_log(jid,'semantic_layout','ready' if semantic else 'local_fallback',reason=state)
     # Recording never waits for UI. Only one CPU-heavy render on a 3GB Windows PC.
     with _render_resource_slot(jid,cancel_event):
         from .disk_guard import minimum_free_space_available
@@ -480,7 +756,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
         if cancel_event is not None and cancel_event.is_set():return None
         cid=clip_id or uuid.uuid4().hex
         if not re.fullmatch(r"[a-f0-9]{32}",cid):raise ValueError("ID de clipe inválido")
-        dest=DATA/'clips';dest.mkdir(exist_ok=True)
+        dest=DATA/('edits' if edit_parent else 'clips');dest.mkdir(exist_ok=True)
         scratch=DATA/'temp'/cid;scratch.mkdir(parents=True,exist_ok=True)
         listfile=scratch/'concat.txt'
         def escfile(x):return str(x.resolve()).replace('\\','/').replace("'","'\\''")
@@ -495,13 +771,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             available=check_media(intermediate)
             _render_log(jid,'concat','complete',time.monotonic()-phase_started)
             if available<5:raise RuntimeError('Material insuficiente para corte')
-            start=min(max(0,offset),max(0,available-5));duration=min(150,seconds,available-start)
+            start=min(max(0,offset),max(0,available-5));duration=min(300,seconds,available-start)
             # Speech is transcribed from a temporary audio-only WAV, before encoding
             # so adding subtitles does not unnecessarily re-encode the MP4 twice.
             wav=scratch/'speech.wav'
             phase_started=time.monotonic();queue.update_progress(18,'Extraindo áudio para análise')
             _render_log(jid,'audio_extract','start')
-            has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',str(start),'-i',str(intermediate),'-t',str(duration),'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
+            has_audio=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-ss',f"{start:.6f}",'-i',str(intermediate),'-t',f"{duration:.6f}",'-vn','-ac','1','-ar','16000',str(wav)],capture_output=True,timeout=55).returncode==0
             _render_log(jid,'audio_extract','complete' if has_audio and wav.exists() else 'unavailable',time.monotonic()-phase_started)
             phase_started=time.monotonic();queue.update_progress(24,'Transcrevendo áudio em português')
             _render_log(jid,'transcription','start')
@@ -511,39 +787,31 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             phase_started=time.monotonic();queue.update_progress(40,'Analisando enquadramento')
             _render_log(jid,'framing','start')
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
-            mode=(layout or {}).get('camera','auto')
-            box=None;focus_tracks=[];face_track=None
-            if mode=='single':
-                render_mode='single'
-                from .layout_v3 import video_size
-                source_width,source_height=video_size(intermediate)
-                if source_width>source_height:
-                    from .camera_single import track_video
-                    face_track=track_video(intermediate,start,duration)
-            elif mode in ('left','right'):
-                box=manually_selected_camera(mode,files,intermediate,start,duration)
-                render_mode='reaction'
-            elif mode=='full':
-                render_mode='single'
-                from .layout_v3 import detect_primary_faces
-                focus_tracks=detect_primary_faces(intermediate,start,duration)
-            else:
-                from .layout_v3 import classify_layout,video_size
-                box,face_track=automatic_camera_for_render(
-                    files,intermediate,start,duration)
-                if box is not None:
-                    render_mode='reaction'
-                elif face_track:
-                    render_mode='single'
-                    focus_tracks=[]
-                else:
-                    render_mode,box,_,focus_tracks=classify_layout(
-                        intermediate,requested='auto',start=start,duration=duration)
-                    source_width,source_height=video_size(intermediate)
-                    if render_mode=='single' and source_width>source_height:
-                        from .camera_single import track_video
-                        face_track=track_video(intermediate,start,duration)
-                        focus_tracks=[]
+            from . import dynamic_layout
+            from .layout_v3 import video_size
+            mode='layout_'+edit_mode if edit_parent else dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
+            source_width,source_height=video_size(intermediate)
+            candidates=[];box=None
+            try:
+                if source_width>=source_height:
+                    window=min(8,duration)
+                    for sample_offset in sorted(set((0.,max(0.,(duration-window)/2),max(0.,duration-window)))):
+                        if cancel_event is not None and cancel_event.is_set():return None
+                        candidate=camera_for_render(files,intermediate,start+sample_offset,window)
+                        if candidate and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):candidates.append(candidate)
+                if semantic_override is None and not edit_parent and clip_id and mode=='auto' and not semantic:
+                    state,late=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
+                    if late:semantic=late;_render_log(jid,'semantic_layout','late_ready')
+                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if abs(duration-seconds)<.25 and abs(start-offset)<.05 else None)
+                # Speaker classification uses actual current scene geometry.
+                first=next((sc.camera for sc in scene_plan if sc.camera),())
+                if first:
+                    x,y,w,h=first;box=('left' if x+w/2<.5 else 'right',x+w/2,y+h/2,x,y,w,h)
+                _render_log(jid,'dynamic_layout','complete',reason=','.join(sc.mode for sc in scene_plan))
+            except InterruptedError:return None
+            except Exception as exc:
+                scene_plan=[dynamic_layout.Scene(0,duration,'content')]
+                _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines:
                 from .speaker import classify
@@ -554,12 +822,18 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             brand_strip=ASSETS/'brand_strip.png'
             if brand_strip.is_file():shutil.copy2(brand_strip,scratch/'brand_strip.png')
             title=smart_title(lines,manual)
-            title_file=scratch/'brand-title.ass'
-            brand_title=(title_file.name if render_mode=='reaction' and make_brand_title(title,duration,title_file) else None)
-            filters=ffmpeg_filter(intermediate,box,with_subtitles=bool(lines),
-                with_logo=(scratch/'logo.png').is_file(),layout_mode=render_mode,
-                focus_tracks=focus_tracks,duration=duration,start=start,
-                face_track=face_track,brand_title=brand_title)
+            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
+            parent=qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
+            source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
+            if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
+                title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
+            if not edit_parent and mode=='auto' and learned_layout(source_meta['source_name'],source_meta['source_platform'])=='reaction':
+                from dataclasses import replace
+                scene_plan=[replace(sc,mode='reaction') if sc.mode=='reaction_large' else sc for sc in scene_plan]
+            def scene_filters(plan):
+                dynamic_layout.make_brand(ASSETS,scratch,plan,source_meta['source_name'],None)
+                return dynamic_layout.graph(plan,source_width,source_height,subtitles=False)
+            filters=scene_filters(scene_plan)
             from . import render_queue_v28 as queue
             mobile=Path('/data/data/com.termux/files/usr/bin/ffmpeg').is_file()
             staged=scratch/'fast-render.mp4'
@@ -570,8 +844,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 progress.unlink(missing_ok=True)
                 cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
                      '-stats_period','2','-progress',str(progress),
-                     '-ss',str(start),'-i',str(intermediate),'-t',str(duration),
-                     '-filter_complex',filters,'-map','[out]','-map','0:a:0?',
+                     '-ss',f"{start:.6f}",'-i',str(intermediate),'-t',f"{duration:.6f}",
+                     '-filter_complex_threads','2','-filter_complex',filters,'-map','[out]','-map','0:a:0?',
                      '-r','24']
                 if hardware:
                     cmd+=['-c:v','h264_mediacodec','-pix_fmt','nv12','-b:v','1900k']
@@ -619,43 +893,76 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'encode','hardware_fallback',time.monotonic()-phase_started)
                 phase_started=time.monotonic();result=encode(False)
             if result in ('interrupted','cancelled'):return None
+            if scene_plan and (result!=0 or check_media(staged)<2):
+                _render_log(jid,'dynamic_layout','encode_fallback')
+                scene_plan=[dynamic_layout.Scene(0,duration,'content')];filters=scene_filters(scene_plan);result=encode(False)
+            if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()
-                reason=detail[-1] if detail else 'vídeo inválido ou tempo limite'
+                reason=' | '.join(detail[-4:])[-600:] if detail else 'vídeo inválido ou tempo limite'
                 raise RuntimeError('Falha ao exportar em 9:16: '+reason)
             if cancel_event is not None and cancel_event.is_set():return None
-            staged.replace(output)
-            _render_log(jid,'encode','complete',time.monotonic()-phase_started)
-            text=' '.join(x[2] for x in lines).strip()
-            true_duration=check_media(output)
-            if true_duration<2:raise RuntimeError('Arquivo inválido')
-            source=qry('SELECT * FROM channel_streams WHERE job_id=? ORDER BY detected_at DESC LIMIT 1',(jid,),True)
-            parent=qry('SELECT url,platform FROM jobs WHERE id=?',(jid,),True)
-            source_meta=resolve_clip_source(source,(parent or {}).get('url',''),(parent or {}).get('platform',''))
-            if not lines and title in ('Destaque de áudio da transmissão','Momento marcado por você') and source_meta['source_name']:
-                title=(source_meta['source_name']+' · '+('Momento marcado' if manual else 'Trecho da live'))[:90]
-            from .clip_series import source_position
-            position, connection = source_position(DATA/'sessions'/jid, files, start)
-            queue.update_progress(96,'Salvando clipe e transcrição')
-            phase_started=time.monotonic();_render_log(jid,'persist','start')
-            exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
-                 source_meta['source_channel_id'],source_meta['source_name'],
-                 source_meta['source_platform'],source_meta['source_stream_id'],
-                 source_meta['source_date'], position, connection))
-            _render_log(jid,'persist','complete',time.monotonic()-phase_started)
-            queue.update_progress(100,'Corte salvo')
-            return cid
+            queue.update_progress(95,'Verificando qualidade do vídeo')
+            issue=dynamic_layout.output_quality(staged,scene_plan,duration)
+            if issue:
+                _render_log(jid,'visual_quality','retry',reason=issue)
+                # A single software retry with the same timeline and verified
+                # geometry, without visual effects. Never publish a black or
+                # truncated output just because its container is valid.
+                from dataclasses import replace
+                scene_plan=[replace(sc,effect='none',detail=()) for sc in scene_plan]
+                filters=scene_filters(scene_plan);result=encode(False)
+                if result in ('interrupted','cancelled'):return None
+                if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
+                issue=dynamic_layout.output_quality(staged,scene_plan,duration)
+                if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
+            _render_log(jid,'visual_quality','complete')
+            if edit_parent:
+                with LOCK:
+                    if not qry('SELECT id FROM clips WHERE id=?',(edit_parent,),True):return None
+                    if abs(check_media(staged)-duration)>.5:raise RuntimeError('Duração da versão alternativa inválida')
+                    staged.replace(output)
+                    exe("UPDATE clip_edits SET state='done',error='',updated=? WHERE id=?",(time.time(),cid))
+                return cid
+            from publisher_local.export_registry import clip_deleted
+            with LOCK:
+                if clip_deleted(DATA,cid):raise ValueError('Clipe excluído definitivamente')
+                staged.replace(output)
+                _render_log(jid,'encode','complete',time.monotonic()-phase_started)
+                text=' '.join(x[2] for x in lines).strip()
+                true_duration=check_media(output)
+                if true_duration<2:raise RuntimeError('Arquivo inválido')
+                from .clip_series import source_position
+                position, connection = source_position(DATA/'sessions'/jid, files, start)
+                queue.update_progress(96,'Salvando clipe e transcrição')
+                phase_started=time.monotonic();_render_log(jid,'persist','start')
+                exe('INSERT INTO clips (id,job_id,filename,title,score,duration,created,transcript,source_channel_id,source_name,source_platform,source_stream_id,source_date,sequence_start,sequence_connection,capture_accepted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (cid,jid,output.name,title,round(score,1),round(true_duration,1),time.time(),text[:10000],
+                     source_meta['source_channel_id'],source_meta['source_name'],
+                     source_meta['source_platform'],source_meta['source_stream_id'],
+                     source_meta['source_date'], position, connection, 1))
+                try:
+                    folder=(DATA/'sessions'/jid).resolve()
+                    originals=[]
+                    for f in files:
+                        f=Path(f)
+                        if f.is_symlink() or not f.resolve(strict=True).is_relative_to(folder):raise ValueError('fonte não gerenciada')
+                        st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
+                    exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration})))
+                except (OSError,ValueError):pass
+                _render_log(jid,'persist','complete',time.monotonic()-phase_started)
+                queue.update_progress(100,'Corte salvo')
+                return cid
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
 
 def find_source(url):
     """Prefer streamlink for live continuity, fall back to yt-dlp for platform changes."""
     if importlib.util.find_spec('streamlink') is not None:
-        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2',url,'1080p,720p,best'], True
+        return [sys.executable,'-m','streamlink','--stdout','--retry-open','2','--stream-timeout','20','--stream-segment-timeout','10',url,'1080p,720p,best'], True
     if importlib.util.find_spec('yt_dlp') is not None or shutil.which('yt-dlp'):
         runner=[sys.executable,'-m','yt_dlp'] if importlib.util.find_spec('yt_dlp') is not None else ['yt-dlp']
-        r=subprocess.run(runner+['--no-playlist','-g','-f','b',url],capture_output=True,text=True,timeout=55)
+        r=subprocess.run(runner+['--no-playlist','--match-filter','is_live','--socket-timeout','10','--retries','0','-g','-f','b',url],capture_output=True,text=True,timeout=20)
         if r.returncode:raise RuntimeError('Fonte indisponível: '+r.stderr.strip()[-250:])
         stream=next((x.strip() for x in r.stdout.splitlines() if x.startswith('https://')),None)
         if not stream:raise RuntimeError('Nenhuma mídia acessível nesta transmissão')
@@ -743,6 +1050,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/hybrid/render-slot' or path.startswith('/api/hybrid/render/'):
+            from . import remote_render
+            return remote_render.handle_get(self,sys.modules[__name__],path)
+        if path=='/api/streamer-stats':return self.out(200,{'streamers':streamer_stats()})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/tools',path):
+            try:return self.out(200,clip_tools(path.split('/')[3]))
+            except ValueError as e:return self.out(404,{'error':str(e)})
+        if re.fullmatch(r'/api/clip-edits/[a-f0-9]{32}/video',path):
+            ident=path.split('/')[3]
+            row=qry("SELECT e.id FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(ident,),True)
+            media=DATA/'edits'/(ident+'.mp4')
+            if not row or media.is_symlink() or not media.is_file():return self.out(404,{'error':'Versão alternativa indisponível'})
+            return self.servefile(media,'video/mp4')
+        if path=='/api/diagnostics':
+            return self.out(200,system_diagnostics())
+        if path=='/api/phone-events':
+            try:
+                q=parse_qs(urlsplit(self.path).query)
+                return self.out(200,phone_events(int(q.get('after',['0'])[0]),float(q.get('since',['0'])[0])))
+            except (ValueError,OverflowError,TypeError):return self.out(400,{'error':'Cursor inválido'})
         hybrid_upload_status=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/upload',path)
         if hybrid_upload_status:
             try:
@@ -775,6 +1102,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             row=q.db.execute("SELECT state,result_json,error_code FROM gemini_work WHERE clip_id=? AND digest=? ORDER BY updated DESC LIMIT 1",(item['clip_id'],item['digest'])).fetchone()
                             if row:
                                 result['state']=row['state']
+                                raw=row['result_json']
+                                if not raw:
+                                    prior=q.db.execute("SELECT original_json FROM gemini_quality_pass WHERE clip_id=? AND digest=?",(item['clip_id'],item['digest'])).fetchone()
+                                    raw=prior[0] if prior else ''
+                                if raw:
+                                    try:
+                                        from .dynamic_layout import validate_context
+                                        result['layout_scenes']=validate_context(json.loads(raw).get('layout_scenes'),float((item.get('metadata') or json.loads(item.get('metadata_json','{}')))['duration']))
+                                    except (ValueError,TypeError,KeyError,AttributeError):pass
                                 if row['state']=='DONE' and row['result_json']:
                                     try:result['analysis']=json.loads(row['result_json'])
                                     except (ValueError,TypeError):result['analysis']=None
@@ -808,7 +1144,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
             for job in jobs:
-                job['camera']=layout.get(job['id'],'auto')
+                from .dynamic_layout import normalize_preference
+                job['camera']=normalize_preference(layout.get(job['id'],'auto'))
+                job['min_score']=job_min_score(job['id'])
                 job['manual']=not bool(qry('SELECT channel_id FROM channel_streams WHERE job_id=?',(job['id'],),True))
                 try:job['last_block_at']=(DATA/'sessions'/job['id']/'capture-timeline.json').stat().st_mtime
                 except OSError:job['last_block_at']=None
@@ -857,7 +1195,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.out(200,cs.state())
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/video',path):
             cid=path.split('/')[3];c=qry('SELECT * FROM clips WHERE id=? AND coalesce(source_platform,\'\')<>\'hybrid\'',(cid,),True)
-            if not c:return self.out(404,{'error':'Clipe não encontrado'})
+            if not c:
+                edit=qry("SELECT e.id FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(cid,),True)
+                path=DATA/'edits'/(cid+'.mp4')
+                if edit and path.is_file() and not path.is_symlink():return self.servefile(path,'video/mp4')
+                return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})
     def publisher_request(self,path,b=None):
@@ -892,6 +1234,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return cs.enabled() and self.client_address[0] in ('127.0.0.1','::1') and self.auth()
     def do_POST(self):
         path=urlsplit(self.path).path
+        if path.startswith('/api/hybrid/render/'):
+            from . import remote_render
+            return remote_render.handle_post(self,sys.modules[__name__],path)
         hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
         hybrid_part=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/parts/(\d+)',path)
@@ -903,26 +1248,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(400,{'error':'Versão do protocolo híbrido incompatível'})
             if hybrid_delete:
                 from publisher_local.hybrid_remote import HybridRemoteStore
-                ident=hybrid_delete.group(1);store=HybridRemoteStore(DATA)
-                try:
-                    item=store.get(ident)
-                    if not item:
-                        # This path is reached only when the hybrid delete route exists.
-                        # Persist the tombstone before acknowledging an already-absent id.
+                from . import remote_render
+                ident=hybrid_delete.group(1)
+                with LOCK:
+                    store=HybridRemoteStore(DATA)
+                    try:
+                        source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
+                        if source_clip and (source_clip.get('source_platform')!='hybrid' or not source_clip['filename'].startswith('hybrid-'+ident+'-')):
+                            return self.out(409,{'error':'ID pertence a um clipe independente'})
                         store.tombstone(ident)
-                        return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
-                    if item.get('state')=='DELETED':return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED'})
-                    source_clip=qry('SELECT filename,source_platform FROM clips WHERE id=?',(ident,),True)
-                    if not source_clip or source_clip.get('source_platform')!='hybrid' or not source_clip.get('filename','').startswith('hybrid-'+ident+'-'):
-                        return self.out(404,{'error':'Candidato híbrido não encontrado'})
-                    store.tombstone(ident)
-                finally:store.close()
-                try:
-                    from publisher_local import ui_api
-                    result=ui_api.delete_local(ident)
-                    return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':result.get('ok') is True})
-                except ValueError as e:return self.out(409,{'error':str(e)[:160]})
-                except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+                        candidate=store.get(ident) or {}
+                        if candidate.get('media_path') and (Path(candidate['media_path']).exists() or Path(candidate['media_path']).is_symlink()):
+                            return self.out(503,{'error':'Proxy remoto ainda existe'})
+                        # A previous attempt may have marked the proxy deleted
+                        # before its local copy could be removed. Retry cleanup.
+                        if not remote_render.remove_deleted_result(sys.modules[__name__],ident):
+                            return self.out(503,{'error':'Exclusão remota ainda em andamento'})
+                        from publisher_local import ui_api
+                        result=ui_api.delete_local(ident,propagate=False)
+                        if not result.get('ok') or result.get('managed_gallery_copy_removed') is False:
+                            return self.out(503,{'error':'Exclusão híbrida pendente'})
+                        cleanup_clip_edits()
+                        if qry('SELECT id FROM clips WHERE id=?',(ident,),True):
+                            return self.out(503,{'error':'Arquivo remoto ainda registrado'})
+                        return self.out(200,{'ok':True,'clip_id':ident,'state':'DELETED','local':True})
+                    except ValueError as e:return self.out(409,{'error':str(e)[:160]})
+                    except Exception:return self.out(503,{'error':'Exclusão híbrida pendente; a operação será retentada'})
+                    finally:store.close()
             if hybrid_retry:
                 if self.headers.get('X-CortaLive-Media-Consent')!='yes':return self.out(403,{'error':'Consentimento explícito de mídia ausente'})
                 size=int(self.headers.get('Content-Length','0'))
@@ -974,7 +1326,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     item=store.finalize_parts(ident,source_digest,revision,count,total_size,digest_header,metadata)
                     if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
                     source=register_source_clip(DATA,ident,item)
-                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':source_digest,'revision':revision,'state':'QUEUED'})
                 except (ValueError,TypeError,UnicodeError,json.JSONDecodeError) as e:
                     return self.out(400,{'error':str(e)[:180]})
                 except BlockingIOError:
@@ -1015,7 +1367,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     item=store.accept_stream(hybrid_upload.group(1),self.rfile,size,digest_header,revision,metadata)
                     if not item:return self.out(410,{'error':'Clipe excluído; tombstone persistente'})
                     source=register_source_clip(DATA,hybrid_upload.group(1),item)
-                    return self.out(202,{'clip_id':source['clip_id'],'digest':digest_header,'revision':revision,'state':'QUEUED'})
+                    return self.out(202,{'clip_id':source['clip_id'],'digest':source_digest,'revision':revision,'state':'QUEUED'})
                 finally:
                     if store is not None:store.close()
                     HYBRID_UPLOAD_SLOTS.release()
@@ -1033,6 +1385,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Set-Cookie','cortalive_session='+KEY+'; HttpOnly; SameSite=Strict; Path=/'+secure)
             self.send_header('Content-Length',str(len(payload)));self.end_headers();return self.wfile.write(payload)
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
+        if worker_only() and (path in ('/api/jobs','/api/channels') or re.fullmatch(r'/api/channels/[a-f0-9]{32}/resume',path) or re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(restart|resume|mark)',path) or re.fullmatch(r'/api/clips/[a-f0-9]{32}/edit',path)):
+            return self.out(409,{'error':'VPS dedicada ao Gemini e à renderização do Termux'})
         if path=='/api/resource-mode':
             try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
             except ValueError as e:return self.out(400,{'error':str(e)})
@@ -1072,7 +1426,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:return self.out(400,{'error':str(e)[:180]})
         if path.startswith('/api/publisher/'):return self.publisher_request(path,b)
         if path=='/api/channels':
-            try:return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180)))
+            try:
+                return self.out(201,channel_monitor().add(b.get('url'),b.get('name'),b.get('poll_interval',180),validate_min_score(b.get('min_score',MIN_AUTO_SCORE))))
             except (ValueError,RuntimeError) as e:return self.out(400,{'error':str(e)[:240]})
         match=re.fullmatch(r'/api/channels/([a-f0-9]{32})/(pause|resume|stop|remove|rename|edit)',path)
         if match:
@@ -1098,8 +1453,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.out(400,{'error':'Você precisa confirmar o uso de Codespaces'})
                 return self.out(202,cs.activate(create=b.get('create') is True))
             except Exception as ex:return self.out(409,{'error':str(ex)[:220]})
+        match=re.fullmatch(r'/api/(jobs|channels)/([a-f0-9]{32})/min-score',path)
+        if match:
+            try:return self.out(200,set_min_score(*match.groups(),b.get('min_score')))
+            except ValueError as e:return self.out(400,{'error':str(e)})
         if path=='/api/jobs':
-            try:return self.out(201,create(b.get('url')))
+            try:return self.out(201,create(b.get('url'),b.get('min_score')))
             except ValueError as e:return self.out(400,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/camera',path):
             try:return self.out(200,set_camera(path.split('/')[3],b.get('camera')))
@@ -1109,6 +1468,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/delete',path):
             try:return self.out(200,delete_job(path.split('/')[3]))
+            except ValueError as e:return self.out(409,{'error':str(e)})
+        if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/restart',path):
+            try:return self.out(200,restart_stopped_job(path.split('/')[3]))
             except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(pause|resume)',path):
             jid,action=path.rsplit('/',1)[0].split('/')[-1],path.rsplit('/',1)[1]
@@ -1127,6 +1489,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not result.get('cancelled'):
                 return self.out(409,{'error':result.get('reason','Esta edição não está mais cancelável')})
             return self.out(202 if result.get('state')=='cancelling' else 200,result)
+        if re.fullmatch(r'/api/clip-edits/[a-f0-9]{32}/delete',path):
+            ident=path.split('/')[3]
+            with LOCK:
+                edit=qry("SELECT id FROM clip_edits WHERE id=? AND state IN ('done','error')",(ident,),True)
+                if not edit:return self.out(409,{'error':'Edição indisponível ou em andamento'})
+                p=DATA/'edits'/(ident+'.mp4')
+                if p.is_symlink():return self.out(409,{'error':'Arquivo inválido'})
+                p.unlink(missing_ok=True)
+                exe('DELETE FROM clip_edits WHERE id=?',(ident,))
+            return self.out(200,{'ok':True})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/feedback',path):
+            try:return self.out(200,save_clip_feedback(path.split('/')[3],b.get('moment'),b.get('layout','')))
+            except ValueError as e:return self.out(400,{'error':str(e)})
+        if re.fullmatch(r'/api/clips/[a-f0-9]{32}/edit',path):
+            try:return self.out(202,{'id':request_clip_edit(path.split('/')[3],b.get('mode'))})
+            except ValueError as e:return self.out(409,{'error':str(e)})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/rename',path):
             cid=path.split('/')[3]
             title=b.get('title','')
@@ -1144,7 +1522,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if ui_api is not None and DATA.resolve()==ui_api.SOURCE.resolve() and (ui_api.HOME/'queue.sqlite3').is_file():
                 if self.client_address[0] not in ('127.0.0.1','::1'):
                     return self.out(403,{'error':'Exclusão sincronizada somente no motor local'})
-                try:return self.out(200,ui_api.delete_local(cid))
+                try:
+                    with LOCK:
+                        result=ui_api.delete_local(cid)
+                        cleanup_clip_edits()
+                    return self.out(200,result)
                 except ValueError as e:return self.out(409,{'error':str(e)})
                 except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
             c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
@@ -1214,6 +1596,18 @@ def main():
         print(json.dumps({'job':j,'clip':c,'path':str(DATA/'clips'/(c+'.mp4'))},ensure_ascii=False));return
     configure_service_logging()
     # Recover interrupted live sessions after Termux:Boot or an engine restart.
+    if worker_only():
+        # Dedicated VPS: no local capture, historical queue recovery or independent rendering.
+        # Existing archives are retained for verified migration; remote requests use an
+        # isolated child process and do not invoke this main() function.
+        exe("UPDATE channels SET enabled=0,state='PAUSED' WHERE enabled<>0")
+        exe("UPDATE jobs SET state='STOPPED',stop=1,message='VPS dedicada ao processamento remoto' WHERE platform<>'hybrid' AND state IN ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING')")
+        print('CORTALIVE-WORKER-ONLY',flush=True)
+        server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)
+        try:server.serve_forever()
+        except KeyboardInterrupt:pass
+        finally:server.server_close()
+        return
     recover_jobs_after_boot()
     from . import render_queue_v28 as queue
     queue.start(sys.modules[__name__])
@@ -1224,14 +1618,8 @@ def main():
                 print('RESTORE_MARKS',job['job_id'],queue.recover(job['job_id'],include_errors=True),flush=True)
             except Exception as err:print('RESTORE_ERROR',str(err)[:130],flush=True)
     threading.Thread(target=restore_marks,daemon=True,name='recover-marks').start()
-    def restore_unpersisted_auto_candidates():
-        for job in qry('SELECT id FROM jobs WHERE state IN ("QUEUED","DONE","STOPPED") AND seconds>=90 ORDER BY updated DESC LIMIT 50'):
-            try:
-                queue.recover(job['id'],include_auto=True)
-            except Exception as err:
-                _render_log(job['id'],'backlog','recovery_failed',reason=str(err))
-    threading.Thread(target=restore_unpersisted_auto_candidates,daemon=True,
-                     name='recover-auto-candidates').start()
+    # Only restore explicitly persisted render tasks. Do not rescan finished
+    # broadcasts for new automatic moments at every engine restart.
     for i in range(MAX_STREAMS):
         threading.Thread(target=worker_loop,daemon=True,name=f'cortalive-monitor-{i+1}').start()
     threading.Thread(target=channel_monitor_loop,daemon=True,name='cortalive-channel-supervisor').start()

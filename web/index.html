@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101018">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2.8.1">
+  <link rel="stylesheet" href="/style.css?v=2.8.1-creative1">
 </head>
 <body>
 <div class="shell">
@@ -22,11 +22,13 @@
   </section>
   <main id="main" class="hidden">
     <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
+    <div id="connectionNotice" class="connection-notice hidden" role="status"></div>
     <section id="tab-monitor" class="tabpage">
       <div class="intro studio-heading"><h1>Monitorar lives</h1><details class="studio-help"><summary aria-label="Sobre o monitoramento" title="Sobre o monitoramento">?</summary><div class="studio-help-body">Até 3 transmissões ao mesmo tempo. O motor continua gravando em segundo plano.</div></details></div>
       <form id="startform" class="new-live">
         <div class="studio-label-row"><label for="url">Nova transmissão</label><details class="studio-help"><summary aria-label="Plataformas disponíveis" title="Plataformas disponíveis">?</summary><div class="studio-help-body">YouTube · Kick · Twitch · TikTok Live. A disponibilidade depende da plataforma.</div></details></div>
         <div class="url-form"><input type="url" id="url" required placeholder="https://kick.com/canal" autocomplete="url"><button class="primary" id="start" type="submit">▶ Iniciar</button></div>
+        <details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="startMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details>
       </form>
       <p id="formerror" class="error" role="alert"></p>
       <div class="metrics"><article><strong id="countRunning">0/3</strong><span>Lives ativas</span></article><article><strong id="countClips">0</strong><span>Cortes salvos</span></article><article><strong id="seconds">0m</strong><span>Vídeo capturado</span></article></div>
@@ -47,7 +49,7 @@
     <section id="tab-channels" class="tabpage hidden">
       <div class="section-title"><div class="studio-heading"><h2>Canais cadastrados</h2><details class="studio-help"><summary aria-label="Sobre os canais" title="Sobre os canais">?</summary><div class="studio-help-body">O motor verifica os canais sem manter esta tela aberta. A detecção depende do acesso real de cada plataforma.</div></details></div><strong id="channelCapacity">0/3 capturando</strong></div>
       <div id="channelEngineNotice" class="channel-notice">Verificando motor…</div>
-      <form id="channelForm" class="new-live channel-form"><div class="studio-label-row"><label for="channelUrl">Novo canal</label><details class="studio-help"><summary aria-label="Plataformas dos canais" title="Plataformas dos canais">?</summary><div class="studio-help-body">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</div></details></div><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div></form>
+      <form id="channelForm" class="new-live channel-form"><div class="studio-label-row"><label for="channelUrl">Novo canal</label><details class="studio-help"><summary aria-label="Plataformas dos canais" title="Plataformas dos canais">?</summary><div class="studio-help-body">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</div></details></div><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="channelMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details></form>
       <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
     </section>
     <section id="tab-publisher" class="tabpage hidden">
@@ -86,6 +88,17 @@
         <p id="resourceReason" class="help" role="status"></p>
         <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
       </article>
+      <article class="cloud-panel">
+        <div class="section-title"><div><h2>Diagnóstico do sistema</h2><p>Fila, armazenamento e serviços deste motor.</p></div></div>
+        <button id="diagnosticsRefresh" class="btn" type="button">Verificar agora</button>
+        <div id="diagnosticsResults" class="resource-metrics"></div>
+        <p id="diagnosticsStatus" class="help" role="status">Consulta somente leitura. Nenhum arquivo será alterado.</p>
+      </article>
+      <article class="cloud-panel">
+        <div class="section-title"><div><h2>Estatísticas por streamer</h2><p>Clipes salvos e suas avaliações neste motor.</p></div></div>
+        <button id="streamerStatsRefresh" class="btn" type="button">Ver estatísticas</button>
+        <div id="streamerStats" class="resource-metrics"></div>
+      </article>
       <article class="cloud-panel gemini-panel">
         <div class="section-title"><div><h2>Gemini gratuito</h2><p>Análise de vídeo opcional. Desativada até você configurar e confirmar o projeto.</p></div><label class="resource-switch"><input id="geminiEnabled" type="checkbox"><span>Usar Gemini</span></label></div>
         <label class="gemini-field">Chave de API <input id="geminiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="Insira ou substitua a chave aqui"></label>
@@ -119,7 +132,6 @@
       <button type="button" data-menu-tab="live"><span class="drawer-icon">▣</span><span>Ao vivo</span><span id="menuLiveCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="clips"><span class="drawer-icon">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="channels"><span class="drawer-icon">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
-      <button type="button" data-menu-tab="publisher"><span class="drawer-icon">↑</span><span>Publicações</span></button>
       <button type="button" data-menu-tab="sent"><span class="drawer-icon">✓</span><span>Enviados</span></button>
       <button type="button" data-menu-tab="cloud"><span class="drawer-icon">☁</span><span>Nuvem</span></button>
     </nav>
@@ -132,10 +144,11 @@
     <div class="clip-player-screen"><video id="clipPlayerVideo" controls playsinline preload="metadata"></video><div id="clipPlayerStatus" class="clip-player-status" role="status"></div></div>
     <div class="clip-player-tools"><div class="clip-player-transport"><button id="clipPlayerBack" type="button" aria-label="Voltar 10 segundos">↶ 10</button><button id="clipPlayerPlay" type="button" aria-label="Reproduzir ou pausar">▶ / ⏸</button><button id="clipPlayerForward" type="button" aria-label="Avançar 10 segundos">10 ↷</button><span id="clipPlayerTime">0:00 / 0:00</span></div>
       <input id="clipPlayerSeek" aria-label="Posição do vídeo" type="range" min="0" max="100" step="0.1" value="0">
-      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button><button id="clipPlayerShare" type="button">Compartilhar MP4</button><button id="clipPlayerDownload" type="button">Baixar MP4</button><button id="clipPlayerDelete" class="danger" type="button">Excluir clipe</button></div>
+      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button><button id="clipPlayerShare" type="button">Compartilhar MP4</button><button id="clipPlayerDownload" type="button">Baixar MP4</button><button id="clipPlayerTools" type="button">Avaliar / reeditar</button><button id="clipPlayerDelete" class="danger" type="button">Excluir clipe</button></div>
     </div>
   </div>
 </section>
-<script src="/app.js?v=2.8.1"></script>
+<div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
+<script src="/app.js?v=2.8.1-creative1"></script>
 </body>
 </html>

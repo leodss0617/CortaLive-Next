@@ -11,7 +11,7 @@ case "${1:-start}" in
       echo "EXPORT_WATCHER_ALREADY_RUNNING"
       exit 0
     fi
-    nohup bash "$0" loop >>"$LOG" 2>&1 </dev/null &
+    nohup bash "$0" loop 8>&- >>"$LOG" 2>&1 </dev/null &
     echo $! > "$PIDFILE"
     echo "EXPORT_WATCHER_STARTED"
     ;;

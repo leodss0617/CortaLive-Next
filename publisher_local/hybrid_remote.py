@@ -88,7 +88,8 @@ class HybridRemoteStore:
         return {"title": title or "Trecho da live", "source_name": source,
                 "source_platform": platform, "transcript": transcript, "score": score, "duration": duration,
                 "source_digest": source_digest, "source_job_id": source_job_id,
-                "sequence_start": sequence_start, "sequence_connection": connection}
+                "sequence_start": sequence_start, "sequence_connection": connection,
+                "capture_accepted": value.get("capture_accepted") is True}
 
     @staticmethod
     def _valid_identity(clip_id, source_digest, revision):
@@ -439,6 +440,7 @@ def register_source_clip(data_dir, clip_id, candidate):
                   "transcript": metadata.get("transcript", ""),
                   "source_name": metadata.get("source_name", ""),
                   "source_platform": "hybrid",
+                  "capture_accepted":int(metadata.get("capture_accepted") is True),
                   "sequence_start": metadata.get("sequence_start"),
                   "sequence_connection": metadata.get("sequence_connection") or None}
         fields = [k for k in values if k in cols]
@@ -471,17 +473,17 @@ def register_source_clip(data_dir, clip_id, candidate):
                 has_submissions=queue.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='zernio_submissions'").fetchone()
                 if has_submissions and queue.db.execute("SELECT 1 FROM zernio_submissions WHERE clip_id=?",(clip_id,)).fetchone():
                     raise ValueError("Clipe híbrido já foi submetido e não pode ser substituído")
-                queue.db.execute("UPDATE clips SET filename=?,digest=?,score=?,duration=?,caption=?,created=?,state='REVIEW',source_name=?,source_platform=? WHERE id=?",
-                    (filename,sha,metadata["score"],metadata["duration"],caption,now,metadata.get("source_name", ""),metadata.get("source_platform", ""),clip_id))
+                queue.db.execute("UPDATE clips SET filename=?,digest=?,score=?,duration=?,caption=?,created=?,state='REVIEW',source_name=?,source_platform=?,capture_accepted=? WHERE id=?",
+                    (filename,sha,metadata["score"],metadata["duration"],caption,now,metadata.get("source_name", ""),metadata.get("source_platform", ""),int(metadata.get("capture_accepted") is True),clip_id))
                 if queue.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_work'").fetchone():
                     queue.db.execute("UPDATE gemini_work SET state='CLEANUP',error_code='REMOTE_REVISION_CHANGED',result_json='' WHERE clip_id=? AND digest<>? AND remote_name<>''",(clip_id,sha))
                     queue.db.execute("DELETE FROM gemini_work WHERE clip_id=? AND digest<>? AND remote_name=''",(clip_id,sha))
                 queue.db.commit()
             else:
                 queue.db.execute("""INSERT OR IGNORE INTO clips
-                    (id,filename,digest,score,duration,caption,created,state,source_name,source_platform)
-                    VALUES(?,?,?,?,?,?,?,'REVIEW',?,?)""",
-                    (clip_id,filename,sha,metadata["score"],metadata["duration"],caption,now,metadata.get("source_name", ""),metadata.get("source_platform", "")))
+                    (id,filename,digest,score,duration,caption,created,state,source_name,source_platform,capture_accepted)
+                    VALUES(?,?,?,?,?,?,?,'REVIEW',?,?,?)""",
+                    (clip_id,filename,sha,metadata["score"],metadata["duration"],caption,now,metadata.get("source_name", ""),metadata.get("source_platform", ""),int(metadata.get("capture_accepted") is True)))
                 queue.db.commit()
                 if not queue.db.execute("SELECT 1 FROM clips WHERE id=?",(clip_id,)).fetchone():
                     raise ValueError("Mídia duplicada em outro clipe VPS")

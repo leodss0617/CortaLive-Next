@@ -100,7 +100,7 @@ class HybridClient:
         if not isinstance(remote_parts,dict):raise HybridTransportError("INVALID_UPLOAD_STATE",False)
         payload={key:metadata[key] for key in
                  ("title","source_name","source_platform","score","duration","transcript",
-                  "source_job_id","sequence_start","sequence_connection") if key in metadata}
+                  "source_job_id","sequence_start","sequence_connection","capture_accepted") if key in metadata}
         payload["source_digest"]=source_digest
         encoded=base64.urlsafe_b64encode(json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()).decode().rstrip("=")
         sent=0

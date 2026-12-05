@@ -6,6 +6,20 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from publisher_local import gemini_api as api
 from publisher_local.queue_local import clip_path, connect_source, digest
 
+def validated_render_title(data,duration,score=0):
+    """Title quality is independent of whether a clip is publishable."""
+    from publisher_local.metadata import generic
+    if not isinstance(data,dict):raise ValueError('Título contextual indisponível')
+    checked=api.validate_analysis(data,duration,data.get('continuity_candidate_ids',()))
+    if not checked or checked['quality_score']<85:raise ValueError('Título contextual sem qualidade suficiente')
+    title=' '.join(checked['titles'][checked['best_title_index']].split())
+    if generic(title,''):raise ValueError('Título contextual genérico')
+    evidence=[e for e in checked['evidence'] if e['confidence']>=.85 and e['text'].strip()]
+    start,end=checked['start_seconds'],checked['end_seconds']; edge=max(.5,(end-start)*.2)
+    if not any(start<=e['start_seconds']<=start+edge for e in evidence) or not any(end-edge<=e['end_seconds']<=end for e in evidence):
+        raise ValueError('Título contextual sem evidência suficiente')
+    return title
+
 VERSION='gemini-video-v1'
 def load_pacific(zoneinfo_factory=ZoneInfo,prefix=None):
     try:return zoneinfo_factory('America/Los_Angeles')
@@ -53,6 +67,7 @@ def init(q):
        error_code TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS gemini_events_clip ON gemini_events(clip_id,digest,version,id);''')
     q.db.execute('CREATE TABLE IF NOT EXISTS gemini_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+    q.db.execute('''CREATE TABLE IF NOT EXISTS gemini_quality_pass(clip_id TEXT NOT NULL,digest TEXT NOT NULL,original_json TEXT NOT NULL,started INTEGER NOT NULL DEFAULT 0,deadline REAL NOT NULL,PRIMARY KEY(clip_id,digest))''')
     from publisher_local.zernio_send import init_submissions
     init_submissions(q.db)
     q.db.commit()
@@ -151,12 +166,50 @@ def _reserve(q,row,cfg,now):
     q.db.commit();return estimate
 
 def _save(q,row,state,now,remote='',retry=0,attempts=None,result='',error='',usage=None,estimate=None):
+    # Preserve a completed first pass if the bounded complementary pass cannot improve it.
+    review=q.db.execute('SELECT original_json FROM gemini_quality_pass WHERE clip_id=? AND digest=?',(row['id'],row['digest'])).fetchone()
+    if review and state in ('CLEANUP','FAILED') and error not in ('CLIP_DELETED','CLIP_ALREADY_SUBMITTED'):
+        try: improved=bool(result and api.usable_for_review(json.loads(result),row['duration'],row['score'],dict(row).get('capture_accepted')==1))
+        except (KeyError,TypeError,ValueError,IndexError):improved=False
+        if not improved:result=review['original_json']
+        if state=='FAILED' and not remote:state='DONE'
     usage=usage or {}; old=q.db.execute('SELECT attempts FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(row['id'],row['digest'],VERSION)).fetchone()
     n=attempts if attempts is not None else (old['attempts'] if old else 0)
     q.db.execute('''INSERT INTO gemini_work(clip_id,digest,version,state,remote_name,retry_at,attempts,updated,result_json,error_code,input_tokens,output_tokens,estimated_tokens)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(clip_id,digest,version) DO UPDATE SET state=excluded.state,remote_name=excluded.remote_name,retry_at=excluded.retry_at,attempts=excluded.attempts,updated=excluded.updated,result_json=excluded.result_json,error_code=excluded.error_code,input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,estimated_tokens=excluded.estimated_tokens''',
       (row['id'],row['digest'],VERSION,state,remote,retry,n,now,result,error,usage.get('promptTokenCount'),usage.get('candidatesTokenCount'),estimate))
     q.db.commit()
+
+def _is_remote_proxy(q,row):
+    path=q.source/'hybrid.sqlite3'
+    if not path.is_file() or path.is_symlink():return False
+    try:
+        with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+            return bool(db.execute("SELECT 1 FROM hybrid_candidates WHERE clip_id=? AND digest=? AND state<>'DELETED'",(row['id'],row['digest'])).fetchone())
+    except sqlite3.Error:return False
+
+
+def schedule_quality_pass(q,row,result,now,remote=''):
+    """One additional inference per remote media digest; retain first result durably."""
+    if not isinstance(result,dict) or api.usable_for_review(result,row['duration'],row['score'],dict(row).get('capture_accepted')==1):return False
+    if not _is_remote_proxy(q,row) or not _current(q,row):return False
+    if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(row['id'],row['digest'])).fetchone():return False
+    with q.db:
+        old=q.db.execute('SELECT state,remote_name FROM gemini_work WHERE clip_id=? AND digest=? AND version=?',(row['id'],row['digest'],VERSION)).fetchone()
+        if not old or old['state'] not in ('GENERATING','DONE') or (old['state']=='GENERATING' and old['remote_name']!=remote) or (old['state']=='DONE' and remote):return False
+        cur=q.db.execute('INSERT OR IGNORE INTO gemini_quality_pass(clip_id,digest,original_json,started,deadline) VALUES(?,?,?,0,?)',(row['id'],row['digest'],json.dumps(result,ensure_ascii=False,separators=(',',':')),now+1800))
+        if not cur.rowcount:return False
+        q.db.execute("UPDATE gemini_work SET state=?,remote_name=?,retry_at=0,updated=?,result_json='',error_code='' WHERE clip_id=? AND digest=? AND version=?",('INFER' if remote else 'PENDING',remote,now,row['id'],row['digest'],VERSION))
+    return True
+
+
+def _expire_quality_pass(q,now):
+    row=q.db.execute("""SELECT c.*,w.remote_name FROM gemini_quality_pass p JOIN clips c ON c.id=p.clip_id AND c.digest=p.digest JOIN gemini_work w ON w.clip_id=c.id AND w.digest=c.digest AND w.version=? WHERE p.deadline<=? AND w.state IN ('PENDING','PROCESSING','INFER','GENERATING','RETRY_WAIT') ORDER BY p.deadline LIMIT 1""",(VERSION,now)).fetchone()
+    if not row:return False
+    if not _current(q,row):_save(q,row,'CLEANUP' if row['remote_name'] else 'CANCELLED',now,remote=row['remote_name'],error='CLIP_DELETED')
+    else:_save(q,row,'CLEANUP' if row['remote_name'] else 'FAILED',now,remote=row['remote_name'],error='QUALITY_REVIEW_TIMEOUT')
+    return True
+
 
 def _current(q,row):
     try:
@@ -240,7 +293,25 @@ def _prompt(row,candidates=()):
     # Candidate context comes only from core.clip_series' same-stream, same-session groups.
     context=json.dumps(list(candidates),ensure_ascii=False,separators=(',',':'))[:3000]
     return PROMPT.format(id=str(row['id'])[:40],duration=float(row['duration']),
-        streamer=str(row['source_name'] or 'não identificado')[:70],candidates=context)
+        streamer=str(row['source_name'] or 'não identificado')[:70],candidates=context) + (
+        "Avalie a história inteira: identifique preparação, acontecimento e desfecho, não apenas o pico de emoção. "
+        "Uma pausa, risada, troca de câmera ou mudança de pessoa falando NÃO significa fim da história. Se o trecho começar no meio de uma explicação sem contexto suficiente, terminar antes da conclusão ou a ação ainda estiver em andamento, sinalize cut_incomplete=true. Use false somente quando houver evidência de início compreensível e desfecho no próprio vídeo; nunca invente um desfecho. "
+        "Uma duração longa por si só não é motivo de rejeição. "
+        " Analise também a composição do vídeo original e o sentido de cada cena. "
+        "Preencha layout_scenes com até oito intervalos contíguos em segundos relativos ao início do arquivo, de pelo menos quatro segundos quando possível. "
+        "reaction: streamer está jogando ou reagindo; é o padrão mesmo quando o jogo fica parado. "
+        "solo: conversa do streamer sem conteúdo relevante concorrente; não confunda uma face no jogo/vídeo com streamer. "
+        "group: duas ou mais pessoas reais na câmera/call do streamer, não personagens ou pessoas no vídeo reagido. "
+        "reaction_large: só reação emocional claramente central e sustentada por imagem e fala. "
+        "content: evento visual central ou ausência de webcam, nunca apenas por movimento alto. "
+        "Em camera informe [x,y,largura,altura] normalizados 0 a 1 da região inteira da webcam/call real, ou [] se não houver região confiável. "
+        "Use a mesma região ao longo de um intervalo estável. Nunca invente localização ou pessoas; se não houver certeza, reduza a confiança. "
+        "Em IRL, câmera móvel, apresentação de roupas/objetos ou conversa presencial, a imagem principal pode ser a própria câmera do streamer, não um react. Se for câmera única, mode=solo, camera=[]; nunca invente uma webcam a partir de parede, espelho ou retrato. Se houver webcam pequena mais a câmera traseira mostrando objetos, mode=content e camera=retângulo real da webcam; dê destaque ao objeto/ambiente no quadro principal. Evite zoom em boca, queixo e orelha. "
+        "Dirija a edição como um editor humano, sem copiar marcas de terceiros. Priorize a câmera real do streamer; retratos, mapas e rostos do conteúdo reagido não são a webcam. "
+        "Nas cenas com alta confiança, effect pode ser none (padrão), closeup (ênfase curta quando fala/reage), monochrome (apenas humor ou drama claramente contextual, não automático), ou object (objeto realmente apresentado pelo streamer na própria câmera). "
+        "No caso object, mode=solo, detail=[x,y,largura,altura] normalizados do objeto visível durante todo o intervalo; nunca invente objeto ou enquadramento. Caso contrário detail=[]. Use no máximo três efeitos separados e preserve a conversa, áudio, tempo e contexto. Não adicione mídia externa, textos ou marcas. "
+        "Em reason dê evidência visual/contextual concreta, não apenas volume. Não use layout_scenes como nota de qualidade ou autorização de publicação."
+    )
 
 def _result_text(response):
     values=[]
@@ -251,6 +322,7 @@ def _result_text(response):
 
 def tick(q,now=None):
     now=time.time() if now is None else now; init(q)
+    if _expire_quality_pass(q,now):return 'GEMINI_REVISAO_ENCERRADA'
     # Cleanup handles persisted before a crash, even when analysis is disabled.
     cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' ORDER BY updated LIMIT 1").fetchone()
     if cleanup:
@@ -280,6 +352,13 @@ def tick(q,now=None):
     rows=q.db.execute("""SELECT * FROM clips c WHERE c.state IN ('REVIEW','READY')
         AND NOT EXISTS(SELECT 1 FROM zernio_submissions s WHERE s.clip_id=c.id)
         ORDER BY c.created,c.id""").fetchall()
+    if (q.source/'worker-only.enabled').is_file():
+        # Only uploaded Termux analysis proxies, not legacy independent VPS clips.
+        from .queue_local import connect_source
+        import contextlib
+        with contextlib.closing(connect_source(q.source)) as source:
+            allowed={r[0] for r in source.execute("SELECT id FROM clips WHERE source_platform='hybrid'")}
+        rows=[row for row in rows if row['id'] in allowed]
     if not rows:return 'GEMINI_SEM_PENDENCIAS'
     if cfg.get('model')=='gemini-2.5-flash-lite':return 'GEMINI_MODELO_LEGADO_DESATIVADO'
     if cfg.get('model') not in api.MODEL_ALLOWLIST:return 'GEMINI_MODELO_INDISPONIVEL'
@@ -358,14 +437,21 @@ def tick(q,now=None):
             if state!='ACTIVE':_save(q,row,'PROCESSING',now,remote=work['remote_name'],retry=now+POLL_SECONDS);return 'GEMINI_AGUARDANDO_VIDEO'
             _save(q,row,'INFER',now,remote=work['remote_name']);return 'GEMINI_VIDEO_PRONTO'
         if work['state']=='INFER':
+            review=q.db.execute('SELECT started FROM gemini_quality_pass WHERE clip_id=? AND digest=?',(row['id'],row['digest'])).fetchone()
+            if review and review['started']:
+                _save(q,row,'CLEANUP',now,remote=work['remote_name'],error='QUALITY_REVIEW_ALREADY_ATTEMPTED');return 'GEMINI_REVISAO_ENCERRADA'
             estimate=_reserve(q,row,cfg,now)
             if not estimate:return 'GEMINI_COTA_LOCAL'
             fileinfo=_run_event(q,row,'FILE_PROCESSING',cfg.get('model'),work['attempts']+1,now,lambda:api.get_file(work['remote_name'],q.home)); uri=fileinfo.get('uri')
+            if review:
+                with q.db:q.db.execute('UPDATE gemini_quality_pass SET started=1 WHERE clip_id=? AND digest=?',(row['id'],row['digest']))
             _save(q,row,'GENERATING',now,remote=work['remote_name'],attempts=work['attempts']+1,estimate=estimate)
             candidates=_sequence_candidates(q,row)
             candidate_ids=[item['id'] for item in candidates]
             generation_event=_begin_event(q,row,'GENERATION',cfg.get('model'),work['attempts']+1,now)
-            try:response=api.generate_content(cfg['model'],uri,_prompt(row,candidates),q.home)
+            prompt=_prompt(row,candidates)
+            if review:prompt+=' Segunda análise independente: reveja todo o vídeo, em especial os primeiros e últimos 20% do trecho sugerido. Registre evidências distintas realmente observadas no começo e no fim, com tempos precisos. Não invente falas nem aumente confiança/notas para passar no filtro. Se o final não estiver sustentado, declare corte incompleto ou incerteza.'
+            try:response=api.generate_content(cfg['model'],uri,prompt,q.home)
             except api.GeminiError as e:
                 _finish_event(q,generation_event,'FAILED',e.code,now);raise
             except (OSError,ValueError,sqlite3.Error):
@@ -379,6 +465,7 @@ def tick(q,now=None):
                 _finish_event(q,generation_event,'FAILED','INVALID_STRUCTURED_RESULT',now)
                 _save(q,row,'CLEANUP',now,remote=work['remote_name'],attempts=work['attempts']+1,error='INVALID_STRUCTURED_RESULT',usage=usage,estimate=estimate);return 'GEMINI_RESPOSTA_INVALIDA'
             _finish_event(q,generation_event,'DONE',now=now)
+            if not review and schedule_quality_pass(q,row,result,now,remote=work['remote_name']):return 'GEMINI_REVISAO_COMPLEMENTAR'
             _save(q,row,'CLEANUP',now,remote=work['remote_name'],attempts=work['attempts']+1,result=json.dumps(result,ensure_ascii=False,separators=(',',':')),usage=usage,estimate=estimate)
             return 'GEMINI_ANALISE_PRONTA'
         return 'GEMINI_AGUARDANDO'

@@ -6,6 +6,17 @@ BASE="$PWD"
 DIR="${CORTALIVE_PUBLISHER_HOME:-$HOME/.cortalive-publisher-local}"
 mkdir -p "$DIR"
 case "$1" in
+ ensure)
+   [[ ! -e "$DIR/context.stop" ]] || exit 0
+   exec 9>"$DIR/context-service.lock"
+   flock -n 9 || exit 0
+   if flock -n "$DIR/context-worker.lock" true; then
+     setsid nice -n 15 python -m publisher_local.context_worker run 9>&- >>"$DIR/context-worker.log" 2>&1 </dev/null &
+     echo $! >"$DIR/context-worker.pid"
+     sleep 2
+     echo CONTEXT_RECOVERY_STARTED
+   fi
+   ;;
  start)
    rm -f "$DIR/context.stop"
    nohup nice -n 15 python -m publisher_local.context_worker run >>"$DIR/context-worker.log" 2>&1 </dev/null &

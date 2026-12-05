@@ -85,7 +85,7 @@ def tick(q,visible_ids):
                     wav=root/'audio.wav'; out=root/'text'
                     wav.unlink(missing_ok=True); out.with_suffix('.txt').unlink(missing_ok=True)
                     print('SMALL — bloco',start//30+1,'clipe',row['id'],flush=True)
-                    guarded_run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','1','-ss',str(start),'-i',str(video),'-t','30','-map','0:a:0','-ac','1','-ar','16000',str(wav)],90,check)
+                    guarded_run(['nice','-n','15','ffmpeg','-nostdin','-v','error','-threads','1','-ss',f"{start:.6f}",'-i',str(video),'-t','30','-map','0:a:0','-ac','1','-ar','16000',str(wav)],90,check)
                     guarded_run(['nice','-n','15',binary,'-m',str(model),'-f',str(wav),'-l','pt','-t','4','-ng','-bs','1','-bo','1','-otxt','-of',str(out)],360,check)
                     piece=usable_fragments(out.with_suffix('.txt').read_text(encoding='utf8'))
                     if piece and piece not in pieces:pieces.append(piece)

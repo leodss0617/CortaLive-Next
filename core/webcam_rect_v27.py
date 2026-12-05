@@ -12,9 +12,9 @@ def _sample(src, start, duration):
     # which may start well after the beginning of a capture segment.
     command = [
         'ffmpeg', '-loglevel', 'error', '-nostdin', '-threads', '2',
-        '-ss', str(start), '-i', str(src), '-an',
+        '-ss', f"{start:.6f}", '-i', str(src), '-an',
         '-vf', f'fps=1/2:round=down,scale={W}:{H}:flags=area,format=gray',
-        '-t', str(min(duration, 10)), '-frames:v', '5',
+        '-t', f"{min(duration, 10):.6f}", '-frames:v', '5',
         '-c:v', 'rawvideo', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1',
     ]
     try:
