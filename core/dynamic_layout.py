@@ -28,6 +28,7 @@ class Scene:
     focus: tuple=()
     effect: str="none"
     detail: tuple=()
+    preserve: bool=False
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -568,7 +569,7 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
         # than a corner-pattern guess. Never override a described real webcam.
         if focus and coverage>=.12 and (single or veto) and (not recovered or (not known and single and coverage>=.40 and outside>=.85)):
             cap.release()
-            return [Scene(0,duration,'solo',focus=focus)]
+            return [Scene(0,duration,'solo',focus=focus,preserve=not single or bool(veto))]
 
 
     deadline=time.monotonic()+85
@@ -673,12 +674,13 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
         if focus and coverage>=.12:
             # A dense face track supplies the continuity missing in sparse scene samples.
             if single_studio or (preference=='layout_solo' and not any(sc.camera for sc in plan)):
-                return [Scene(0,duration,'solo',focus=focus)]
+                return [Scene(0,duration,'solo',focus=focus,preserve=not single_studio or bool(veto))]
         if focus and coverage>=.12:
             # A moving IRL background is not a reason to discard a verified
             # subject track. Preserve it even when the mode remains content.
             plan=[replace(sc,focus=tuple((max(0,t-sc.start),x) for t,x in focus if sc.start<=t<=sc.end))
                   if not sc.camera else sc for sc in plan]
+    plan=[replace(sc,preserve=True) if not sc.camera and sc.mode=='content' else sc for sc in plan]
     # For verified webcam panels, follow its participant within the actual inset.
     # Sparse samples already include its face positions, so no extra decode.
     return plan
@@ -845,8 +847,8 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
             lower=HEIGHT-BAND-upper
             if s.mode=='content':
-                # IRL: the actual scene/objects are more important than a face.
-                g.append(f'[{p}game]'+_fill(720,lower)+f'[{p}bottom]')
+                # Keep the entire scene visible, including objects at the edges.
+                g.append(f'[{p}game]'+_fit(720,lower)+f'[{p}bottom]')
             elif upper==440:
                 # A close source webcam must not be enlarged. Keep all gameplay
                 # pixels and fill the spare panel area with subdued background.
@@ -870,12 +872,17 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 if group_width*w>h*720/(HEIGHT-BAND)*.88:
                     filt=_fit(720,HEIGHT-BAND)
                 else:filt=_tracked_fill(w,h,720,HEIGHT-BAND,((0,center),))
+            elif not s.camera and (s.preserve or s.effect=='object'):
+                # Unsplit IRL footage may contain objects, a moving camera or
+                # native close-ups. Preserve the full source instead of blindly
+                # cropping 16:9 to a narrow portrait and losing the subject.
+                filt=_fit(720,HEIGHT-BAND)
             else:
                 if not focus and s.faces:
                     f=max(s.faces,key=lambda f:f[2]*f[3]);focus=((0,f[0]+f[2]/2),)
                 filt=_tracked_fill(w,h,720,HEIGHT-BAND,focus)
             detail=_object_region(s,w,h,720,HEIGHT-BAND)
-            if detail:filt=_tracked_fill(w,h,720,HEIGHT-BAND,(),detail)
+            if detail and s.camera:filt=_tracked_fill(w,h,720,HEIGHT-BAND,(),detail)
             g.append(f'[{src}]'+filt+_editorial_filter(s,720,HEIGHT-BAND)+f',pad=720:1280:0:0:color=0x0b1a2b[{out}]')
     outputs=''.join(f'[d{i}_out]' for i in range(n))
     g.append(outputs+(f'concat=n={n}:v=1:a=0[pre]' if n>1 else 'null[pre]'))

@@ -812,7 +812,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'dynamic_layout','complete',reason=','.join(sc.mode for sc in scene_plan))
             except InterruptedError:return None
             except Exception as exc:
-                scene_plan=[dynamic_layout.Scene(0,duration,'content')]
+                scene_plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)]
                 _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines:
@@ -897,7 +897,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if result in ('interrupted','cancelled'):return None
             if scene_plan and (result!=0 or check_media(staged)<2):
                 _render_log(jid,'dynamic_layout','encode_fallback')
-                scene_plan=[dynamic_layout.Scene(0,duration,'content')];filters=scene_filters(scene_plan);result=encode(False)
+                scene_plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)];filters=scene_filters(scene_plan);result=encode(False)
             if result in ('interrupted','cancelled'):return None
             if result!=0 or check_media(staged)<2:
                 detail=errorlog.read_text(errors='replace').strip().splitlines()

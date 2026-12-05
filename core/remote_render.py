@@ -238,7 +238,7 @@ def client_config():
 def request(cfg,path,data=None,headers=None):
     h={'Authorization':'Bearer '+cfg['token'],'X-CortaLive-Hybrid-Protocol':'1','X-CortaLive-Media-Consent':'yes'}
     h.update(headers or {})
-    return _opener.open(Request(cfg['endpoint']+path,data=data,headers=h),timeout=45)
+    return _opener.open(Request(cfg['endpoint']+path,data=data,headers=h),timeout=180 if data is not None and hasattr(data,'read') else 45)
 
 def json_request(cfg,path,data=None,headers=None):
     with request(cfg,path,data,headers) as r:
@@ -302,13 +302,32 @@ def offload(engine,task,cfg,progress):
         meta=validated(dict(id=cid,sha256=digest(media),offset=offset,duration=duration,score=score,source_name=source['source_name'],platform=source['source_platform'],camera=camera.get('camera','auto'),context=context))
         route='/api/hybrid/render/'+cid
         progress(2,'Enviando original à VPS')
-        with media.open('rb') as f:
-            s=json_request(cfg,route,f,{'Content-Type':'application/octet-stream','Content-Length':str(media.stat().st_size),'X-CortaLive-Render-Metadata':base64.urlsafe_b64encode(json.dumps(meta,ensure_ascii=False).encode()).decode()})
+        from urllib.error import URLError,HTTPError
+        for attempt in range(3):
+            try:
+                with media.open('rb') as f:
+                    s=json_request(cfg,route,f,{'Content-Type':'application/octet-stream','Content-Length':str(media.stat().st_size),'X-CortaLive-Render-Metadata':base64.urlsafe_b64encode(json.dumps(meta,ensure_ascii=False).encode()).decode()})
+                break
+            except (URLError,TimeoutError,OSError) as exc:
+                if isinstance(exc,HTTPError) and exc.code not in (408,429,500,502,503,504):raise
+                # The request may have reached the server. Check the same ID
+                # before resending, so a timeout never creates a second render.
+                try:
+                    s=json_request(cfg,route)
+                    if s.get('state') in ('RENDERING','DONE'):break
+                except (URLError,TimeoutError,OSError):pass
+                if attempt==2:raise
+                time.sleep(5*(attempt+1))
         media.unlink(missing_ok=True)
         deadline=time.monotonic()+1250
         while s.get('state') in ('UPLOADING','RENDERING') and time.monotonic()<deadline:
             progress(min(95,max(3,int(s.get('progress',0)))),str(s.get('note','Renderizando na VPS'))[:100])
-            time.sleep(3);s=json_request(cfg,route)
+            time.sleep(3)
+            try:s=json_request(cfg,route)
+            except (URLError,TimeoutError,OSError) as exc:
+                if isinstance(exc,HTTPError) and exc.code not in (408,429,500,502,503,504):raise
+                if time.monotonic()>=deadline:raise
+                time.sleep(5);continue
         if s.get('state')!='DONE':
             from .render_queue_v28 import _append_render_event
             code=str(s.get('error_code','REMOTE_NOT_COMPLETE'))
