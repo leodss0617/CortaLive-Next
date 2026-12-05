@@ -666,6 +666,10 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
             mode=choose_mode(fs,cam)
         cleaned.append((t,mode,fs,cam))
     plan=stable_plan(cleaned,duration,max_segments=5)
+    # A verified inset must survive sparse or alternating face detections.
+    # Keep explicit solo/full choices untouched.
+    if recovered and preference=='auto' and not any(sc.camera for sc in plan):
+        plan=[Scene(0,duration,'reaction',(),recovered)]
     from dataclasses import replace
     # Stable full-screen studio conversation: keep the subject even when the
     # face is hidden, and do not switch to letterboxed landscape.
@@ -876,7 +880,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 mid=900
                 g.append(f'[{src}]split=2[{p}context][{p}subject]')
                 g.append(f'[{p}context]'+_fill(720,HEIGHT-BAND)+f',gblur=sigma=30,eq=brightness=-0.22[{p}bg]')
-                if s.effect=='object' and s.detail:
+                if (s.effect=='object' and s.detail) or not focus:
                     # Keep the full image for objects; never zoom into a guessed detail.
                     main=_fit(720,mid)
                 else:
