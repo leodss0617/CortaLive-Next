@@ -669,7 +669,7 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
     # A verified inset must survive sparse or alternating face detections.
     # Keep explicit solo/full choices untouched.
     if recovered and preference=='auto' and not any(sc.camera for sc in plan):
-        plan=[Scene(0,duration,'reaction',(),recovered)]
+        plan=[Scene(0,duration,'reaction',(),recovered,preserve=True)]
     from dataclasses import replace
     # Stable full-screen studio conversation: keep the subject even when the
     # face is hidden, and do not switch to letterboxed landscape.
@@ -828,7 +828,7 @@ def natural_camera_panel(scene,w,h,tw,th):
 
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
-        if scene.mode=='content' or near_camera(scene):return 440
+        if scene.mode=='content' or near_camera(scene) or scene.preserve:return 440
         return {'reaction':778,'group':818,'reaction_large':818}[scene.mode]
     return HEIGHT-BAND
 
@@ -842,7 +842,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{src}]split=2[{p}cam][{p}game]')
             # Keep every participant visible for a group; never crop the lower game.
             positions=tuple((t,f[0]+f[2]/2) for t,f in s.tracks if _inside(f,s.camera))
-            if near_camera(s) or s.mode in ('group','content'):
+            if near_camera(s) or s.mode in ('group','content') or s.preserve:
                 top=natural_camera_panel(s,w,h,720,upper)
             else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
             # Do not add an extra zoom to an inset.
