@@ -158,12 +158,27 @@ def story_continues(segments,timestamp):
     later=quiet_fraction(segments,timestamp+5,timestamp+20)
     return not (around is not None and later is not None and around>=.70 and later>=.75)
 
+def highlight_score(segments,left,right):
+    """Duration-weighted score of recorded blocks; absent data is not evidence."""
+    cursor=0.;covered=weighted=0.
+    for seg in segments:
+        end=cursor+float(seg['dur'])
+        overlap=max(0.,min(right,end)-max(left,cursor))
+        score=seg.get('score')
+        if overlap and isinstance(score,(int,float)) and 0<score<=100:
+            covered+=overlap;weighted+=overlap*score
+        cursor=end
+        if cursor>=right:break
+    return weighted/covered if covered>=max(1.,(right-left)*.8) else None
+
+
 def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None,editorial=False):
     """Audio-guided variable window, with a hard 300s limit per part.
 
     The audio test is not a semantic guarantee. The subsequent Gemini quality
     gate can still reject a candidate that lacks a complete story.
     """
+    automatic=continuation is None and (editorial or resume)
     if continuation is None:continuation=story_continues
     anchor=float(anchor);total=float(total)
     if not 0<=anchor<=total:return None
@@ -205,6 +220,13 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
             around=quiet_fraction(segments,right-2,right+2)
             later=quiet_fraction(segments,right+2,right+6)
             if around is not None and later is not None and around>=.50 and later>=.35:more=False
+        if automatic and more:
+            # Continuous background audio alone does not justify extending a
+            # highlight. Require sustained measured activity past the cut.
+            baseline=highlight_score(segments,max(lo,anchor-10),min(available,anchor+10))
+            following=highlight_score(segments,right,min(available,right+STORY_LOOKAHEAD))
+            threshold=max(80.,(baseline or 85.)-10.)
+            if following is None or following<threshold:more=False
         if not more or right>=limit-.001:break
         right=min(limit,right+STEP)
     if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
