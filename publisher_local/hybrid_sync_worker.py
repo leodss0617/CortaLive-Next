@@ -239,7 +239,7 @@ def recover_failed(q,outbox,client,now):
     """Recover only current events with verified media; retain missing-media history."""
     rows=outbox.db.execute("""SELECT e.* FROM hybrid_current c JOIN hybrid_events e ON c.event_id=e.event_id
         WHERE e.action='ANALYZE' AND e.state IN ('FAILED','UNAVAILABLE')
-        AND e.last_error IN ('FINAL_CLIP_UNAVAILABLE','REMOTE_ANALYSIS_TIMEOUT','REMOTE_SOURCE_UNAVAILABLE')
+        AND e.last_error IN ('FINAL_CLIP_UNAVAILABLE','REMOTE_ANALYSIS_TIMEOUT','REMOTE_SOURCE_UNAVAILABLE','REMOTE_UNAVAILABLE','HTTP_503','HTTP_502','HTTP_504','HTTP_429','HTTP_408')
         AND e.next_attempt<=? AND NOT EXISTS(SELECT 1 FROM hybrid_tombstones t WHERE t.clip_id=e.clip_id)
         ORDER BY e.next_attempt,e.created LIMIT 2""",(now,)).fetchall()
     for raw in rows:
@@ -264,7 +264,7 @@ def recover_failed(q,outbox,client,now):
         if (answer.get('clip_id')==cid and answer.get('digest')==event['digest'] and answer.get('revision')==event['revision'] and answer.get('state') in ('PENDING','ANALYZING','PROCESSING','DONE')):
             # Keep remote media and its exact identity, even if local segments expired.
             # Do not claim completion until a final clip exists.
-            if event['last_error']=='REMOTE_ANALYSIS_TIMEOUT' and event['state']=='FAILED':
+            if event['last_error'] in ('REMOTE_ANALYSIS_TIMEOUT','REMOTE_UNAVAILABLE','HTTP_503','HTTP_502','HTTP_504','HTTP_429','HTTP_408') and event['state']=='FAILED':
                 with outbox.db:
                     outbox.db.execute("UPDATE hybrid_events SET state='SENT',sent_at=?,next_attempt=?,lease_until=0,last_error='',stage='gemini',updated=? WHERE event_id=? AND state='FAILED'",(now,now+30,now,event['event_id']))
             continue
@@ -288,6 +288,14 @@ def sync_once(q, client=None, now=None):
         if not config.get("endpoint") or not config.get("token"):
             return "HYBRID_DISABLED" if config.get("enabled") else "HYBRID_DELETE_CONFIG_REQUIRED"
         client = client or HybridClient(config["endpoint"], config["token"])
+        with outbox.db:
+            outbox.db.execute("""UPDATE hybrid_events
+                SET state='RETRY',next_attempt=?,lease_until=0,failure_attempts=0,updated=?
+                WHERE action='DELETE' AND state='FAILED' AND updated<=?
+                  AND last_error IN ('HTTP_503','HTTP_502','HTTP_504','HTTP_429','HTTP_408','REMOTE_UNAVAILABLE')
+                  AND EXISTS(SELECT 1 FROM hybrid_tombstones t WHERE t.event_id=hybrid_events.event_id)""",
+                (now,now,now-900))
+
         if config.get("enabled") and config.get("media_consent"):
             recover_failed(q,outbox,client,now)
         sent = outbox.due_sent(limit=2, now=now) if config.get("enabled") else []

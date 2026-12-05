@@ -324,7 +324,7 @@ def tick(q,now=None):
     now=time.time() if now is None else now; init(q)
     if _expire_quality_pass(q,now):return 'GEMINI_REVISAO_ENCERRADA'
     # Cleanup handles persisted before a crash, even when analysis is disabled.
-    cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' ORDER BY updated LIMIT 1").fetchone()
+    cleanup=q.db.execute("SELECT * FROM gemini_work WHERE state='CLEANUP' AND retry_at<=? ORDER BY updated LIMIT 1",(now,)).fetchone()
     if cleanup:
         try:
             clip_row={'id':cleanup['clip_id'],'digest':cleanup['digest']}
@@ -340,8 +340,14 @@ def tick(q,now=None):
             delay=_retry_delay(None,max(1,cleanup['attempts'])) if state=='RETRY_WAIT' else 0
             q.db.execute("UPDATE gemini_work SET state=?,remote_name='',retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=?",
                 (state,now+delay,now,cleanup['clip_id'],cleanup['digest'],VERSION)); q.db.commit()
-        except api.GeminiError: return 'GEMINI_LIMPEZA_PENDENTE'
-        return 'GEMINI_LIMPEZA'
+        except api.GeminiError as exc:
+            # Preserve remote identity for cleanup; a failing deletion must not
+            # block unrelated clips or bypass consent/quota checks below.
+            q.db.execute("UPDATE gemini_work SET retry_at=?,updated=? WHERE clip_id=? AND digest=? AND version=? AND state='CLEANUP'",
+                (now+900,now,cleanup['clip_id'],cleanup['digest'],VERSION))
+            q.db.commit()
+            print('GEMINI_LIMPEZA_ADIADA',exc.code,flush=True)
+        else:return 'GEMINI_LIMPEZA'
     try: cfg=api._read_secret(q.home)
     except api.GeminiError:return None
     if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True):return None
