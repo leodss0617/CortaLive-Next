@@ -307,6 +307,20 @@ def sync_once(q, client=None, now=None):
         sent = outbox.due_sent(limit=2, now=now) if config.get("enabled") else []
         for event in sent:
             sent_at=float(event.get("sent_at") or now)
+            # Completed remote analysis is durable while local rendering is pending.
+            # Do not query the remote API or reset its timeout indefinitely.
+            if event.get("stage")=="awaiting_clip":
+                cached=json.loads(event.get("result_json") or "{}")
+                analysis=cached.get("_remote_completed")
+                current=q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(event["clip_id"],)).fetchone()
+                if isinstance(analysis,dict) and current:
+                    if outbox.mark_attempt(event["event_id"],now=now) and outbox.complete_analysis(event["event_id"],event["digest"],event["revision"],analysis,now):
+                        _apply_result(q,event,analysis,now)
+                        return "HYBRID_ANALYSIS_UPDATED"
+                elif isinstance(analysis,dict):
+                    with outbox.db:
+                        outbox.db.execute("UPDATE hybrid_events SET next_attempt=? WHERE event_id=? AND state='SENT'",(now+300,event["event_id"]))
+                continue
             if now-sent_at >= REMOTE_ANALYSIS_TIMEOUT_SECONDS:
                 outbox.fail(event["event_id"], "REMOTE_ANALYSIS_TIMEOUT", now)
                 continue
@@ -340,7 +354,15 @@ def sync_once(q, client=None, now=None):
                     current = q.db.execute("SELECT 1 FROM clips WHERE id=? AND state IN ('REVIEW','READY')",
                                            (event["clip_id"],)).fetchone()
                     if not current:
-                        outbox.defer_sent(event["event_id"], now=now, poll_after=POLL_SECONDS)
+                        manifest=json.loads(event.get("source_manifest_json") or "{}")
+                        files=manifest.get("files",[])
+                        expired=bool(files) and not all(Path(f["path"]).is_file() for f in files) and now-float(event.get("created") or now)>REMOTE_ANALYSIS_TIMEOUT_SECONDS
+                        cache=dict(analysis)
+                        cache["_remote_completed"]=analysis
+                        if early:cache["layout_scenes"]=early
+                        with outbox.db:
+                            outbox.db.execute("""UPDATE hybrid_events SET state=?,stage=?,result_json=?,next_attempt=?,updated=?,lease_until=0,last_error=? WHERE event_id=? AND state='IN_FLIGHT' AND EXISTS(SELECT 1 FROM hybrid_current WHERE event_id=?) AND NOT EXISTS(SELECT 1 FROM hybrid_tombstones WHERE clip_id=?)""",
+                                ("UNAVAILABLE" if expired else "SENT","error" if expired else "awaiting_clip",json.dumps(cache,ensure_ascii=False),now+300,now,"SOURCE_EXPIRED_RESULT_SAVED" if expired else "",event["event_id"],event["event_id"],event["clip_id"]))
                         continue
                     outbox.update_progress(event["event_id"], "gemini", duration_ms=max(0,int((now-float(event.get("sent_at") or now))*1000)), now=now)
                     if outbox.complete_analysis(event["event_id"], event["digest"],
