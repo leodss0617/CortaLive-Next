@@ -10,13 +10,13 @@ import subprocess
 import sys
 import time
 
-ACTIVE=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING")
-STALL_SECONDS=115
-PROGRESS_STALE_SECONDS=35
-END_CONFIRM_SECONDS=30
-PROBE_TIMEOUT=30
+ACTIVE=("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING")
+STALL_SECONDS=45
+PROGRESS_STALE_SECONDS=18
+END_CONFIRM_SECONDS=12
+PROBE_TIMEOUT=12
 def retry_delay(attempt):
-    return min(60,4*(2**min(max(0,attempt-1),4)))
+    return min(25,3*(2**min(max(0,attempt-1),4)))
 
 class EndConfirmation:
     """Require repeated positive evidence, never infer the end from network errors."""
@@ -158,7 +158,11 @@ def run_capture(jid,engine):
     centers=set(range(len(completed)))
     all_seconds=sum(float(x['dur']) for x in completed)
     lastclip=all_seconds if completed else -999
-    failures=0;attempt=0;stopped=False;ended=False
+    failures=0;attempt=0;stopped=False;paused=False;ended=False;storage_limited=False
+    from .disk_guard import minimum_free_space_available
+    try:min_free_gb=float(os.environ.get("CORTALIVE_MIN_FREE_GB","0"))
+    except ValueError:min_free_gb=0
+    def storage_available():return minimum_free_space_available(e.DATA,min_free_gb)
     if completed:
         save_timeline(folder,completed)
         e.logjob(jid,'RECONNECTING','Recuperando captura anterior',segment_count(completed),round(all_seconds,1))
@@ -166,14 +170,14 @@ def run_capture(jid,engine):
     previous_indices=[int(p.name[11:]) for p in folder.glob('connection_*')
                       if p.is_dir() and p.name[11:].isdigit()]
     part_index=max(previous_indices,default=0)
-    def ingest(path):
+    def ingest(path,allow_auto=True):
         nonlocal all_seconds,lastclip
         if str(path) in {x['path'] for x in completed} or not path.exists():return False
         if path.stat().st_size<5000:return False
         score,dur=e.score_segment(path,history)
         if dur<3:return False
         if not math.isfinite(dur):return False
-        completed.append({'path':str(path),'score':score,'dur':dur,'connection':path.parent.name,'received_at':time.time()})
+        completed.append({'path':str(path),'score':score,'dur':dur,'connection':path.parent.name,'received_at':min(time.time(),path.stat().st_mtime)})
         try:save_timeline(folder,completed)
         except Exception:
             completed.pop()
@@ -185,12 +189,12 @@ def run_capture(jid,engine):
         e.render_pending_marks(jid,completed)
         after=len(e.qry('SELECT id FROM marks WHERE job_id=? AND status="done"',(jid,)))
         if after>before:lastclip=all_seconds
-        if len(completed)>=3:
+        if allow_auto and len(completed)>=3:
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip)
         # Preserve pending manual windows and files referenced by a queued render.
         from . import render_queue_v28 as queue
         status=queue.snapshot()
-        busy=(status['current'].get('job_id')==jid or
+        busy=(status['current'].get('job_id')==jid or status.get('remote',{}).get('job_id')==jid or
               any(task.get('job_id')==jid for task in status['tasks']))
         pending=e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(jid,))
         if not busy and not pending:
@@ -200,23 +204,36 @@ def run_capture(jid,engine):
         return True
 
     while True:
-        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+        if not storage_available():
+            storage_limited=True;break
+        control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+        if control['stop']:
             stopped=True;break
+        if control['state']=='PAUSED' or control['pause_requested']:
+            e.logjob(jid,'PAUSED','Monitoramento pausado; segmentos e ID preservados',segment_count(completed),round(all_seconds,1))
+            return
         attempt+=1
         # Before reopening media, honor a confirmed end or a different broadcast.
         # A positive first observation must be confirmed before recording more.
-        evidence=probe_broadcast(job,e,jid) if attempt>1 or completed else None
-        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+        evidence=probe_broadcast(job,e,jid)
+        control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+        if control['stop']:
             stopped=True;break
+        if control['state']=='PAUSED' or control['pause_requested']:
+            e.logjob(jid,'PAUSED','Monitoramento pausado; segmentos e ID preservados',segment_count(completed),round(all_seconds,1))
+            return
         if end_check.observe(evidence,time.monotonic()):
             ended=True;break
         if evidence is not None:
             e.logjob(jid,'RECONNECTING','Confirmando estado da transmissão',
                      segment_count(completed),round(all_seconds,1))
-            deadline=time.monotonic()+min(60,max(5,retry_delay(max(1,failures))))
+            deadline=time.monotonic()+6
             while time.monotonic()<deadline:
-                if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+                control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+                if control['stop']:
                     stopped=True;break
+                if control['state']=='PAUSED' or control['pause_requested']:
+                    paused=True;break
                 time.sleep(1)
             if stopped:break
             continue
@@ -240,9 +257,9 @@ def run_capture(jid,engine):
                 stdin=src.stdout
             else:
                 # Refresh source URL at *every* attempt, important for expiring Kick HLS URLs.
-                network_opts=(['-rw_timeout','45000000','-reconnect','1',
+                network_opts=(['-rw_timeout','20000000','-reconnect','1',
                                '-reconnect_streamed','1','-reconnect_at_eof','1',
-                               '-reconnect_delay_max','6'] if ref.startswith(('http://','https://')) else [])
+                               '-reconnect_delay_max','3'] if ref.startswith(('http://','https://')) else [])
                 inp=network_opts+['-i',ref]
                 stdin=None
             command=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y']+inp+[
@@ -254,8 +271,11 @@ def run_capture(jid,engine):
             if src and src.stdout:src.stdout.close()
             last_bytes=time.monotonic();snapshot=();stale=False
             while True:
-                if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+                control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+                if control['stop']:
                     stopped=True;why='parado pelo usuário';break
+                if control['state']=='PAUSED' or control['pause_requested']:
+                    paused=True;why='pausado pelo usuário';break
                 segments=sorted(part.glob('seg_*.ts'))
                 updated,snapshot=changed_files(segments,snapshot)
                 if updated:
@@ -277,7 +297,9 @@ def run_capture(jid,engine):
                 if src and src.poll() is not None and encoder.poll() is None:
                     # FFmpeg may need a few seconds to flush and close the last segment.
                     why='fonte de vídeo desconectada'
-                    if time.monotonic()-last_bytes>15:break
+                    if time.monotonic()-last_bytes>5:break
+                if not storage_available():
+                    storage_limited=True;why='reserva mínima de espaço em disco atingida';break
                 if time.monotonic()-last_bytes>STALL_SECONDS:
                     why='nenhum dado novo na transmissão'
                     break
@@ -290,7 +312,7 @@ def run_capture(jid,engine):
             if log:log.close()
             for segment in sorted(part.glob('seg_*.ts'),key=segment_order) if created_part else ():
                 try:
-                    if ingest(segment):ingested+=1
+                    if ingest(segment,allow_auto=False):ingested+=1
                 except Exception as exc:
                     with (part/'read_errors.log').open('a',encoding='utf-8') as out:
                         out.write(type(exc).__name__+'\n')
@@ -298,7 +320,13 @@ def run_capture(jid,engine):
                 # Failed attempts must not fill the disk with empty folders/logs.
                 try:shutil.rmtree(part)
                 except OSError:pass
-        if stopped:break
+        if paused:
+            current=e.qry('SELECT state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+            if current and (current['state']=='PAUSED' or current['pause_requested']):
+                e.logjob(jid,'PAUSED','Monitoramento pausado; segmentos e ID preservados',segment_count(completed),round(all_seconds,1))
+                return
+            paused=False
+        if stopped or storage_limited:break
         try:
             (folder/'last-reconnect.log').write_text('Interrupção de captura; nova tentativa automática\n',encoding='utf-8')
         except OSError:pass
@@ -310,24 +338,35 @@ def run_capture(jid,engine):
         e.logjob(jid,'RECONNECTING',
                  'Conexão interrompida. Aguardando e tentando novamente automaticamente',
                  segment_count(completed),round(all_seconds,1))
-        if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+        control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+        if control['stop']:
             stopped=True;break
-        delay=min(60,retry_delay(failures if failures else 1)*random.uniform(0.85,1.15))
+        if control['state']=='PAUSED' or control['pause_requested']:
+            e.logjob(jid,'PAUSED','Monitoramento pausado; segmentos e ID preservados',segment_count(completed),round(all_seconds,1))
+            return
+        delay=min(25,retry_delay(failures if failures else 1)*random.uniform(0.85,1.15))
         end=time.monotonic()+delay
         while time.monotonic()<end:
-            if e.qry('SELECT stop FROM jobs WHERE id=?',(jid,),True)['stop']:
+            control=e.qry('SELECT stop,state,pause_requested FROM jobs WHERE id=?',(jid,),True)
+            if control['stop']:
                 stopped=True;break
+            if control['state']=='PAUSED' or control['pause_requested']:
+                paused=True;break
             time.sleep(1)
         if stopped:break
 
     # Finalize pending marks and high-confidence candidates from any recovered segment.
-    if completed:
+    if completed and not storage_limited:
         try:e.render_pending_marks(jid,completed,final=True)
         except Exception as exc:(folder/'render.log').open('a').write(str(exc)+'\n')
-        if all_seconds>=90 and not e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)):
+        if ended and all_seconds>=45:
+            # Only an already reserved story can finish after confirmed end.
             lastclip=e.render_automatic_candidates(jid,completed,centers,lastclip,final=True)
     count=len(e.qry('SELECT id FROM clips WHERE job_id=?',(jid,)))
-    if stopped:
+    if storage_limited:
+        state='FAILED';message=f'Captura pausada: reserva de espaço em disco atingida • {count} cortes salvos'
+        e.exe('UPDATE channel_streams SET state="ERROR",updated=? WHERE job_id=?',(time.time(),jid))
+    elif stopped:
         state='STOPPED';message=f'Parado por você • {count} cortes salvos'
     elif ended:
         state='DONE';message=f'Transmissão encerrada • {count} cortes salvos'

@@ -1,12 +1,17 @@
 """CortaLive 2.7: marks centered with 45s on each side; optionally expand to 75s per side."""
 from __future__ import annotations
 import re
+from functools import lru_cache
 import subprocess
 from pathlib import Path
 
 BASE_HALF=45
 MAX_HALF=75
 STEP=15
+MAX_STORY_SECONDS=300
+MIN_STORY_SECONDS=90
+STORY_PREROLL=75
+STORY_LOOKAHEAD=25
 
 def window(anchor,total,half=BASE_HALF):
     anchor=max(0.,float(anchor));total=max(0.,float(total))
@@ -30,6 +35,12 @@ def appears_unfinished(segments,timestamp):
     point=segment_at(segments,timestamp-0.1)
     if point is None:return False
     path,local,dur=point
+    try:st=path.stat()
+    except OSError:return False
+    return _audio_boundary(str(path),round(local,3),round(dur,3),st.st_size,st.st_mtime_ns)
+
+@lru_cache(maxsize=512)
+def _audio_boundary(path,local,dur,size,mtime):
     start=max(0.,local-6.)
     length=min(6.,max(0.,dur-start))
     if length<2.:return False
@@ -85,3 +96,147 @@ def clip_slice(segments,anchor,total,half):
         cursor=end
     if not chosen or right-left<5:return None
     return chosen,max(0.,left-first),min(150.,round(right-left,3))
+
+def story_slice(segments,left,right):
+    """Slice closed segments without crossing an interruption."""
+    cursor=0.;chosen=[];first=0.;groups=set()
+    for seg in segments:
+        end=cursor+float(seg['dur'])
+        if end>left and cursor<right:
+            path=Path(seg['path'])
+            if not path.is_file():return None
+            if not chosen:first=cursor
+            chosen.append(path)
+            if seg.get('connection'):groups.add(seg['connection'])
+        cursor=end
+    if not chosen or len(groups)>1 or 'unavailable' in groups or right>cursor+.01:return None
+    return chosen,max(0.,left-first),round(right-left,3)
+
+
+@lru_cache(maxsize=512)
+def _segment_silences(path,duration,size,mtime):
+    """Analyze closed blocks once; timestamps are relative to each block."""
+    cmd=['ffmpeg','-hide_banner','-nostdin','-loglevel','info','-threads','1',
+         '-i',path,'-vn','-af','silencedetect=noise=-34dB:d=1.2','-f','null','-']
+    try:
+        r=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=20)
+        if r.returncode or 'Audio:' not in r.stderr:return None
+        start=None;intervals=[]
+        for kind,value in re.findall(r'silence_(start|end):\s*(-?[\d.]+)',r.stderr):
+            t=max(0.,min(duration,float(value)))
+            if kind=='start':start=t
+            elif start is not None:
+                intervals.append((start,max(start,t)));start=None
+        if start is not None:intervals.append((start,duration))
+        return tuple(intervals)
+    except (OSError,subprocess.TimeoutExpired,ValueError):return None
+
+def quiet_fraction(segments,left,right):
+    if right<=left:return None
+    cursor=0.;covered=quiet=0.;groups=set()
+    for seg in segments:
+        duration=float(seg['dur']);end=cursor+duration
+        if cursor<right and end>left:
+            l=max(left,cursor);r=min(right,end)
+            p=Path(seg['path'])
+            try:st=p.stat()
+            except OSError:return None
+            intervals=_segment_silences(str(p),round(duration,3),st.st_size,st.st_mtime_ns)
+            if intervals is None:return None
+            groups.add(seg.get('connection') or '')
+            covered+=r-l
+            quiet+=sum(max(0.,min(r,cursor+b)-max(l,cursor+a)) for a,b in intervals)
+        cursor=end
+        if cursor>=right:break
+    if len(groups)>1 or 'unavailable' in groups or covered<right-left-.03:return None
+    return min(1.,quiet/max(.001,covered))
+
+def story_continues(segments,timestamp):
+    # A short pause, reaction without speech, missing audio or silence only
+    # before the cut does not establish the end of a story.
+    around=quiet_fraction(segments,timestamp-5,timestamp+5)
+    later=quiet_fraction(segments,timestamp+5,timestamp+20)
+    return not (around is not None and later is not None and around>=.70 and later>=.75)
+
+def highlight_score(segments,left,right):
+    """Duration-weighted score of recorded blocks; absent data is not evidence."""
+    cursor=0.;covered=weighted=0.
+    for seg in segments:
+        end=cursor+float(seg['dur'])
+        overlap=max(0.,min(right,end)-max(left,cursor))
+        score=seg.get('score')
+        if overlap and isinstance(score,(int,float)) and 0<score<=100:
+            covered+=overlap;weighted+=overlap*score
+        cursor=end
+        if cursor>=right:break
+    return weighted/covered if covered>=max(1.,(right-left)*.8) else None
+
+
+def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None,editorial=False):
+    """Conservative context window, with a hard 300s limit per part.
+
+    The audio test is not a semantic guarantee. The subsequent Gemini quality
+    gate can still reject a candidate that lacks a complete story.
+    """
+    automatic=continuation is None and (editorial or resume)
+    if continuation is None:continuation=story_continues
+    anchor=float(anchor);total=float(total)
+    if not 0<=anchor<=total:return None
+    # Limit the window to the contiguous capture group containing the anchor.
+    pos=0.;groups=[]
+    for seg in segments:
+        end=pos+float(seg['dur']);key=seg.get('connection') or ''
+        if groups and groups[-1][2]==key:groups[-1]=(groups[-1][0],end,key)
+        else:groups.append((pos,end,key))
+        pos=end
+    group=next((g for g in groups if g[0]<=anchor<g[1] or anchor==total==g[1]),None)
+    if not group or group[2]=='unavailable':return None
+    lo,hi,_=group
+    left=max(lo,previous_end,anchor if resume else anchor-(12 if editorial else STORY_PREROLL))
+    if left>anchor:return None
+    limit=left+MAX_STORY_SECONDS
+    available=min(total,hi)
+    closed=final or hi<total-.01
+    right=max(left+(60 if resume else (25 if editorial else MIN_STORY_SECONDS)),anchor+(15 if editorial and not resume else 30.))
+    right=min(right,limit)
+    while True:
+        if right>available:
+            if not closed:return None
+            right=available
+            more=False
+            break
+        # Need actual recorded footage after a potential ending. At the
+        # per-part limit, preserve the continuation rather than assume final.
+        if right+STORY_LOOKAHEAD>available:
+            if right>=limit-.001:
+                more=not (closed and right>=available-.01)
+                break
+            if not closed:return None
+            right=min(limit,available)
+            more=right<available-.01
+            break
+        more=bool(continuation(segments,right))
+        if automatic:
+            # Propose a variable context window, not a semantic ending.
+            # Compare sustained activity on both sides, not a single pause.
+            baseline=highlight_score(segments,max(lo,anchor-10),min(available,anchor+10))
+            following=highlight_score(segments,right,min(available,right+25))
+            threshold=max(65.,(baseline or 85.)-20.)
+            elapsed=right-left
+            if not more:
+                # Resume after a pause if there is meaningful activity ahead.
+                more=following is not None and following>=threshold
+            elif elapsed>=75 and following is not None and following<threshold:
+                # Retain a generous tail before proposing the candidate.
+                right=min(limit,available,right+25.)
+                more=False
+            elif elapsed>=120 and following is None:
+                # Missing scores are not evidence of an endless story.
+                right=min(limit,available,right+25.)
+                more=False
+        if not more or right>=limit-.001:break
+        right=min(limit,right+STEP)
+    if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
+    plan=story_slice(segments,left,right)
+    if plan is None:return None
+    return (*plan,left,right,bool(more and right>=limit-.001 and not (closed and right>=available-.01)))

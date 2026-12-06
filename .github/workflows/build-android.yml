@@ -1,6 +1,8 @@
-name: CortaLive Android APK 2.7.5
+name: CortaLive Android APK 2.8.0
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/task-104-render-recovery]
 permissions:
   contents: read
 jobs:
@@ -31,6 +33,6 @@ jobs:
           sha256sum app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: CortaLive-Next-2.7.5-APK
+          name: CortaLive-Next-2.8.0-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

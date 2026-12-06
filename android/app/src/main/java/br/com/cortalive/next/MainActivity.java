@@ -1,6 +1,9 @@
 package br.com.cortalive.next;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
+import android.content.IntentSender;
 import android.os.Bundle;
 import android.os.Build;
 import android.content.Intent;
@@ -19,6 +22,7 @@ import android.content.pm.ActivityInfo;
 import android.widget.FrameLayout;
 import android.webkit.WebSettings;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -39,6 +43,8 @@ import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import android.app.AlertDialog;
 import org.json.JSONArray;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
  private String server="";private String backendName="";private boolean switching=false;private static final String TERMUX="http://127.0.0.1:8766";private WebView web;private LinearLayout root; private View customView; private WebChromeClient.CustomViewCallback fullScreenCallback; private int orientationBefore=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -89,13 +95,18 @@ public class MainActivity extends Activity {
  private String modeName(String choice){
    if("codespaces".equals(choice))return "Codespaces";
    if("pc".equals(choice))return "PC auxiliar";
+   if("vps".equals(choice))return "VPS Ubuntu";
+   if("hybrid".equals(choice))return "Híbrido Termux + VPS";
    return "Termux";
  }
  private String endpoint(String choice){
    if("codespaces".equals(choice))return prefs().getString("codespaces","");
    if("pc".equals(choice))return prefs().getString("pc_address","");
+   if("vps".equals(choice))return prefs().getString("vps_address","");
+   if("hybrid".equals(choice))return TERMUX;
    return TERMUX;
  }
+ private String pairingProfile(){return "hybrid".equals(preferred())?"termux":preferred();}
  private void routeBackend(){
    if(!lockRoute())return;
    final String mode=preferred(), target=endpoint(mode);
@@ -144,21 +155,24 @@ public class MainActivity extends Activity {
    startActivity(new Intent(this,CodespacesActivity.class));
  }
  private void editMotorAddress(String which){
-   final boolean cloud="codespaces".equals(which);
-   final String key=cloud?"codespaces":"pc_address";
+   final boolean cloud="codespaces".equals(which),vps="vps".equals(which);
+   final String key=cloud?"codespaces":(vps?"vps_address":"pc_address");
    final EditText field=addressInput(prefs().getString(key,""),
-        cloud?"https://meu-motor-8766.app.github.dev":"http://192.168.1.5:8766");
+        cloud?"https://meu-motor-8766.app.github.dev":(vps?"https://cortalive.example.com":"http://192.168.1.5:8766"));
    LinearLayout holder=new LinearLayout(this);
    holder.setOrientation(1);holder.setPadding(dp(16),dp(8),dp(16),dp(8));
    holder.addView(field,new LinearLayout.LayoutParams(-1,dp(56)));
-   new AlertDialog.Builder(this).setTitle(cloud?"Endereço do Codespaces":"Endereço do PC")
+   new AlertDialog.Builder(this).setTitle(cloud?"Endereço do Codespaces":(vps?"Endereço do VPS":"Endereço do PC"))
       .setView(holder).setNegativeButton("Cancelar",null)
       .setPositiveButton("Salvar",(d,w)->{
           String value=field.getText().toString().trim().replaceAll("/+$","");
           if(cloud&&!value.isEmpty()&&!(value.startsWith("https://")&&value.endsWith(".app.github.dev"))){
              Toast.makeText(this,"Use endereço HTTPS do Codespaces",Toast.LENGTH_LONG).show();return;
           }
-          if(!cloud&&!value.isEmpty()&&!value.matches("https?://[^/]+(:[0-9]+)?")){
+          if(vps&&!value.isEmpty()&&!value.matches("https://[^/@]+(:[0-9]+)?")){
+             Toast.makeText(this,"O VPS exige um endereço HTTPS sem caminho",Toast.LENGTH_LONG).show();return;
+          }
+          if(!cloud&&!vps&&!value.isEmpty()&&!value.matches("https?://[^/]+(:[0-9]+)?")){
              Toast.makeText(this,"Digite um endereço de PC válido",Toast.LENGTH_LONG).show();return;
           }
           prefs().edit().putString(key,value).apply();
@@ -180,6 +194,21 @@ public class MainActivity extends Activity {
       String address=endpoint(kind);
       if(address==null||address.isEmpty()){
           editMotorAddress(kind);return;
+      }
+      if("hybrid".equals(kind)){
+          StringBuilder active=new StringBuilder();
+          for(String remote:new String[]{"vps","codespaces","pc"}){
+              try{JSONArray urls=new JSONArray(prefs().getString("active_urls_"+remote,"[]"));if(urls.length()>0){
+                  if(active.length()>0)active.append(", ");active.append(modeName(remote)).append(" (").append(urls.length()).append(")");
+              }}catch(Exception ignored){}
+          }
+          if(active.length()>0){
+              new AlertDialog.Builder(this).setTitle("Capturas em outro motor")
+                .setMessage("Há lives lembradas em "+active+". O modo híbrido não transfere nem inicia essas capturas. Encerre-as no motor atual antes de criar a mesma captura no Termux.")
+                .setNegativeButton("Cancelar",null)
+                .setPositiveButton("Abrir híbrido",(d,w)->{prefs().edit().putString("preferred",kind).apply();routeBackend();}).show();
+              return;
+          }
       }
       prefs().edit().putString("preferred",kind).apply();
       routeBackend();
@@ -203,6 +232,7 @@ public class MainActivity extends Activity {
    motorCard(panel,"Termux local","Principal · funciona neste celular","termux");
    motorCard(panel,"GitHub Codespaces","Nuvem · uso sob demanda","codespaces");
    motorCard(panel,"PC auxiliar","Computador autorizado · rede privada","pc");
+   motorCard(panel,"VPS Ubuntu","Servidor independente · HTTPS e chave próprios","vps");
    TextView quick=line("ACESSO RÁPIDO",12,accent);
    quick.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(quick);
    Button open=styledButton("☁ Codespaces dentro do CortaLive",true);
@@ -217,6 +247,10 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams small2=new LinearLayout.LayoutParams(-1,dp(48));
    small2.bottomMargin=dp(8);panel.addView(editPc,small2);
    editPc.setOnClickListener(v->editMotorAddress("pc"));
+   Button editVps=styledButton("Editar endereço do VPS",false);
+   LinearLayout.LayoutParams vpsBox=new LinearLayout.LayoutParams(-1,dp(48));
+   vpsBox.bottomMargin=dp(8);panel.addView(editVps,vpsBox);
+   editVps.setOnClickListener(v->editMotorAddress("vps"));
    Button test=styledButton("Testar conexão selecionada",false);
    LinearLayout.LayoutParams small3=new LinearLayout.LayoutParams(-1,dp(48));
    small3.bottomMargin=dp(8);panel.addView(test,small3);
@@ -228,7 +262,66 @@ public class MainActivity extends Activity {
           ok?"✓ Motor responde normalmente":"Motor indisponível — conferir endereço");});
       },"cortalive-test-connection").start();
    });
-   panel.addView(line("Cada motor tem chave e endereço próprios. O app preserva o pareamento de cada um.",12,0xff8397ac));
+   Button hybrid=styledButton("Configurar análise híbrida",false);
+  LinearLayout.LayoutParams hybridLp=new LinearLayout.LayoutParams(-1,dp(48));
+  hybridLp.bottomMargin=dp(8);panel.addView(hybrid,hybridLp);
+  hybrid.setOnClickListener(v->hybridSetup());
+  panel.addView(line("Cada motor tem chave e endereço próprios. O app preserva o pareamento de cada um.",12,0xff8397ac));
+ }
+ private void hybridSetup(){
+   LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(dp(18),dp(10),dp(18),dp(4));
+   EditText address=addressInput(prefs().getString("vps_address",""),"https://cortalive.example.com");
+   EditText token=new EditText(this);token.setSingleLine(true);token.setTextSize(15);
+   token.setTextColor(Color.WHITE);token.setHintTextColor(0xff8193ad);
+   token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+   token.setText(prefs().getString("key_vps",""));token.setHint("Chave de pareamento da VPS");
+   token.setPadding(dp(12),dp(12),dp(12),dp(12));token.setBackground(surface(0xff081423,0xff36465c,14));
+   CheckBox enabled=new CheckBox(this);enabled.setText("Ativar análise Gemini na VPS");
+   enabled.setTextColor(Color.WHITE);enabled.setChecked(prefs().getBoolean("hybrid_enabled",false));
+   CheckBox consent=new CheckBox(this);consent.setText("Autorizo enviar os clipes selecionados e seus metadados para análise Gemini na VPS.");
+   consent.setTextColor(Color.WHITE);consent.setChecked(prefs().getBoolean("hybrid_media_consent",false));
+   box.addView(line("Termux segue responsável pela captura e renderização. A chave Gemini permanece somente na VPS.",13,0xffa6b5c7));
+   box.addView(address,new LinearLayout.LayoutParams(-1,dp(54)));
+   box.addView(token,new LinearLayout.LayoutParams(-1,dp(54)));
+   box.addView(enabled);box.addView(consent);
+   new AlertDialog.Builder(this).setTitle("Modo híbrido").setView(box)
+     .setNegativeButton("Cancelar",null)
+     .setNeutralButton("Desativar",(d,w)->configureHybridServer(false,false,prefs().getString("vps_address",""),prefs().getString("key_vps","")))
+     .setPositiveButton("Salvar",(d,w)->{
+       String endpoint=address.getText().toString().trim().replaceAll("/+$","");
+       String pairing=token.getText().toString().trim();
+       if(!endpoint.matches("https://[^/@]+(:[0-9]+)?")){
+         Toast.makeText(this,"Informe o endereço HTTPS da VPS.",Toast.LENGTH_LONG).show();return;
+       }
+       if(enabled.isChecked()&&!consent.isChecked()){
+         Toast.makeText(this,"Confirme o consentimento de envio de mídia.",Toast.LENGTH_LONG).show();return;
+       }
+       if(enabled.isChecked()&&pairing.length()<16){
+         Toast.makeText(this,"Informe a chave de pareamento exclusiva da VPS.",Toast.LENGTH_LONG).show();return;
+       }
+       prefs().edit().putString("vps_address",endpoint).putString("key_vps",pairing)
+         .putBoolean("hybrid_enabled",enabled.isChecked()).putBoolean("hybrid_media_consent",consent.isChecked()).apply();
+       configureHybridServer(enabled.isChecked(),consent.isChecked(),endpoint,pairing);
+     }).show();
+ }
+ private void configureHybridServer(boolean enabled,boolean consent,String endpoint,String token){
+   new Thread(()->{
+     HttpURLConnection con=null;
+     try{
+       String cookie=CookieManager.getInstance().getCookie(TERMUX);
+       if(cookie==null||!cookie.contains("cortalive_session"))throw new Exception("Conecte-se ao Termux antes de configurar o modo híbrido.");
+       JSONObject body=new JSONObject();body.put("enabled",enabled);body.put("media_consent",consent);
+       body.put("endpoint",endpoint);body.put("token",token);
+       con=(HttpURLConnection)new URL(TERMUX+"/api/hybrid/config").openConnection();
+       con.setRequestMethod("POST");con.setConnectTimeout(8000);con.setReadTimeout(12000);
+       con.setRequestProperty("Cookie",cookie);con.setRequestProperty("Content-Type","application/json");
+       con.setDoOutput(true);byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);
+       try(OutputStream out=con.getOutputStream()){out.write(bytes);}
+       int code=con.getResponseCode();
+       runOnUiThread(()->Toast.makeText(this,code==200?(enabled?"Modo híbrido configurado.":"Análise híbrida desativada."):"Não foi possível salvar o modo híbrido.",Toast.LENGTH_LONG).show());
+     }catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Conecte-se ao Termux e confira o pareamento da VPS.",Toast.LENGTH_LONG).show());}
+     finally{if(con!=null)con.disconnect();}
+   },"cortalive-hybrid-config").start();
  }
  private void dashboard(){setup();
  web=new WebView(this);web.setBackgroundColor(bg);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -255,10 +348,10 @@ public class MainActivity extends Activity {
  root.addView(web,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1));web.loadUrl(server+"/"); }
  class Bridge {
   @JavascriptInterface public String backendName(){return backendName;}
-  @JavascriptInterface public boolean isFallback(){return "Termux".equals(backendName);}
-  @JavascriptInterface public String rememberedStreams(){return prefs().getString("active_urls","[]");}
+  @JavascriptInterface public boolean isFallback(){return "Termux".equals(backendName)||"Híbrido Termux + VPS".equals(backendName);}
+  @JavascriptInterface public String rememberedStreams(){return prefs().getString("active_urls_"+pairingProfile(),"[]");}
   @JavascriptInterface public void rememberActive(String json){
-    if("Termux".equals(backendName) || json==null||json.length()>4000)return;
+    if(isFallback() || json==null||json.length()>4000)return;
     try{
       JSONArray sources=new JSONArray(json);
       if(sources.length()>3)return;
@@ -269,7 +362,7 @@ public class MainActivity extends Activity {
         String host=link.getHost().toLowerCase();
         if(!(host.endsWith(".youtube.com")||host.equals("youtube.com")||host.equals("youtu.be")||host.endsWith(".twitch.tv")||host.equals("twitch.tv")||host.equals("kick.com")||host.endsWith(".kick.com")||host.equals("tiktok.com")||host.endsWith(".tiktok.com")))return;
       }
-      prefs().edit().putString("active_urls",json).apply();
+      prefs().edit().putString("active_urls_"+pairingProfile(),json).apply();
     }catch(Exception ignored){}
   }
   @JavascriptInterface public void backendUnavailable(){runOnUiThread(()->routeBackend());}
@@ -281,17 +374,18 @@ public class MainActivity extends Activity {
   }
   @JavascriptInterface public void rememberPairing(String key){
      if(key==null||key.length()<16||key.length()>256)return;
-     prefs().edit().putString("key_"+preferred(),key).apply();
+     prefs().edit().putString("key_"+pairingProfile(),key).apply();
   }
   @JavascriptInterface public void shareClip(String id){fetchClip(id,false);}
   @JavascriptInterface public void downloadClip(String id){fetchClip(id,true);}
+  @JavascriptInterface public boolean deleteManagedCopies(String id){return MainActivity.this.deleteManagedCopies(id);}
  }
 
  private void injectSavedPairing(WebView view,String url){
    try{
      Uri u=Uri.parse(url), base=Uri.parse(server);
      if(!u.getHost().equalsIgnoreCase(base.getHost())||u.getPort()!=base.getPort())return;
-     String key=prefs().getString("key_"+preferred(),"");
+     String key=prefs().getString("key_"+pairingProfile(),"");
      if(key.isEmpty())return;
      // JS on the trusted CortaLive page only; no key is exposed in Android UI.
      String js="(function(){var l=document.getElementById('login');"+
@@ -322,6 +416,12 @@ public class MainActivity extends Activity {
       "Nuvem • exige conexão e chave próprias",()->switchPreference("codespaces"),popup);
    addEngineOption(choices,"🖥️ Computador auxiliar",
       "Processamento no PC configurado",()->switchPreference("pc"),popup);
+   addEngineOption(choices,"☁️ VPS Ubuntu",
+      "Servidor independente · HTTPS e chave próprios",()->switchPreference("vps"),popup);
+   addEngineOption(choices,"🔀 Híbrido Termux + VPS",
+      "Captura e render no Termux · análise Gemini na VPS",()->switchPreference("hybrid"),popup);
+   addEngineOption(choices,"Configurar análise híbrida",
+      "Consentimento e pareamento HTTPS separados",()->hybridSetup(),popup);
    choices.addView(line("CONTROLE DA NUVEM",12,accent));
    addEngineOption(choices,"☁ Abrir Codespaces dentro do app","Editor e instâncias dentro do CortaLive",()->openWebCodespaces(),popup);
    addEngineOption(choices,"Ligar Codespaces",
@@ -436,13 +536,96 @@ public class MainActivity extends Activity {
    },"cortalive-codespace-poll").start();
  }
 
+ private void rememberManagedMediaUri(String id,Uri uri){
+  if(Build.VERSION.SDK_INT<29||uri==null||!"media".equals(uri.getAuthority()))return;
+  try{
+   String key="managed_media_"+pairingProfile()+"_"+id;
+   JSONArray values=new JSONArray(prefs().getString(key,"[]"));
+   values.put(uri.toString());
+   prefs().edit().putString(key,values.toString()).apply();
+  }catch(Exception ignored){}
+ }
+ private boolean deleteManagedCopies(String id){
+  if(id==null||!id.matches("[a-f0-9]{32}"))return false;
+  boolean complete=true;
+  File cache=new File(getCacheDir(),id+".mp4");
+  if(cache.exists()&&!cache.delete())complete=false;
+  if(Build.VERSION.SDK_INT>=29){
+   String key="managed_media_"+pairingProfile()+"_"+id;
+   try{
+    JSONArray values=new JSONArray(prefs().getString(key,"[]"));
+    List<Uri> ownedUris=new ArrayList<>();
+    for(int i=0;i<values.length();i++){
+     String raw=values.optString(i,"");Uri uri=Uri.parse(raw);
+     if(!"content".equals(uri.getScheme())||!"media".equals(uri.getAuthority())){complete=false;continue;}
+     try(android.database.Cursor cursor=getContentResolver().query(uri,
+       new String[]{MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){
+       if(cursor!=null&&cursor.moveToFirst()){
+        if(("CortaLive-"+id+".mp4").equals(cursor.getString(0)))ownedUris.add(uri);
+        else complete=false;
+       }
+       // A registered URI already removed by the owner needs no further action.
+     }catch(Exception ignored){complete=false;}
+    }
+    for(Uri uri:ownedUris){
+     try{getContentResolver().delete(uri,null,null);}
+     catch(SecurityException|IllegalArgumentException ex){
+      complete=false;
+      if(Build.VERSION.SDK_INT>=30)requestManagedMediaDelete(id,ownedUris);
+      else if(Build.VERSION.SDK_INT==29&&ex instanceof RecoverableSecurityException)
+       requestManagedMediaDelete(id,(RecoverableSecurityException)ex);
+      break;
+     }
+    }
+    if(complete)prefs().edit().remove(key).apply();
+   }catch(Exception ex){complete=false;}
+  }
+  return complete;
+ }
+ private void requestManagedMediaDelete(String id,RecoverableSecurityException recoverable){
+  if(Build.VERSION.SDK_INT!=29)return;
+  try{
+   prefs().edit().putString("managed_delete_pending",id).apply();
+   runOnUiThread(()->{try{startIntentSenderForResult(recoverable.getUserAction().getActionIntent().getIntentSender(),2701,null,0,0,0);}
+    catch(IntentSender.SendIntentException ex){prefs().edit().remove("managed_delete_pending").apply();}});
+  }catch(Exception ignored){prefs().edit().remove("managed_delete_pending").apply();}
+ }
+ private void requestManagedMediaDelete(String id,List<Uri> uris){
+  if(Build.VERSION.SDK_INT<30||uris.isEmpty())return;
+  try{
+   PendingIntent request=MediaStore.createDeleteRequest(getContentResolver(),uris);
+   prefs().edit().putString("managed_delete_pending",id).apply();
+   runOnUiThread(()->{try{startIntentSenderForResult(request.getIntentSender(),2701,null,0,0,0);}
+    catch(IntentSender.SendIntentException ex){prefs().edit().remove("managed_delete_pending").apply();}});
+  }catch(Exception ignored){prefs().edit().remove("managed_delete_pending").apply();}
+ }
+
  private void fetchClip(String id,boolean download){if(id==null||!id.matches("[a-f0-9]{32}"))return;
   new Thread(()->{HttpURLConnection con=null;try{String path=server+"/api/clips/"+id+"/video";con=(HttpURLConnection)new URL(path).openConnection();con.setConnectTimeout(15000);con.setReadTimeout(60000);con.setRequestProperty("Cookie",CookieManager.getInstance().getCookie(server));if(con.getResponseCode()!=200)throw new Exception("Arquivo não disponível");
     int length=con.getContentLength();if(length>200000000)throw new Exception("Clipe ultrapassa 200 MB");File file=new File(getCacheDir(),id+".mp4");long copied=0;
     try(InputStream in=con.getInputStream();OutputStream out=new java.io.FileOutputStream(file)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1){copied+=n;if(copied>200000000)throw new Exception("Clipe muito grande");out.write(buf,0,n);}}
-    if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
+    if(download){Uri dest;if(Build.VERSION.SDK_INT>=29){ContentValues cv=new ContentValues();cv.put(MediaStore.Downloads.DISPLAY_NAME,"CortaLive-"+id+".mp4");cv.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(dest==null)throw new Exception("Não foi possível abrir Downloads");rememberManagedMediaUri(id,dest);try(InputStream in=new java.io.FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}else{dest=Uri.fromFile(file);}runOnUiThread(()->Toast.makeText(this,"Vídeo salvo em Downloads",Toast.LENGTH_LONG).show());}
     else{Uri content=Uri.parse("content://br.com.cortalive.next.studio271.clips/"+id+".mp4");Intent send=new Intent(Intent.ACTION_SEND);send.setType("video/mp4");send.putExtra(Intent.EXTRA_STREAM,content);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);runOnUiThread(()->startActivity(Intent.createChooser(send,"Compartilhar clipe")));}
   }catch(Exception ex){runOnUiThread(()->Toast.makeText(this,"Erro: "+ex.getMessage(),Toast.LENGTH_LONG).show());}finally{if(con!=null)con.disconnect();}}).start();
+ }
+ @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+  super.onActivityResult(requestCode,resultCode,data);
+  if(requestCode==2701){
+   String id=prefs().getString("managed_delete_pending","");
+   prefs().edit().remove("managed_delete_pending").apply();
+   if(resultCode==Activity.RESULT_OK&&id.matches("[a-f0-9]{32}")){
+    if(Build.VERSION.SDK_INT==29){
+     boolean removed=deleteManagedCopies(id);
+     Toast.makeText(this,removed?"Cópia gerenciada excluída":"O Android ainda não confirmou todas as exclusões",Toast.LENGTH_LONG).show();
+    }else{
+     String key="managed_media_"+pairingProfile()+"_"+id;
+     prefs().edit().remove(key).apply();
+     File cache=new File(getCacheDir(),id+".mp4");if(cache.exists())cache.delete();
+     Toast.makeText(this,"Exclusão autorizada pelo Android",Toast.LENGTH_LONG).show();
+    }
+   }
+   return;
+  }
  }
  @Override public void onBackPressed(){
  if(customView!=null){web.getWebChromeClient().onHideCustomView();return;}

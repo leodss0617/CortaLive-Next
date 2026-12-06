@@ -10,7 +10,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-ACTIVE_JOBS = ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING')
+ACTIVE_JOBS = ('QUEUED','CONNECTING','CAPTURING','RECONNECTING','ANALYZING','RENDERING','PAUSING')
 
 PLATFORMS = {'kick.com': 'kick', 'twitch.tv': 'twitch', 'youtube.com': 'youtube',
              'youtu.be': 'youtube', 'tiktok.com': 'tiktok'}
@@ -119,6 +119,8 @@ def ensure_schema(conn):
       UNIQUE(channel_id,stream_id));
     CREATE INDEX IF NOT EXISTS channel_stream_job_idx ON channel_streams(job_id);
     ''')
+    channel_columns={r[1] for r in conn.execute('PRAGMA table_info(channels)')}
+    if 'min_score' not in channel_columns:conn.execute('ALTER TABLE channels ADD COLUMN min_score INTEGER NOT NULL DEFAULT 86')
     clip_columns = {r[1] for r in conn.execute('PRAGMA table_info(clips)')}
     for name, declaration in (
         ('source_channel_id', "TEXT NOT NULL DEFAULT ''"),
@@ -162,7 +164,14 @@ class YtDlpProvider:
             return ydl.extract_info(url, download=False)
 
     def resolve(self, url, platform, handle):
-        info = self._extract(url)
+        try:
+            info = self._extract(url)
+        except Exception as exc:
+            classification = classify_extractor_error(exc, platform, handle)
+            if classification['kind'] == 'offline' and platform == 'kick':
+                # Kick confirms the handle exists, but has no active broadcast.
+                return {'channel_key': platform + ':' + handle.casefold(), 'name': handle[:120], 'url': url}
+            raise RuntimeError(classification['message'] or 'Não foi possível verificar este canal.') from exc
         if not isinstance(info, dict):
             raise RuntimeError('A plataforma não retornou dados de canal')
         ident = str(info.get('channel_id') or info.get('uploader_id') or handle).strip()
@@ -205,7 +214,8 @@ class ChannelMonitor:
     def _dict(self, row):
         return dict(row) if row else None
 
-    def add(self, url, display_name=None, poll_interval=180):
+    def add(self, url, display_name=None, poll_interval=180, min_score=86):
+        if type(min_score) is not int or not 0<=min_score<=100:raise ValueError('Escolha uma nota inteira entre 0 e 100')
         parsed = parse_channel_url(url)
         if not isinstance(poll_interval, int) or not 60 <= poll_interval <= 1800:
             raise ValueError('Intervalo de verificação deve ser entre 60 e 1800 segundos')
@@ -217,8 +227,8 @@ class ChannelMonitor:
         now = time.time()
         cid = uuid.uuid4().hex
         try:
-            self.conn.execute('INSERT INTO channels(id,platform,channel_key,handle,url,display_name,enabled,state,poll_interval,next_poll,created,updated) VALUES(?,?,?,?,?,?,1,\'WAITING\',?,?,?,?)',
-                              (cid, parsed['platform'], channel_key, parsed['handle'], parsed['url'], name, poll_interval, now, now, now))
+            self.conn.execute('INSERT INTO channels(id,platform,channel_key,handle,url,display_name,enabled,state,poll_interval,next_poll,created,updated,min_score) VALUES(?,?,?,?,?,?,1,\'WAITING\',?,?,?,?,?)',
+                              (cid, parsed['platform'], channel_key, parsed['handle'], parsed['url'], name, poll_interval, now, now, now,min_score))
             self.conn.commit()
         except sqlite3.IntegrityError:
             self.conn.rollback()
@@ -237,7 +247,7 @@ class ChannelMonitor:
                     raise RuntimeError('Provedor retornou estado inválido')
                 if not result['online']:
                     self.conn.execute("UPDATE channels SET state='WAITING',last_checked=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                      (now, now + channel['poll_interval'] + random.uniform(0,channel['poll_interval']*.15), now, channel_id))
                     self.conn.commit()
                     return {'state': 'WAITING'}
                 sid = str(result.get('stream_id') or '').strip()
@@ -249,6 +259,9 @@ class ChannelMonitor:
                     job = self.conn.execute('SELECT state,stop FROM jobs WHERE id=?', (row['job_id'],)).fetchone() if row['job_id'] else None
                     if row['manual_stop']:
                         state = 'LIVE'
+                    elif row['state']=='DONE' and job and job['state']=='DONE':
+                        # A confirmed ended broadcast is never reopened under the same ID.
+                        state='WAITING'
                     elif (row['state'] in ('PAUSED','ERROR') or
                           (job and not job['stop'] and job['state'] in ('DONE','FAILED')) or
                           (row['job_id'] and not job)):
@@ -268,7 +281,7 @@ class ChannelMonitor:
                     else:
                         state = job['state'] if job else row['state']
                     self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (state, now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                      (state, now, now, now + min(60,channel['poll_interval']) + random.uniform(0,5), now, channel_id))
                     self.conn.commit()
                     return {'state': state, 'stream_id': sid, 'duplicate': True}
                 # A different broadcast may appear while the old worker is reconnecting.
@@ -279,7 +292,7 @@ class ChannelMonitor:
                     "ORDER BY cs.detected_at DESC LIMIT 1",(channel_id,)).fetchone()
                 if active:
                     self.conn.execute("UPDATE channels SET state=?,last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                      (active['state'],now,now,now+60,now,channel_id))
+                                      (active['state'],now,now,now+15,now,channel_id))
                     self.conn.commit()
                     return {'state':active['state'],'stream_id':sid,'deferred':True}
                 payload = {'channel_id': channel_id, 'channel_key': channel['channel_key'],
@@ -291,7 +304,7 @@ class ChannelMonitor:
                 self.conn.execute('INSERT INTO channel_streams(id,channel_id,channel_key,channel_name,platform,channel_url,stream_id,title,started_at,detected_at,state,updated) VALUES(?,?,?,?,?,?,?,?,?,?,\'QUEUED\',?)',
                                   (stream_pk, channel_id, channel['channel_key'], channel['display_name'], channel['platform'], channel['url'], sid, payload['title'], payload['started_at'], now, now))
                 self.conn.execute("UPDATE channels SET state='QUEUED',last_checked=?,last_live_at=?,next_poll=?,error='',failures=0,updated=? WHERE id=?",
-                                  (now, now, now + channel['poll_interval'] + __import__('random').uniform(0, channel['poll_interval'] * 0.15), now, channel_id))
+                                  (now, now, now + min(60,channel['poll_interval']) + random.uniform(0,5), now, channel_id))
                 self.conn.commit()
                 try:
                     job_id = self.enqueue(payload)
@@ -310,8 +323,8 @@ class ChannelMonitor:
                 failures = min(12, int(row['failures'] if row else 0) + 1)
                 classification = classify_extractor_error(exc, channel['platform'], channel['handle'])
                 if classification['kind'] == 'transient':
-                    base_delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
-                    delay = min(1800, max(60, int(base_delay * random.uniform(0.85, 1.15))))
+                    base_delay = min(120, 15 * (2 ** min(failures - 1, 4)))
+                    delay = min(120, max(12, int(base_delay * random.uniform(0.85, 1.15))))
                     state = 'RECONNECTING'
                     message = 'Verificando conexão. Nova tentativa automática'
                 else:

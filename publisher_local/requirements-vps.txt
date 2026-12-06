@@ -1,0 +1,8 @@
+streamlink==8.6.3
+yt-dlp==2026.10.26
+tzdata==2026.6
+faster-whisper==1.2.1
+av==17.0.0
+ctranslate2==4.8.4
+onnxruntime==1.24.4
+tokenizers==0.22.2

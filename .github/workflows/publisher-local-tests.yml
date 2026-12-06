@@ -1,0 +1,22 @@
+name: Publisher Local offline tests
+on:
+  push:
+    branches: [publisher-local-free, codex/task-104-render-recovery, codex/hybrid-resilience-113]
+    paths: ['publisher_local/**', 'core/engine.py', 'tests/test_hybrid_remote_api.py', 'tests/test_ui_manual_pause.py', '.github/workflows/publisher-local-tests.yml']
+  pull_request:
+    paths: ['publisher_local/**', 'core/engine.py', 'tests/test_hybrid_remote_api.py', 'tests/test_ui_manual_pause.py', '.github/workflows/publisher-local-tests.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest publisher_local.test_queue publisher_local.test_background publisher_local.test_ui_api publisher_local.test_clip_series publisher_local.test_local_writer publisher_local.test_refine_audio publisher_local.test_hybrid_sync publisher_local.test_hybrid_remote publisher_local.test_hybrid_client publisher_local.test_hybrid_sync_worker publisher_local.test_hybrid_resilience tests.test_ui_manual_pause -v
+      - run: bash -n publisher_local/service.sh && bash -n publisher_local/boot.sh
+      - run: python -m py_compile core/engine.py publisher_local/ui_api.py
+      - run: node --check web/app.js

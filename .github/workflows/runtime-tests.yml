@@ -1,7 +1,7 @@
 name: Runtime validation
 on:
   push:
-    branches: ['chatgpt/reconnect-continuous-29']
+    branches: ['chatgpt/reconnect-continuous-29', 'codex/task-104-render-recovery', 'codex/hybrid-resilience-113', 'codex/hybrid-resilience-fix-20261201']
   pull_request:
     branches: [main]
 permissions:
@@ -27,3 +27,4 @@ jobs:
           python -m compileall -q core scripts tests
           node --check web/app.js
           python -m unittest discover -s tests -v
+          python -m unittest publisher_local.test_hybrid_sync publisher_local.test_hybrid_remote publisher_local.test_hybrid_client publisher_local.test_hybrid_sync_worker publisher_local.test_hybrid_resilience tests.test_hybrid_remote_api tests.test_ui_manual_pause -v

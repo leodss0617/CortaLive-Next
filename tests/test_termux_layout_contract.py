@@ -21,8 +21,7 @@ class ReactionLayoutTests(unittest.TestCase):
             with self.subTest(side=side, box=box):
                 graph = self.graph(side, *box)
                 self.assertIn('scale=720:486:', graph)
-                self.assertIn('scale=-2:154:', graph)
-                self.assertIn('pad=720:154:(ow-iw)/2:0', graph)
+                self.assertIn('crop=132:52:24:18', graph)
                 self.assertIn('force_original_aspect_ratio=decrease:flags=lanczos', graph)
                 self.assertIn('pad=720:640:', graph)
                 self.assertIn('pad=720:640:', graph)

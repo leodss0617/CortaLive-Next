@@ -53,6 +53,16 @@ class MobileDrawerClipCardTests(unittest.TestCase):
         self.assertNotIn('.clip .clip-meta{grid-area:metadata', css)
         self.assertIn('grid-template-areas:"preview info"', css)
 
+    def test_gemini_progress_shows_stage_metrics_without_removing_review_action(self):
+        script = (ROOT / 'web/app.js').read_text()
+        progress = script.split('function pubProgress', 1)[1].split('let pubLoading', 1)[0]
+        for field in ('gemini_ready', 'gemini_model', 'gemini_stage', 'gemini_metrics', 'gemini_elapsed', 'gemini_error'):
+            self.assertIn(field, progress)
+        self.assertIn('Revisar e agendar', script)
+        css = (ROOT / 'web/style.css').read_text()
+        self.assertIn('.gemini-progress-meta', css)
+        self.assertIn('overflow-wrap:anywhere', css)
+
     def test_removed_live_counter_cannot_abort_successful_api_render(self):
         script = (ROOT / 'web/app.js').read_text()
         self.assertNotIn("by('liveCount')", script)

@@ -171,7 +171,7 @@ def _adaptive_crop_positions(source,camera,source_w,source_h,crop_width,start=0)
     rw,rh=320,180
     try:
         proc=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin',
-            '-ss',str(max(0,float(start))),'-i',str(source),'-vf',f'fps=1/2,scale={rw}:{rh},format=gray',
+            '-ss',f"{max(0,float(start)):.6f}",'-i',str(source),'-vf',f'fps=1/2,scale={rw}:{rh},format=gray',
             '-frames:v','90','-f','rawvideo','pipe:1'],capture_output=True,timeout=50)
         if proc.returncode:
             return [(0,(source_w-crop_width)//2)]
@@ -401,7 +401,7 @@ def _reaction_content_panel(src,name,w,h):
 
 
 def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=False,
-                 layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None):
+                 layout_mode='auto',focus_tracks=None,duration=30,start=0,face_track=None,brand_title=None):
     w,h=video_size(source)
     width=1080 if int(width)>=1080 else 720 if int(width)>=720 else 540
     height=width*16//9
@@ -455,9 +455,19 @@ def filter_graph(source,camera=None,width=720,with_logo=False,with_subtitles=Fal
                f'pad={width}:{lower}:(ow-iw)/2:(oh-ih)/2:color=0x101010,'
                f'format=yuv420p[bottom];')
         if brand_strip:
-            graph+=(f'movie=brand_strip.png,scale=-2:{band}:flags=lanczos,setsar=1,'
-                    f'format=yuv444p,pad={width}:{band}:(ow-iw)/2:0:color=0x1e4862,'
-                    f'format=yuv420p[brandstrip];')
+            graph+=(f'color=c=0x0b1a2b:s={width}x{band}:r=24,format=yuv444p[brandbase];'
+                    'movie=brand_strip.png,crop=132:52:24:18,scale=42:17:flags=lanczos,format=rgba[kick];'
+                    '[brandbase][kick]overlay=14:68:format=auto[brand1];'
+                    'movie=brand_strip.png,crop=60:63:30:92,scale=36:38:flags=lanczos,format=rgba[tiktok];'
+                    '[brand1][tiktok]overlay=66:58:format=auto[brand2];'
+                    'movie=brand_strip.png,crop=60:68:30:150,scale=36:41:flags=lanczos,format=rgba[twitch];'
+                    '[brand2][twitch]overlay=116:56:format=auto[brand3];'
+                    'movie=logo.png,format=rgba,scale=110:110:flags=lanczos[brandlogo];'
+                    '[brand3][brandlogo]overlay=590:22:format=auto[brand4];')
+            if brand_title:
+                graph+=f'[brand4]ass={brand_title}[brandstrip];'
+            else:
+                graph+='[brand4]null[brandstrip];'
         else:
             graph+=(f'color=c=0x101010:s={width}x{band}:r=24,format=yuv420p[brandstrip];')
         graph+='[top][brandstrip][bottom]vstack=inputs=3[pre]'

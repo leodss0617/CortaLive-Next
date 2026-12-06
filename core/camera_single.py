@@ -360,6 +360,13 @@ def crop_x_expression(track):
     points = [(max(0.0, float(t)), min(1.0, max(0.0, float(center))))
               for t, center in track]
     points.sort(key=lambda item: item[0])
+    # FFmpeg's expression parser rejects deeply nested if() chains. Keep both
+    # endpoints and uniformly sample long tracks below its practical limit.
+    max_expression_points = 64
+    if len(points) > max_expression_points:
+        last = len(points) - 1
+        points = [points[round(index * last / (max_expression_points - 1))]
+                  for index in range(max_expression_points)]
     expression = f"{points[-1][1]:.6f}*iw-ow/2"
     for index in range(len(points) - 2, -1, -1):
         t0, c0 = points[index]
