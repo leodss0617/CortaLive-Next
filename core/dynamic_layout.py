@@ -460,8 +460,8 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         for x in (.004,1-w-.004):
             for y in (.004,1-h-.004):candidates.append((x,y,w,h))
     stack=np.stack(frames).astype('float32')
-    dx=np.median(np.abs(np.diff(stack,axis=2)),axis=0)
-    dy=np.median(np.abs(np.diff(stack,axis=1)),axis=0)
+    dx=np.percentile(np.abs(np.diff(stack,axis=2)),65,axis=0)
+    dy=np.percentile(np.abs(np.diff(stack,axis=1)),65,axis=0)
     def refine(c):
         x,y,w,h=c;x0,y0=round(x*640),round(y*360);x1,y1=round((x+w)*640),round((y+h)*360)
         # Border coordinates can be off by 10-20 px in a Gemini/legacy proposal.
@@ -520,7 +520,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
             edges+=int(_edge_present(f,c))
         # Strong persistent rectangular borders allow a profile/occlusion
         # case with two detections; weak geometry needs repeated evidence.
-        if len(hits)<max(3,math.ceil(len(frames)*.57)) or edges<2:continue
+        if edges<2 or (len(hits)<max(3,math.ceil(len(frames)*.57)) and not (len(hits)>=2 and edges>=4 and strength>=11)):continue
         # A static map/HUD must not count as a camera. Genuine webcam pixels change.
         crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
         movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
@@ -625,7 +625,7 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
             else:misses+=1
             # A persistent detected webcam rectangle can survive short facial occlusion.
             if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
-            if not cam and scene_recovered and (_edge_present(gray,scene_recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'] and same_camera(scene_recovered,hint['camera']))):cam=scene_recovered
+            if not cam and scene_recovered and (recovered or _edge_present(gray,scene_recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'] and same_camera(scene_recovered,hint['camera']))):cam=scene_recovered
 
             # Prominent faces or faces inside confirmed webcam rectangles only.
             faces=tuple(f for f in faces if _inside(f,cam)) if cam else ()
@@ -882,7 +882,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 g.append(f'[{p}context]'+_fill(720,HEIGHT-BAND)+f',gblur=sigma=30,eq=brightness=-0.22[{p}bg]')
                 if s.preserve or (s.effect=='object' and s.detail) or not focus:
                     # Keep the full image for objects; never zoom into a guessed detail.
-                    main=_fit(720,mid)
+                    main=f'scale=720:{mid}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,setsar=1,format=yuv420p'
                 else:
                     main=_tracked_fill(w,h,720,mid,focus)
                 g.append(f'[{p}subject]'+main+f'[{p}fg]')
