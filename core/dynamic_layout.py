@@ -122,6 +122,21 @@ def _inside(face,cam):
     a,b,c,d=cam
     return a<=x+w/2<=a+c and b<=y+h/2<=b+d
 
+def frame_webcam_visible(gray,camera,hint):
+    if not camera:return False
+    return _edge_present(gray,camera) or bool(
+        hint and hint['mode'] in ('reaction','reaction_large','group','content')
+        and hint['confidence']>=.90 and hint.get('camera') and same_camera(camera,hint['camera'])
+    )
+
+
+def prominent_full_frame_faces(faces,camera):
+    # A cut to a larger, central presenter must not be overridden by a
+    # smaller portrait inside the coordinates of the previous scene's inset.
+    return tuple(f for f in faces if f[2]>=.14 and f[3]>=.23
+                 and .18<=f[0]+f[2]/2<=.82 and (not camera or not _inside(f,camera)))
+
+
 def choose_mode(faces,camera,inside_motion=0.,outside_motion=0.,speech=False,impact=False):
     # A confirmed camera with content always outranks incidental game faces.
     if camera:
@@ -631,6 +646,13 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
                     f=(x+u/ratio/w,y+v/ratio/h,fw/ratio/w,fh/ratio/h)
                     if not any(abs(f[0]+f[2]/2-g[0]-g[2]/2)<.045 and abs(f[1]+f[3]/2-g[1]-g[3]/2)<.055 for g in faces):faces.append(f)
             faces.sort(key=lambda f:f[0]+f[2]/2)
+            full_faces=prominent_full_frame_faces(faces,scene_recovered)
+            full_switch=(preference in ('auto','layout_solo') and bool(scene_recovered and full_faces)
+                         and not any(frame_webcam_visible(gray,c,hint) for c in candidates))
+            if full_switch:
+                candidates=[]
+                scene_recovered=()
+                last_cam=();misses=0
             cam=max((c for c in candidates if any(_inside(f,c) for f in faces)),key=lambda c:(sum(_inside(f,c) for f in faces),c==last_cam),default=())
             # If two separate validated camera rectangles contain real faces,
             # preserve the original group region instead of isolated guessed faces.
@@ -650,10 +672,10 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
             else:misses+=1
             # A persistent detected webcam rectangle can survive short facial occlusion.
             if not cam and len(candidates)==1 and _edge_present(gray,candidates[0]) and not any(f[2]>=.22 for f in faces):cam=candidates[0]
-            if not cam and scene_recovered and (recovered or _edge_present(gray,scene_recovered) or (hint and hint['mode'] in ('reaction','group','reaction_large','content') and hint['camera'] and same_camera(scene_recovered,hint['camera']))):cam=scene_recovered
+            if not cam and frame_webcam_visible(gray,scene_recovered,hint):cam=scene_recovered
 
             # Prominent faces or faces inside confirmed webcam rectangles only.
-            faces=tuple(f for f in faces if _inside(f,cam)) if cam else ()
+            faces=tuple(f for f in faces if _inside(f,cam)) if cam else (full_faces if full_switch else ())
             # Without a validated webcam, only the temporal full-scene track
             # can establish a subject. Never zoom into a single raw face hit.
             if w<h*0.76:cam=()

@@ -28,6 +28,16 @@ class IntelligentRuntimeTests(unittest.TestCase):
         unchanged=dynamic_layout.stable_plan(samples[:2],16,scene_cuts=[2,7,13])
         self.assertEqual([(x.start,x.end) for x in unchanged],[(0,16)])
 
+    def test_global_webcam_does_not_override_a_confirmed_full_frame_switch(self):
+        cam=(.75,.14,.25,.27)
+        face=(.43,.29,.18,.30)
+        with patch.object(dynamic_layout,'_edge_present',return_value=False):
+            self.assertFalse(dynamic_layout.frame_webcam_visible(None,cam,None))
+        with patch.object(dynamic_layout,'_edge_present',return_value=True):
+            self.assertTrue(dynamic_layout.frame_webcam_visible(None,cam,None))
+        self.assertEqual(dynamic_layout.prominent_full_frame_faces([face],cam), (face,))
+        self.assertFalse(dynamic_layout.prominent_full_frame_faces([(.83,.20,.06,.10)],cam))
+
     def test_termux_whisper_fallback_preserves_portuguese_timestamps(self):
         with patch.dict(sys.modules, {'faster_whisper': None}), patch.object(
             engine, '_transcribe_local', create=True, return_value=[(0.2, 1.1, 'Agora deu certo')]) as local:

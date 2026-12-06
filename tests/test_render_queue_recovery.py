@@ -70,13 +70,15 @@ class RenderQueueRecoveryTests(unittest.TestCase):
                 def qry(self,*args,**kwargs):return []
                 def exe(self,*args,**kwargs):return 1
             observed=[]
+            def observe(*args):
+                observed.append(args)
+                self.assertEqual(queue.snapshot()['tasks'],[], 'render became visible before source registration')
             old_heap,old_keys=list(queue._heap),set(queue._keys)
             with queue._condition:queue._heap.clear();queue._keys.clear()
             try:
-                with patch.object(queue,'_enqueue_hybrid_source',side_effect=lambda *args:observed.append(args)), \
+                with patch.object(queue,'_enqueue_hybrid_source',side_effect=observe), \
                      patch.object(queue,'_persist_auto_candidate'), \
-                     patch('core.context_v27.planned_half',return_value=60), \
-                     patch('core.context_v27.clip_slice',return_value=((source,),10,90)):
+                     patch('core.context_v27.plan_story',return_value=((source,),10,90,10,100,False)):
                     queue._engine=Engine()
                     queue.schedule('job-source',[{'path':str(source),'dur':100,'score':95}],set(),-999)
                 self.assertEqual(len(observed),1)

@@ -251,13 +251,21 @@ def manual_pending():
     with _guard:
         return any(task[2][0]=='manual' for task in _heap)
 
-def _enqueue(priority,key,task):
+def _enqueue(priority,key,task,before_ready=None):
     if task[0]=='auto' and _engine is not None and getattr(_engine,'DATA',None) is not None:
         from publisher_local.export_registry import clip_deleted
         if clip_deleted(_engine.DATA,task[2]):return False
     with _condition:
         if key in _keys:return False
         _keys.add(key)
+    try:
+        # Reserve the ID, but do I/O outside the queue lock. Workers only
+        # discover the candidate after its backlog and analysis source exist.
+        if before_ready is not None:before_ready()
+    except BaseException:
+        with _condition:_keys.discard(key)
+        raise
+    with _condition:
         heapq.heappush(_heap,(priority,next(_serial),task))
         _condition.notify_all()
         return True
@@ -566,9 +574,10 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
                 _,_,ident,files,offset,duration,_=first[2]
                 task=('auto',job_id,ident,files,offset,duration,score)
                 anchor,i,_,right,more=first
-            if _enqueue(10,f'auto:{job_id}:{ident}',task):
-                _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,score)
+            def prepare():
                 _persist_auto_candidate(e,task,'queued')
+                _enqueue_hybrid_source(e,ident,job_id,files,offset,duration,score)
+            if _enqueue(10,f'auto:{job_id}:{ident}',task,before_ready=prepare):
                 if i is not None:centers.add(i)
                 for marker in resumes:centers.discard(marker)
                 marker=('story_resume',right,score) if more else None
