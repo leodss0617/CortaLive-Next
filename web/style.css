@@ -316,3 +316,6 @@ body.app-dialog-open{overflow:hidden}
 #streamerStats:not(:empty){margin-top:12px}
 
 .drawer-footer .drawer-link{text-decoration:none;box-sizing:border-box}
+
+.bobe-intro-text{box-sizing:border-box;width:100%;margin:.25rem 0;padding:.45rem .6rem;border:1px solid var(--edge);border-radius:8px;background:#15141f;color:#dedbe9;font:inherit;resize:vertical}
+.bobe-intro-status{margin:.25rem .75rem;color:#b8c6d5;font-size:.78rem}.bobe-intro-status:empty{display:none}

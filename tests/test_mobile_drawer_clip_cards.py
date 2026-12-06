@@ -42,6 +42,18 @@ class MobileDrawerClipCardTests(unittest.TestCase):
         drawer = html.split('id="sideDrawer"', 1)[1].split('</aside>', 1)[0]
         self.assertIn('Falar com o Bobe', drawer)
 
+    def test_bobe_intro_can_be_copied_but_never_submitted_automatically(self):
+        html = (ROOT / 'web/index.html').read_text()
+        self.assertRegex(html, r'<button type="button" id="copyBobeIntro"')
+        self.assertRegex(html, r'id="bobeIntroText"[^>]*readonly[^>]*>Bobe, vim pelo CortaLive\.')
+        script = (ROOT / 'web/app.js').read_text()
+        copy = script.split("by('copyBobeIntro')?.addEventListener", 1)[1].split("by('settingsMotors')", 1)[0]
+        self.assertIn('navigator.clipboard.writeText(text.value)', copy)
+        self.assertIn("document.execCommand('copy')", copy)
+        self.assertIn('cole a introdução e envie', copy)
+        self.assertNotIn('fetch(', copy)
+        self.assertNotIn('submit(', copy)
+
     def test_render_progress_clears_when_queue_is_empty_and_never_calls_auto_manual(self):
         script = (ROOT / 'web/app.js').read_text()
         block = script.split('function renderJobs', 1)[1].split('function compactName', 1)[0]

@@ -975,6 +975,24 @@ if(by('changeEngine'))by('changeEngine').addEventListener('click',()=>{
  else notify('A seleção de motores está no aplicativo Android.');
 });
 by('openSettings').addEventListener('click',()=>{closeDrawer();tab('settings')});
+by('copyBobeIntro')?.addEventListener('click',async()=>{
+  const text=by('bobeIntroText'), status=by('bobeIntroStatus'), button=by('copyBobeIntro');
+  const copied=()=>{text.classList.add('hidden');status.textContent='Copiado. Abra o Bobe, cole a introdução e envie.';};
+  try{
+    if(navigator.clipboard?.writeText){
+      await navigator.clipboard.writeText(text.value);
+      copied();return;
+    }
+  }catch(e){}
+  // Android WebViews and non-HTTPS LAN pages may not expose Clipboard API.
+  text.classList.remove('hidden');
+  text.focus({preventScroll:true});
+  text.select();
+  try{
+    if(document.execCommand('copy')){copied();button.focus({preventScroll:true});return;}
+  }catch(e){}
+  status.textContent='A introdução está selecionada. Toque em Copiar e depois abra o Bobe.';
+});
 async function loadGeminiSettings(){
  try{
   const x=await pubApi('/api/publisher/gemini');

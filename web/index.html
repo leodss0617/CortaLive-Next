@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101018">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2.8.1-bobe1">
+  <link rel="stylesheet" href="/style.css?v=2.8.1-bobe2">
 </head>
 <body>
 <div class="shell">
@@ -137,6 +137,9 @@
     </nav>
     <div class="drawer-footer">
       <button type="button" id="openSettings"><span class="drawer-icon">⚙</span><span>Configurações</span></button>
+      <button type="button" id="copyBobeIntro" class="bobe-intro-copy"><span class="drawer-icon" aria-hidden="true">▤</span><span>Copiar introdução</span></button>
+      <textarea id="bobeIntroText" class="bobe-intro-text hidden" aria-label="Introdução da conversa do CortaLive" readonly rows="3">Bobe, vim pelo CortaLive. Nesta conversa, quero falar só do CortaLive. Usa o que já sabe sobre o projeto e, se faltar algum detalhe, me pergunta antes de assumir.</textarea>
+      <p id="bobeIntroStatus" class="bobe-intro-status" role="status" aria-live="polite"></p>
       <a id="openBobe" class="drawer-link" href="https://chatgpt.com/dots" rel="noreferrer"><span class="drawer-icon" aria-hidden="true">◌</span><span>Falar com o Bobe</span><span aria-hidden="true">↗</span></a>
     </div>
   </aside>
@@ -152,6 +155,6 @@
   </div>
 </section>
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
-<script src="/app.js?v=2.8.1-creative1"></script>
+<script src="/app.js?v=2.8.1-bobe2"></script>
 </body>
 </html>
