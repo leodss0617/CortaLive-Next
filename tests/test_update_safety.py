@@ -124,6 +124,34 @@ class ApiStatusIdleGuardTests(unittest.TestCase):
         payload['hybrid']['sync']['recent'][0]['unexpected']='field'
         self.assertFalse(self.idle(payload))
 
+    def test_installed_cgroup_and_terminal_hybrid_telemetry_keep_busy_checks(self):
+        payload=idle_payload()
+        payload['resource_mode']={
+            'enabled':True,'safe_optimization':True,'pressure':'normal','deferred_reason':None,
+            'ram_total_kb':1000,'ram_available_kb':100,'swap_total_kb':200,'swap_free_kb':100,
+            'cgroup_memory_limit_kb':None,'cgroup_memory_available_kb':None,
+            'cgroup_swap_limit_kb':None,'cgroup_swap_free_kb':None,
+            'pswpin_pages':None,'pswpout_pages':None,'psi_some_avg10':None,'psi_full_avg10':None,
+            'swap_in_pages_per_sec':None,'swap_out_pages_per_sec':None,
+            'own_processes':{'process_count':1,'rss_kb':100,'pss_kb':80,'swap_kb':20},
+        }
+        row={'action':'ANALYZE','clip_id':'a'*32,'state':'SENT','stage':'awaiting_clip','attempts':1,
+             'failure_attempts':0,'polls':1,'last_error':'','bytes_transferred':0,
+             'prep_ms':0,'upload_ms':0,'gemini_wait_ms':0,'updated':1.0}
+        payload['hybrid']={'enabled':True,'media_consent':True,'sync':{
+            'pending_analysis':1,'pending_deletions':0,'failed':0,'unavailable_analysis':1,
+            'counts':{'ANALYZE:SENT':1,'ANALYZE:UNAVAILABLE':1},
+            'recent':[row,dict(row,state='UNAVAILABLE',stage='error')]}}
+        self.assertTrue(self.idle(payload))
+        payload['render']['current']['kind']='auto'
+        self.assertFalse(self.idle(payload))
+        payload['render']['current']['kind']=None
+        payload['resource_mode']['cgroup_swap_limit_kb']='unexpected'
+        self.assertFalse(self.idle(payload))
+        payload['resource_mode']['cgroup_swap_limit_kb']=None
+        payload['hybrid']['sync']['recent'][1]['state']='UNKNOWN'
+        self.assertFalse(self.idle(payload))
+
     def test_supported_installed_280_health_schema(self):
         from scripts.termux_runtime_sync import validate_runtime_health
         payload={'ok':True,'version':'2.8.0','hybrid_protocol':1,'hybrid_config':True,'revision':'release-280'}

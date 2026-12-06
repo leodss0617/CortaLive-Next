@@ -29,7 +29,11 @@ def api_status_is_idle(payload):
             "pressure", "pswpin_pages", "pswpout_pages", "psi_some_avg10", "psi_full_avg10",
             "swap_in_pages_per_sec", "swap_out_pages_per_sec",
         }
-        if not isinstance(mode, dict) or set(mode) not in (previous, current):
+        cgroup = current | {
+            "cgroup_memory_limit_kb", "cgroup_memory_available_kb",
+            "cgroup_swap_limit_kb", "cgroup_swap_free_kb",
+        }
+        if not isinstance(mode, dict) or set(mode) not in (previous, current, cgroup):
             return False
         if type(mode["enabled"]) is not bool or type(mode["safe_optimization"]) is not bool:
             return False
@@ -44,7 +48,7 @@ def api_status_is_idle(payload):
                 return False
         own = mode["own_processes"]
         own_keys = {"process_count", "rss_kb", "pss_kb"}
-        if set(mode) == current:
+        if set(mode) != previous:
             own_keys.add("swap_kb")
         if not isinstance(own, dict) or set(own) != own_keys:
             return False
@@ -61,13 +65,15 @@ def api_status_is_idle(payload):
             return False
         sync=hybrid["sync"]
         required_sync={"pending_analysis","pending_deletions","failed","counts"}
-        if not isinstance(sync,dict) or set(sync) not in (required_sync,required_sync|{"recent"}):
+        if not isinstance(sync,dict) or not required_sync<=set(sync) or set(sync)-required_sync-{"recent","unavailable_analysis"}:
             return False
-        if any(type(sync[key]) is not int or sync[key]<0 for key in ("pending_analysis","pending_deletions","failed")):
+        counters={"pending_analysis","pending_deletions","failed"}
+        if "unavailable_analysis" in sync:counters.add("unavailable_analysis")
+        if any(type(sync[key]) is not int or sync[key]<0 for key in counters):
             return False
         if not isinstance(sync["counts"],dict):return False
         for key,value in sync["counts"].items():
-            if (not isinstance(key,str) or not re.fullmatch(r"(?:ANALYZE|DELETE):(?:PENDING|RETRY|IN_FLIGHT|SENT|FAILED|DONE|CANCELLED|STALE)",key)
+            if (not isinstance(key,str) or not re.fullmatch(r"(?:ANALYZE|DELETE):(?:PENDING|RETRY|IN_FLIGHT|SENT|FAILED|DONE|CANCELLED|STALE|UNAVAILABLE)",key)
                     or type(value) is not int or value<0):return False
         if "recent" in sync:
             recent=sync["recent"]
@@ -77,8 +83,8 @@ def api_status_is_idle(payload):
                 if not isinstance(row,dict) or set(row)!=fields:return False
                 if row["action"] not in ("ANALYZE","DELETE"):return False
                 if not isinstance(row["clip_id"],str) or not re.fullmatch(r"[a-f0-9]{32}",row["clip_id"]):return False
-                if row["state"] not in ("PENDING","RETRY","IN_FLIGHT","SENT","FAILED","DONE","CANCELLED","STALE"):return False
-                if row["stage"] not in ("queued","preparing","uploading","received","gemini","result","fallback","error"):return False
+                if row["state"] not in ("PENDING","RETRY","IN_FLIGHT","SENT","FAILED","DONE","CANCELLED","STALE","UNAVAILABLE"):return False
+                if row["stage"] not in ("queued","preparing","uploading","received","gemini","result","fallback","error","awaiting_clip"):return False
                 if any(type(row[key]) is not int or row[key]<0 for key in ("attempts","failure_attempts","polls")):return False
                 if not isinstance(row["last_error"],str) or len(row["last_error"])>180:return False
                 for key in ("bytes_transferred","prep_ms","upload_ms","gemini_wait_ms"):
