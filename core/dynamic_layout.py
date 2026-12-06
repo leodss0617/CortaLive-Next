@@ -567,7 +567,7 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
         outside=(sum(not recovered[0]-.03<=x<=recovered[0]+recovered[2]+.03 for _,x in focus)/max(1,len(focus))) if recovered else 1.
         # A large central body track in a stable studio is better evidence
         # than a corner-pattern guess. Never override a described real webcam.
-        if focus and coverage>=.12 and (single or veto) and (not recovered or (not known and single and coverage>=.40 and outside>=.85)):
+        if focus and coverage>=.12 and (single or veto) and not recovered:
             cap.release()
             return [Scene(0,duration,'solo',focus=focus,preserve=not single or bool(veto))]
 
@@ -828,7 +828,7 @@ def natural_camera_panel(scene,w,h,tw,th):
 
 def band_position(scene):
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
-        if scene.mode=='content' or near_camera(scene) or scene.preserve:return 440
+        if scene.mode=='content' or near_camera(scene) or scene.preserve or scene.camera[2]>=.38:return 440
         return {'reaction':778,'group':818,'reaction_large':818}[scene.mode]
     return HEIGHT-BAND
 
@@ -842,7 +842,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
             g.append(f'[{src}]split=2[{p}cam][{p}game]')
             # Keep every participant visible for a group; never crop the lower game.
             positions=tuple((t,f[0]+f[2]/2) for t,f in s.tracks if _inside(f,s.camera))
-            if near_camera(s) or s.mode in ('group','content') or s.preserve:
+            if near_camera(s) or s.mode in ('group','content') or s.preserve or s.camera[2]>=.38:
                 top=natural_camera_panel(s,w,h,720,upper)
             else:top=_tracked_fill(w,h,720,upper,positions,s.camera)
             # Do not add an extra zoom to an inset.
@@ -880,7 +880,7 @@ def graph(plan,w,h,subtitles=False,brand=True):
                 mid=900
                 g.append(f'[{src}]split=2[{p}context][{p}subject]')
                 g.append(f'[{p}context]'+_fill(720,HEIGHT-BAND)+f',gblur=sigma=30,eq=brightness=-0.22[{p}bg]')
-                if (s.effect=='object' and s.detail) or not focus:
+                if s.preserve or (s.effect=='object' and s.detail) or not focus:
                     # Keep the full image for objects; never zoom into a guessed detail.
                     main=_fit(720,mid)
                 else:

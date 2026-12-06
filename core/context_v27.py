@@ -226,7 +226,19 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
             baseline=highlight_score(segments,max(lo,anchor-10),min(available,anchor+10))
             following=highlight_score(segments,right,min(available,right+STORY_LOOKAHEAD))
             threshold=max(80.,(baseline or 85.)-10.)
-            if following is None or following<threshold:more=False
+            if following is None or following<threshold:
+                # A lower audio score is not a sentence boundary. Look for a
+                # recorded pause rather than ending on the arbitrary score grid.
+                end=min(limit,available,right+15.)
+                for candidate in range(0,int(end-right)+1,2):
+                    q=quiet_fraction(segments,right+candidate-1,right+candidate+1)
+                    if q is not None and q>=.60:
+                        right+=candidate;break
+                else:
+                    # Give short moments a little context when speech continues.
+                    if right-left<45 and end-right>=5:
+                        right=min(end,left+45.)
+                more=False
         if not more or right>=limit-.001:break
         right=min(limit,right+STEP)
     if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
