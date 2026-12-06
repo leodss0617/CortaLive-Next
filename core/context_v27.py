@@ -173,7 +173,7 @@ def highlight_score(segments,left,right):
 
 
 def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None,editorial=False):
-    """Audio-guided variable window, with a hard 300s limit per part.
+    """Conservative context window, with a hard 300s limit per part.
 
     The audio test is not a semantic guarantee. The subsequent Gemini quality
     gate can still reject a candidate that lacks a complete story.
@@ -216,29 +216,16 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
             more=right<available-.01
             break
         more=bool(continuation(segments,right))
-        if editorial and more and not resume:
-            around=quiet_fraction(segments,right-2,right+2)
-            later=quiet_fraction(segments,right+2,right+6)
-            if around is not None and later is not None and around>=.50 and later>=.35:more=False
-        if automatic and more:
-            # Continuous background audio alone does not justify extending a
-            # highlight. Require sustained measured activity past the cut.
-            baseline=highlight_score(segments,max(lo,anchor-10),min(available,anchor+10))
-            following=highlight_score(segments,right,min(available,right+STORY_LOOKAHEAD))
-            threshold=max(80.,(baseline or 85.)-10.)
-            if following is None or following<threshold:
-                # A lower audio score is not a sentence boundary. Look for a
-                # recorded pause rather than ending on the arbitrary score grid.
-                end=min(limit,available,right+15.)
-                for candidate in range(0,int(end-right)+1,2):
-                    q=quiet_fraction(segments,right+candidate-1,right+candidate+1)
-                    if q is not None and q>=.60:
-                        right+=candidate;break
-                else:
-                    # Give short moments a little context when speech continues.
-                    if right-left<45 and end-right>=5:
-                        right=min(end,left+45.)
-                more=False
+        # A score drop or a short pause is not a semantic ending.
+        # For automatic stories, require a sustained inactive tail before
+        # proposing an acoustic boundary; Gemini still judges completeness.
+        if automatic and not more:
+            if right+60>available:
+                if not closed:return None
+                more=right<available-.01
+            else:
+                tail=quiet_fraction(segments,right+20,right+60)
+                more=tail is None or tail<.85
         if not more or right>=limit-.001:break
         right=min(limit,right+STEP)
     if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
