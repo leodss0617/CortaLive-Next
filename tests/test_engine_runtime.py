@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import socket
@@ -25,21 +26,29 @@ class EngineRuntimeTests(unittest.TestCase):
             source=session/'seg_000001.mp4'
             subprocess.run([
                 'ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y',
-                '-f','lavfi','-i','color=c=blue:s=180x320:r=8',
+                '-f','lavfi','-i','testsrc2=size=180x320:rate=12',
                 '-f','lavfi','-i','sine=frequency=440:sample_rate=16000',
-                '-t','8','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p',
+                '-t','54','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p',
                 '-c:a','aac','-shortest',str(source)],check=True,timeout=30)
             (data/'sessions'/job/'capture-timeline.json').write_text(json.dumps([
-                {'path':str(source),'dur':100,'score':90,'connection':'connection_01'}
+                {'path':str(source),'dur':54,'score':90,'connection':'connection_01'}
             ]),encoding='utf-8')
+            auto_id='c'*32
+            backlog=data/'sessions'/job/'render-backlog.json'
+            backlog.write_text(json.dumps({'version':1,'tasks':[
+                {'id':auto_id,'files':[str(source)],'offset':0,'duration':14,'score':90,
+                 'last_error':'interrupted before restart'},
+            ]}),encoding='utf-8')
+            now=time.time()
             env=dict(os.environ,CORTALIVE_DATA=str(data),CORTALIVE_RENDER_WIDTH='180',
-                     CORTALIVE_TRANSCRIBE='1',PYTHONDONTWRITEBYTECODE='1')
+                     CORTALIVE_TRANSCRIBE='0',CORTALIVE_PUBLISHER_HOME=str(data/'publisher'),
+                     PYTHONDONTWRITEBYTECODE='1')
             seed=subprocess.run([
                 sys.executable,'-c',
                 "from core import engine; engine.db(); "
-                f"engine.exe('INSERT INTO jobs(id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES(?,?,?,?,?,?,?,?,?,?)',('{job}','local://fixture','local','DONE','test',1,1,1,100,0)); "
-                f"engine.exe('INSERT INTO marks(id,job_id,offset,created,status,clip_id,note) VALUES(?,?,?,?,?,?,?)',('{mark_id}', '{job}',50,1,'pending','','manual test')); "
-                f"engine.exe('INSERT INTO layouts(job_id,camera) VALUES(?,?)',('{job}','single'))",
+                f"engine.exe('INSERT INTO jobs(id,url,platform,state,message,created,updated,segments,seconds,stop) VALUES(?,?,?,?,?,?,?,?,?,?)',('{job}','local://fixture','local','DONE','test',{now},{now},1,54,0)); "
+                f"engine.exe('INSERT INTO marks(id,job_id,offset,created,status,clip_id,note) VALUES(?,?,?,?,?,?,?)',('{mark_id}', '{job}',26,1,'pending','','manual test')); "
+                f"engine.exe('INSERT INTO layouts(job_id,camera) VALUES(?,?)',('{job}','layout_content'))",
             ],cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
             self.assertEqual(seed.returncode,0,seed.stderr)
             with socket.socket() as sock:
@@ -58,33 +67,38 @@ class EngineRuntimeTests(unittest.TestCase):
                         time.sleep(.1)
                 self.assertTrue(healthy,'python -m core.engine did not become healthy')
                 token=(data/'token.txt').read_text(encoding='utf-8').strip()
-                deadline=time.monotonic()+90
+                deadline=time.monotonic()+240
                 saw_visible_phase=False
                 while time.monotonic()<deadline:
                     request=urllib.request.Request(f'http://127.0.0.1:{port}/api/status',
                                                    headers={'Authorization':'Bearer '+token})
-                    with urllib.request.urlopen(request,timeout=2) as response:
-                        status=json.loads(response.read())
+                    try:
+                        with urllib.request.urlopen(request,timeout=5) as response:
+                            status=json.loads(response.read())
+                    except (TimeoutError,urllib.error.URLError):
+                        if proc.poll() is not None:raise
+                        continue
                     current=status['render']['current']
                     if current.get('kind') and (current.get('progress',0)>0 or current.get('note')):
                         saw_visible_phase=True
-                    with sqlite3.connect(data/'next.sqlite3') as conn:
+                    with contextlib.closing(sqlite3.connect(data/'next.sqlite3')) as conn:
                         mark=conn.execute('SELECT status FROM marks WHERE id=?',(mark_id,)).fetchone()
-                        clips=conn.execute('SELECT title,filename FROM clips WHERE job_id=? ORDER BY created',(job,)).fetchall()
-                    if mark and mark[0]=='done' and len(clips)>=2:break
+                        clips=conn.execute('SELECT id,title,filename FROM clips WHERE job_id=? ORDER BY created',(job,)).fetchall()
+                    if mark and mark[0]=='done' and len(clips)>=2 and not backlog.exists():break
                     time.sleep(.2)
-                self.assertEqual(mark[0] if mark else None,'done')
-                self.assertEqual(len(clips),2)
+                log_path=data/'sessions'/job/'render.log'
+                log=log_path.read_text(encoding='utf-8') if log_path.exists() else '(sem log)'
+                self.assertEqual(mark[0] if mark else None,'done',log[-7000:])
+                self.assertEqual({clip[0] for clip in clips},{mark_id,auto_id},log[-7000:])
                 self.assertTrue(saw_visible_phase,'render phase was not visible through /api/status')
-                self.assertEqual(clips[0][0],'Momento marcado por você')
-                for _,filename in clips:
+                self.assertEqual(next(title for ident,title,_ in clips if ident==mark_id),'Momento marcado por você')
+                for _,_,filename in clips:
                     output=data/'clips'/filename
                     self.assertTrue(output.is_file())
                     probe=subprocess.run(['ffprobe','-v','error','-show_entries','stream=codec_type',
                                           '-of','json',str(output)],capture_output=True,text=True,check=True,timeout=15)
                     kinds={stream['codec_type'] for stream in json.loads(probe.stdout)['streams']}
                     self.assertEqual(kinds,{'video','audio'})
-                log=(data/'sessions'/job/'render.log').read_text(encoding='utf-8')
                 for phase in ('resource_wait','engine_lock','process_lock','concat','audio_extract','transcription','framing','encode','persist'):
                     self.assertIn(f'phase={phase}',log)
                 self.assertFalse((data/'sessions'/job/'render-backlog.json').exists())

@@ -60,6 +60,19 @@ class RenderQueueRecoveryTests(unittest.TestCase):
                     queue._engine=old_engine
 
 
+    def test_short_final_recording_does_not_block_recovery_of_automatic_cuts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data=Path(temp);source=data/'sessions'/'job-short'/'connection_01'/'seg_000001.ts'
+            source.parent.mkdir(parents=True);source.touch()
+            mark={'id':'mark-short','offset':12}
+            engine=SimpleNamespace(DATA=data,qry=lambda sql,*args: (
+                {'state':'DONE'} if sql.startswith('SELECT state') else
+                [mark] if sql.startswith('SELECT id,offset') else []))
+            with patch.object(queue,'_engine',engine), patch.object(queue,'_mark_transition') as change:
+                queue.schedule('job-short',[{'path':str(source),'dur':32,'score':94}],final=True)
+            change.assert_called_once_with(engine,'mark-short','error',
+                                           'Gravação encerrada sem 45s contínuos para esta marcação',('pending',))
+
     def test_auto_capture_candidate_is_enqueued_for_hybrid_before_render(self):
         with tempfile.TemporaryDirectory() as temp:
             data=Path(temp);source=data/'sessions'/'job-source'/'connection_01'/'seg_000001.ts'

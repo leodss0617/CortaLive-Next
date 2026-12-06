@@ -492,7 +492,13 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
                 _mark_transition(e,m['id'],'error','Trecho incompleto: interrupção na captura',('pending',))
             continue
         files,offset,duration=plan
-        if duration<45 or (not final and duration<89.5):continue
+        if duration<45:
+            if final:
+                job=e.qry('SELECT state FROM jobs WHERE id=?',(job_id,),True)
+                if job and job.get('state')=='DONE':
+                    _mark_transition(e,m['id'],'error','Gravação encerrada sem 45s contínuos para esta marcação',('pending',))
+            continue
+        if not final and duration<89.5:continue
         if _enqueue(0,'manual:'+m['id'],('manual',job_id,m['id'],tuple(files),offset,duration,99)):
             _enqueue_hybrid_source(e,m['id'],job_id,files,offset,duration,99)
     # A requested mark always comes before automatic scoring/editing.
