@@ -731,7 +731,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
     if not files:return None
     # Give the already-authorized VPS analysis a bounded head start BEFORE
     # acquiring the heavy rendering slot. Never block capture or manual priority.
-    semantic=[]
+    semantic=[]; editorial_analysis=None
     from . import dynamic_layout
     layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
     if semantic_override is not None:
@@ -744,6 +744,12 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if cancel_event is not None and cancel_event.is_set():return None
             if priority=='auto' and queue.manual_pending():return None
             state,semantic=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
+            if priority=='auto':
+                full_state,full_result=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds,full=True)
+                if full_state=='READY':editorial_analysis=full_result
+                if state=='READY' and full_state=='WAITING' and time.monotonic()<deadline:
+                    queue.update_progress(3,'Aguardando desfecho contextual')
+                    time.sleep(1);continue
             if state=='READY' or state=='UNAVAILABLE' or (state=='MISSING' and time.monotonic()>initial) or time.monotonic()>=deadline:break
             queue.update_progress(3,'Aguardando contexto visual da VPS (limite de espera)')
             time.sleep(1)
@@ -774,6 +780,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             _render_log(jid,'concat','complete',time.monotonic()-phase_started)
             if available<5:raise RuntimeError('Material insuficiente para corte')
             start=min(max(0,offset),max(0,available-5));duration=min(300,seconds,available-start)
+            if editorial_analysis and priority=='auto' and abs(duration-seconds)<.25:
+                selected=dynamic_layout.contextual_end(editorial_analysis,duration,score)
+                if selected<duration:
+                    semantic=dynamic_layout.validate_context([dict(item,end=min(item['end'],selected)) for item in semantic if item['start']<selected],selected)
+                    duration=selected
+                    _render_log(jid,'editorial_end','complete',reason=f'{seconds:.2f}->{duration:.2f}')
+
             # Speech is transcribed from a temporary audio-only WAV, before encoding
             # so adding subtitles does not unnecessarily re-encode the MP4 twice.
             wav=scratch/'speech.wav'
@@ -804,7 +817,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 if semantic_override is None and not edit_parent and clip_id and mode=='auto' and not semantic:
                     state,late=dynamic_layout.read_source_context(home,clip_id,files,offset,seconds)
                     if late:semantic=late;_render_log(jid,'semantic_layout','late_ready')
-                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if abs(duration-seconds)<.25 and abs(start-offset)<.05 else None)
+                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if (abs(duration-seconds)<.25 or editorial_analysis is not None) and abs(start-offset)<.05 else None)
                 # Speaker classification uses actual current scene geometry.
                 first=next((sc.camera for sc in scene_plan if sc.camera),())
                 if first:
@@ -1239,20 +1252,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/api/hybrid/render/'):
             from . import remote_render
             return remote_render.handle_post(self,sys.modules[__name__],path)
-        if path=='/api/hybrid/performance':
-            if not self.auth():return self.out(401,{'error':'Não autenticado'})
-            if self.headers.get('X-CortaLive-Hybrid-Protocol')!='1':return self.out(400,{'error':'Protocolo inválido'})
-            try:
-                length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=256000:return self.out(413,{'error':'Lote inválido'})
-                data=json.loads(self.rfile.read(length))
-                from publisher_local.performance import receive
-                home=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
-                with sqlite3.connect(home/'queue.sqlite3',timeout=5) as db:
-                    count=receive(db,data['rows'])
-                return self.out(200,{'accepted':count})
-            except (ValueError,TypeError,KeyError):return self.out(400,{'error':'Métricas inválidas'})
-            except (OSError,sqlite3.Error):return self.out(503,{'error':'Histórico indisponível'})
         hybrid_upload=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})',path)
         hybrid_delete=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/delete',path)
         hybrid_part=re.fullmatch(r'/api/hybrid/candidates/([a-f0-9]{32})/parts/(\d+)',path)

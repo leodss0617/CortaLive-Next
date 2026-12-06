@@ -297,6 +297,7 @@ def _prompt(row,candidates=()):
         "Avalie a história inteira: identifique preparação, acontecimento e desfecho, não apenas o pico de emoção. "
         "Uma pausa, risada, troca de câmera ou mudança de pessoa falando NÃO significa fim da história. Se o trecho começar no meio de uma explicação sem contexto suficiente, terminar antes da conclusão ou a ação ainda estiver em andamento, sinalize cut_incomplete=true. Use false somente quando houver evidência de início compreensível e desfecho no próprio vídeo; nunca invente um desfecho. "
         "Uma duração longa por si só não é motivo de rejeição. "
+        "Informe start_seconds e end_seconds como os limites do acontecimento completo mais relevante, não os limites do arquivo. Observe fala, ações, ambiente e reação após o desfecho; não inclua assunto seguinte ou espera sem relação. As evidências devem pertencer ao acontecimento escolhido. Se faltar desfecho, cut_incomplete=true. "
         " Analise também a composição do vídeo original e o sentido de cada cena. "
         "Preencha layout_scenes com até oito intervalos contíguos em segundos relativos ao início do arquivo, de pelo menos quatro segundos quando possível. "
         "reaction: streamer está jogando ou reagindo; é o padrão mesmo quando o jogo fica parado. "

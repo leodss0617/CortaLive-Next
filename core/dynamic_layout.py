@@ -59,7 +59,7 @@ def validate_context(raw,duration):
             result.append(item_out)
     return result
 
-def read_source_context(home,clip_id,files,offset,duration):
+def read_source_context(home,clip_id,files,offset,duration,full=False):
     """Read only the current event for the same immutable original source window."""
     if not clip_id:return 'UNAVAILABLE',[]
     try:
@@ -87,6 +87,11 @@ def read_source_context(home,clip_id,files,offset,duration):
             p=Path(raw);stat=p.stat()
             if p.resolve()!=Path(item['path']).resolve() or stat.st_size!=item['size'] or stat.st_mtime_ns!=item['mtime_ns']:return 'UNAVAILABLE',[]
         result=json.loads(row['result_json'] or '{}')
+        if full:
+            analysis=result.get('_remote_completed',result if row['state']=='DONE' else None)
+            if isinstance(analysis,dict) and 'cut_incomplete' in analysis:return 'READY',analysis
+            if row['state']=='DONE' or time.time()-row['created']>180:return 'UNAVAILABLE',[]
+            return 'WAITING',[]
         plan=validate_context(result.get('layout_scenes'),duration)
         if plan:return 'READY',plan
         if row['state']=='DONE' or time.time()-row['created']>180:return 'UNAVAILABLE',[]
@@ -983,3 +988,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         y=band_position(scene)+48
         ass+=f'Dialogue: 0,{stamp(scene.start)},{stamp(scene.end)},Name,,0,0,0,,{{\\pos(396,{y})\\fs{font}}}'+name+'\n'
     (scratch/'dynamic-labels.ass').write_text(ass,encoding='utf-8')
+
+
+def contextual_end(analysis,duration,score):
+    # No silence/volume-based final cuts. Only independently validated,
+    # complete stories with evidence and room for a safe trailing margin.
+    from publisher_local.gemini_api import validate_analysis,usable_for_review
+    if not isinstance(analysis,dict):return duration
+    checked=validate_analysis(analysis,duration,analysis.get('continuity_candidate_ids',()))
+    if not checked or not usable_for_review(checked,duration,score,capture_accepted=True):return duration
+    if checked['start_seconds']>15:return duration
+    end=max([checked['end_seconds']]+[e['end_seconds'] for e in checked['evidence']])
+    proposed=min(duration,math.ceil(end+3.))
+    return proposed if proposed>=15 and duration-proposed>=5 else duration
