@@ -216,16 +216,24 @@ def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,co
             more=right<available-.01
             break
         more=bool(continuation(segments,right))
-        # A score drop or a short pause is not a semantic ending.
-        # For automatic stories, require a sustained inactive tail before
-        # proposing an acoustic boundary; Gemini still judges completeness.
-        if automatic and not more:
-            if right+60>available:
-                if not closed:return None
-                more=right<available-.01
-            else:
-                tail=quiet_fraction(segments,right+20,right+60)
-                more=tail is None or tail<.85
+        if automatic:
+            # Propose a variable context window, not a semantic ending.
+            # Compare sustained activity on both sides, not a single pause.
+            baseline=highlight_score(segments,max(lo,anchor-10),min(available,anchor+10))
+            following=highlight_score(segments,right,min(available,right+25))
+            threshold=max(65.,(baseline or 85.)-20.)
+            elapsed=right-left
+            if not more:
+                # Resume after a pause if there is meaningful activity ahead.
+                more=following is not None and following>=threshold
+            elif elapsed>=75 and following is not None and following<threshold:
+                # Retain a generous tail before proposing the candidate.
+                right=min(limit,available,right+25.)
+                more=False
+            elif elapsed>=120 and following is None:
+                # Missing scores are not evidence of an endless story.
+                right=min(limit,available,right+25.)
+                more=False
         if not more or right>=limit-.001:break
         right=min(limit,right+STEP)
     if right-left<(5 if resume and closed else (15 if editorial else 45) if closed else 60 if resume else (25 if editorial else MIN_STORY_SECONDS)):return None
