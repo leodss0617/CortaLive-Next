@@ -7,11 +7,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Elements(HTMLParser):
     def __init__(self):
-        super().__init__(); self.ids = set(); self.buttons = []; self.nav_count = 0
+        super().__init__(); self.ids = set(); self.buttons = []; self.links = {}; self.nav_count = 0
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if attrs.get('id'): self.ids.add(attrs['id'])
         if tag == 'button': self.buttons.append(attrs)
+        if tag == 'a' and attrs.get('id'): self.links[attrs['id']] = attrs
         if tag == 'nav' and 'tabs' in attrs.get('class', '').split(): self.nav_count += 1
 
 
@@ -29,6 +30,17 @@ class MobileDrawerClipCardTests(unittest.TestCase):
         self.assertIn('closeDrawer(true)', script)
         self.assertIn("e.target===by('menuBackdrop')", script)
         self.assertIn('window.addEventListener(\'popstate\'', script)
+
+    def test_bobe_shortcut_opens_chatgpt_without_transferring_cortalive_data(self):
+        html = (ROOT / 'web/index.html').read_text()
+        parser = Elements(); parser.feed(html)
+        shortcut = parser.links['openBobe']
+        self.assertEqual(shortcut['href'], 'https://chatgpt.com/dots')
+        self.assertIn('noreferrer', shortcut['rel'].split())
+        self.assertNotIn('target', shortcut)
+        self.assertNotIn('onclick', shortcut)
+        drawer = html.split('id="sideDrawer"', 1)[1].split('</aside>', 1)[0]
+        self.assertIn('Falar com o Bobe', drawer)
 
     def test_render_progress_clears_when_queue_is_empty_and_never_calls_auto_manual(self):
         script = (ROOT / 'web/app.js').read_text()
