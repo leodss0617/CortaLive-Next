@@ -22,8 +22,11 @@ _engine=None
 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'','cancelable':False,'cancel_requested':False,'cancel_event':None}
 _remote_current={}
 _last_result={}
+_last_result_kind=None
+_active_task_id=None
 _remote_available=False
 _remote_attempted=set()
+_verified_auto_retries=set()
 MAX_AUTO_PENDING=1
 MAX_AUTO_SOURCE_AGE=420
 MAX_STORY_TAIL_AGE=600
@@ -44,8 +47,22 @@ def snapshot():
                 'tasks':tasks}
 
 
+def diagnostic_queue():
+    """Internal read-only snapshot separate from the updater's status contract."""
+    with _guard:
+        active=[]
+        if _current.get('kind'):
+            active.append((dict(kind=_current['kind'],task_id=_active_task_id,job_id=_current['job_id'],
+                                note=_current['note'],progress=_current['progress']),True))
+        if _remote_current:
+            active.append(({k:_remote_current.get(k) for k in ('kind','task_id','job_id','note','progress')},True))
+        queued=[(dict(kind=t[0],task_id=t[2],job_id=t[1]),False) for _,_,t in sorted(_heap)[:24]]
+        return {'tasks':active+queued,'last':{**_last_result,'kind':_last_result_kind}}
+
+
 def _record_result(engine,task,state,message):
     """Report a saved clip only when the database and video agree."""
+    global _last_result_kind
     kind,jid,ident=task[:3]
     if state=='saved':
         row=engine.qry('SELECT filename FROM clips WHERE id=?',(ident,),True)
@@ -54,6 +71,7 @@ def _record_result(engine,task,state,message):
             state='failed';message='Arquivo final não confirmado na galeria.'
     with _guard:
         _last_result.clear()
+        _last_result_kind=kind
         _last_result.update(state=state,clip_id=ident,job_id=jid,message=message,at=time.time())
 
 def _task_key(task):
@@ -102,6 +120,62 @@ def _write_auto_backlog(path, items):
         tmp.unlink(missing_ok=True)
 
 
+def _file_identity(path,folder):
+    try:
+        p=Path(path)
+        if not p.is_absolute() or p.is_symlink() or p.resolve(strict=True)!=p or not p.is_relative_to(folder):
+            return None
+        st=p.stat()
+        if not p.is_file() or st.st_size<=0:
+            return None
+        return {'size':st.st_size,'mtime_ns':st.st_mtime_ns,'ctime_ns':st.st_ctime_ns,
+                'ino':st.st_ino,'dev':st.st_dev}
+    except (OSError,ValueError,TypeError):
+        return None
+
+
+def auto_retry_candidate(engine,jid,ident):
+    """Only explicit retries with the same capture files. Old records lack proof."""
+    import math,re
+    if not all(isinstance(x,str) and re.fullmatch(r'[a-f0-9]{32}',x) for x in (jid,ident)):
+        return None
+    folder=engine.DATA/'sessions'/jid
+    if folder.is_symlink():
+        return None
+    path=_backlog_path(engine,jid)
+    try:
+        if path.is_symlink() or path.stat().st_size>4*1024*1024:
+            return None
+        items=_read_auto_backlog(path) or []
+        matches=[x for x in items if x.get('id')==ident]
+        if len(matches)!=1:return None
+        row=matches[0]
+        sources,proof=row['files'],row['source_identity']
+        if not isinstance(sources,list) or not isinstance(proof,list) or not 1<=len(sources)==len(proof)<=100:
+            return None
+        if not all(isinstance(x,str) for x in sources) or len(set(sources))!=len(sources):
+            return None
+        root=folder.resolve()
+        for source,identity in zip(sources,proof):
+            if not identity or _file_identity(source,root)!=identity:return None
+        offset,duration,score=(float(row[x]) for x in ('offset','duration','score'))
+        if not all(map(math.isfinite,(offset,duration,score))) or not (offset>=0 and 2<=duration<=300 and 0<=score<=100):
+            return None
+        return ('auto',jid,ident,tuple(map(Path,sources)),offset,duration,score)
+    except (OSError,TypeError,ValueError,KeyError,OverflowError):
+        return None
+
+
+def enqueue_verified_auto_retry(engine,jid,ident):
+    """Reserve one explicit retry and ensure it remains local and checked."""
+    task=auto_retry_candidate(engine,jid,ident)
+    if not task:return False
+    key=_task_key(task)
+    def pin():
+        with _guard:_verified_auto_retries.add(key)
+    return _enqueue(10,key,task,pin)
+
+
 def _persist_auto_candidate(engine, task, reason):
     kind,jid,ident,files,offset,duration,score=task
     path=_backlog_path(engine,jid)
@@ -114,8 +188,17 @@ def _persist_auto_candidate(engine, task, reason):
                 'offset':float(offset),'duration':float(duration),'score':float(score),
                 'last_error':str(reason)[:180]}
         existing=next((item for item in items if item.get('id')==str(ident)),None)
-        if existing is None:items.append(record)
-        else:existing.update(record)
+        if existing is None:
+            folder=path.parent
+            if not folder.is_symlink() and 1<=len(files)<=100:
+                proof=[_file_identity(f,folder.resolve()) for f in files]
+                if all(proof):record['source_identity']=proof
+            items.append(record)
+        else:
+            # Never bless a changed capture or retrofit unverifiable legacy data.
+            if any(existing.get(k)!=record[k] for k in ('files','offset','duration','score')):
+                existing.pop('source_identity',None)
+            existing.update(record)
         try:_write_auto_backlog(path,items)
         except (OSError,TypeError,ValueError):
             _append_render_event(engine,jid,'backlog','write_failed',reason='não foi possível persistir candidato')
@@ -371,7 +454,7 @@ def _recover_final_story(engine):
 
 def _remote_index(engine):
     if not _current.get('kind') or not _current.get('job_id') or _remote_current or any(x[2][0]=='manual' for x in _heap):return None
-    return next((i for i,x in enumerate(_heap) if x[2][0]=='auto' and x[2][1]!=_current['job_id'] and _task_key(x[2]) not in _remote_attempted and any(item.get('id')==x[2][2] for item in (_read_auto_backlog(_backlog_path(engine,x[2][1])) or []))),None)
+    return next((i for i,x in enumerate(_heap) if x[2][0]=='auto' and x[2][1]!=_current['job_id'] and _task_key(x[2]) not in _remote_attempted and _task_key(x[2]) not in _verified_auto_retries and any(item.get('id')==x[2][2] for item in (_read_auto_backlog(_backlog_path(engine,x[2][1])) or []))),None)
 
 def _remote_worker():
     """Reserve a second automatic task for a different live, never a manual mark."""
@@ -615,12 +698,13 @@ def _pop_ready_task():
 
 
 def _worker():
-    global _current
+    global _current,_active_task_id
     while True:
         task=_pop_ready_task()
         kind,jid,ident,files,offset,duration,score=task
         cancel_event=threading.Event()
         with _condition:
+            _active_task_id=ident
             _current={'kind':kind,'task_id':ident if kind=='manual' else None,
                       'job_id':jid,'progress':0,
                       'note':'Preparando marcação' if kind=='manual' else 'Refazendo enquadramento' if kind=='edit' else 'Preparando corte automático',
@@ -660,6 +744,11 @@ def _worker():
                     requeued=_defer_unavailable_task(task,e,'aguardando marcação manual prioritária')
                     continue
             from publisher_local.export_registry import clip_deleted
+            if kind=='auto' and _task_key(task) in _verified_auto_retries:
+                # Retention or a file replacement may happen while a retry waits.
+                if auto_retry_candidate(e,jid,ident)!=task:
+                    _record_result(e,task,'failed','A gravação original mudou enquanto aguardava.')
+                    continue
             if kind=='auto' and clip_deleted(e.DATA,ident):
                 _remove_auto_candidate(e,task)
                 continue
@@ -733,6 +822,8 @@ def _worker():
                     _retry_at.pop(key,None)
                     _retry_attempts.pop(key,None)
                     _remote_attempted.discard(key)
+                    _verified_auto_retries.discard(key)
+                _active_task_id=None
                 _current={'kind':None,'task_id':None,'job_id':None,'progress':0,'note':'',
                           'cancelable':False,'cancel_requested':False,'cancel_event':None}
 

@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101018">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2.8.1-quickedit1">
+  <link rel="stylesheet" href="/style.css?v=2.8.1-management1">
+  <link rel="stylesheet" href="/clip-filters.css?v=2.8.1-management1">
 </head>
 <body>
 <div class="shell">
@@ -35,6 +36,9 @@
       <div id="hybridNotice" class="channel-notice hidden" role="status"></div>
       <div class="section-title"><h2><span class="dot"></span>Monitoramentos</h2><button class="subtle" id="refresh" type="button">↻ Atualizar</button></div>
       <div id="renderProgress" class="render-progress hidden" role="status"></div>
+      <details id="clipRenderDetails" class="cloud-panel management-panel"><summary>Por que meu corte não saiu?</summary>
+        <div class="management-panel-body"><p class="help">Veja se a gravação está em análise, na fila ou faltando material.</p><button id="clipRenderRefresh" class="btn" type="button">Atualizar fila</button><p id="clipRenderReportStatus" class="help" role="status"></p><div id="clipRenderItems" class="management-list"></div></div>
+      </details>
       <div id="jobs" class="joblist"><div class="empty">Nenhuma transmissão monitorada.</div></div>
     </section>
     <section id="tab-live" class="tabpage hidden">
@@ -44,6 +48,9 @@
     <section id="tab-clips" class="tabpage hidden">
       <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes.</div></details></div><span id="total">0 vídeos</span><button id="showAllClips" type="button" class="subtle old-clips">Ver antigos</button></div>
       <nav aria-label="Listas de clipes"><button id="allClipView" aria-pressed="true">Todos os clipes</button> <button id="seriesClipView" aria-pressed="false">Continuações</button></nav>
+      <div id="clipFilters" aria-label="Filtrar clipes"></div>
+      <p id="clipFilterInfo" class="help" hidden></p>
+      <div class="management-links"><button id="clipQueueOpen" class="subtle" type="button">Ver fila de cortes</button><button id="clipStorageOpen" class="subtle" type="button">Ver uso de espaço</button></div>
       <div id="clips" class="clipgrid"><div class="empty">Os primeiros cortes aparecerão aqui quando forem gerados.</div></div>
     </section>
     <section id="tab-channels" class="tabpage hidden">
@@ -93,6 +100,13 @@
         <button id="diagnosticsRefresh" class="btn" type="button">Verificar agora</button>
         <div id="diagnosticsResults" class="resource-metrics"></div>
         <p id="diagnosticsStatus" class="help" role="status">Consulta somente leitura. Nenhum arquivo será alterado.</p>
+      </article>
+      <article id="clipStoragePanel" class="cloud-panel management-panel">
+        <div class="section-title"><div><h2>Espaço do CortaLive</h2><p>Clipes, versões e gravações brutas deste motor.</p></div></div>
+        <button id="clipStorageRefresh" class="btn" type="button">Calcular espaço e proteção</button>
+        <div id="clipStorageMetrics" class="resource-metrics"></div>
+        <p id="clipStorageStatus" class="help" role="status">Prévia: nada será excluído.</p>
+        <div id="clipStorageSessions" class="management-list"></div>
       </article>
       <article class="cloud-panel">
         <div class="section-title"><div><h2>Estatísticas por streamer</h2><p>Clipes salvos e suas avaliações neste motor.</p></div></div>
@@ -156,6 +170,7 @@
   </div>
 </section>
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
-<script src="/app.js?v=2.8.1-quickedit1"></script>
+<script src="/clip-filters.js?v=2.8.1-management1"></script>
+<script src="/app.js?v=2.8.1-management1"></script>
 </body>
 </html>

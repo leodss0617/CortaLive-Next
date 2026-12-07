@@ -1134,10 +1134,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(block);remaining-=len(block)
         except (BrokenPipeError,ConnectionResetError):pass
 
+    def library_filter_metadata(self, clips):
+        from .clip_library import add_filter_metadata
+        publisher_db=None
+        if self.client_address[0] in ('127.0.0.1','::1'):
+            try:
+                from publisher_local.ui_api import HOME,SOURCE
+                if DATA.resolve()==SOURCE.resolve():publisher_db=HOME/'queue.sqlite3'
+            except (ImportError,OSError):pass
+        return add_filter_metadata(clips,qry,DATA,publisher_db)
+
     def do_GET(self):
         path=urlsplit(self.path).path
-        if path in ('/','/app.js','/style.css'):
-            p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,{'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}[path])
+        static={'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8',
+                '/clip-filters.js':'text/javascript; charset=utf-8','/clip-filters.css':'text/css; charset=utf-8'}
+        if path in static:
+            p=ROOT/'web'/('index.html' if path=='/' else path[1:]);return self.servefile(p,static[path])
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
         if path=='/api/hybrid/render-slot' or path.startswith('/api/hybrid/render/'):
@@ -1155,6 +1167,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.servefile(media,'video/mp4')
         if path=='/api/diagnostics':
             return self.out(200,system_diagnostics())
+        if path=='/api/render-diagnostics':
+            from . import render_diagnostics
+            try:return self.out(200,render_diagnostics.status(sys.modules[__name__]))
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):
+                return self.out(503,{'error':'Não consegui consultar os cortes deste motor.'})
+        if path=='/api/storage-preview':
+            from . import clip_storage_tools
+            try:return self.out(200,clip_storage_tools.storage_report(sys.modules[__name__]))
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):
+                return self.out(503,{'error':'Não consegui verificar o espaço deste motor.'})
         if path=='/api/phone-events':
             try:
                 q=parse_qs(urlsplit(self.path).query)
@@ -1229,7 +1251,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 from publisher_local.ui_api import accepted_sequence_links
                 links=accepted_sequence_links()
             except Exception:links=[]
-            return self.out(200, {'series': history(rows,links)})
+            series=history(rows,links)
+            known=self.library_filter_metadata([clip for story in series for clip in story['clips']])
+            return self.out(200, {'series':series,'publication_known':known})
         if path=='/api/status':
             jobs=qry('SELECT * FROM jobs WHERE id NOT LIKE "hybrid%" ORDER BY CASE WHEN state IN ("QUEUED","CONNECTING","CAPTURING","RECONNECTING","ANALYZING","RENDERING","PAUSING") THEN 0 ELSE 1 END, created DESC LIMIT 20');clips=qry("SELECT * FROM clips WHERE coalesce(source_platform, '')<>'hybrid' ORDER BY created DESC LIMIT 50")
             layout={x['job_id']:x['camera'] for x in qry('SELECT * FROM layouts')}
@@ -1264,6 +1288,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for clip in clips:
                         if clip['id'] in suggestions:clip['suggested_title']=suggestions[clip['id']]
             except (ImportError, OSError, sqlite3.Error, ValueError):pass
+            self.library_filter_metadata(clips)
             hybrid_status={'enabled':False,'media_consent':False,'sync':{'pending_analysis':0,'pending_deletions':0,'failed':0}}
             if self.client_address[0] in ('127.0.0.1','::1'):
                 try:
@@ -1477,6 +1502,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.auth():return self.out(401,{'error':'Não autenticado'})
         if worker_only() and (path in ('/api/jobs','/api/channels') or re.fullmatch(r'/api/channels/[a-f0-9]{32}/resume',path) or re.fullmatch(r'/api/jobs/[a-f0-9]{32}/(restart|resume|mark)',path) or re.fullmatch(r'/api/clips/[a-f0-9]{32}/edit',path)):
             return self.out(409,{'error':'VPS dedicada ao Gemini e à renderização do Termux'})
+        if path=='/api/render-diagnostics/retry':
+            if worker_only():return self.out(409,{'error':'Use o motor do Redmi para tentar o corte novamente.'})
+            if not isinstance(b,dict) or set(b)!={'kind','id'}:
+                return self.out(400,{'error':'Selecione uma tarefa válida para tentar novamente.'})
+            from . import render_diagnostics
+            try:return self.out(202,render_diagnostics.retry(sys.modules[__name__],b['kind'],b['id']))
+            except (ValueError,RuntimeError) as ex:return self.out(409,{'error':str(ex)})
+            except (OSError,sqlite3.Error):return self.out(503,{'error':'O motor não conseguiu confirmar a nova tentativa.'})
         if path=='/api/resource-mode':
             try:return self.out(200,{'resource_mode':RESOURCE_MODE.configure(b.get('enabled'),b.get('safe_optimization',False))})
             except ValueError as e:return self.out(400,{'error':str(e)})

@@ -326,3 +326,12 @@ body.app-dialog-open{overflow:hidden}
 .edit-version,.edit-quick-panel{padding:10px;border:1px solid #4b4460;border-radius:12px}
 .edit-quick-panel p,.edit-version p{margin:0}
 .edit-quick-rating summary{cursor:pointer;padding:8px 0}
+
+.management-panel{scroll-margin-top:76px}
+.management-panel>summary{cursor:pointer;font-weight:700}
+.management-panel-body,.management-list,.management-row{display:grid;gap:7px}
+.management-panel-body{margin-top:10px}
+.management-row{border:1px solid #453e58;border-radius:11px;padding:9px;margin:0}
+.management-row p{margin:0}
+.management-row .state{width:max-content}
+.management-links{display:flex;gap:7px;flex-wrap:wrap;margin:9px 0}
