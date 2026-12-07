@@ -544,7 +544,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
             k=peak(range(max(160,y0-15),min(336,y0+15)),lambda k:float(dy[k,x0+8:x1-8].mean()))
             if k is not None:y0=k+1
         return (x0/640,y0/360,(x1-x0)/640,(y1-y0)/360)
-    tested=[];rank=[]
+    tested=[];rank=[];overlay_score=None
     for proposal in candidates:
         if proposal[2]*640<30 or proposal[3]*360<25:continue
         c=refine(proposal)
@@ -586,16 +586,25 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         # A moving scene around a static printed photo is not a live webcam.
         facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
         if facial_motion<3 or motion_hits<2:continue
+        # Prefer full inset, with border evidence and enough space around the face.
+        score=len(hits)*12+motion_hits*4+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*.35
         # Emotes and avatars in scrolling chat can pass face and motion checks.
         # Reject only recurrent, vertically distributed text; a label or a
         # subtitle within a real webcam does not establish a chat overlay.
         if sum(text_overlay_rows(f[y0:y1,x0:x1]) for f in frames)>=max(3,math.ceil(len(frames)*.55)):
+            overlay_score=score if overlay_score is None else max(score,overlay_score)
             continue
-        # Prefer full inset, with border evidence and enough space around the face.
-        score=len(hits)*12+motion_hits*4+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*.35
         rank.append((score,c))
+    return rank_verified_insets(rank,overlay_score)
+
+
+def rank_verified_insets(rank,overlay_score=None):
     if not rank:return []
-    rank.sort(reverse=True)
+    rank=sorted(rank,reverse=True)
+    # An IRL shot with a clearly rejected chat panel can still contain
+    # other people in the main video. Do not invent a weaker inset from them.
+    # A separately verified, stronger webcam remains eligible.
+    if overlay_score is not None and rank[0][0]<=overlay_score:return []
     best=rank[0][1]
     return [best]+[c for score,c in rank[1:] if score>=rank[0][0]-.5 and not _inside((c[0]+c[2]/2,c[1]+c[3]/2,0,0),best) and not _inside((best[0]+best[2]/2,best[1]+best[3]/2,0,0),c)]
 

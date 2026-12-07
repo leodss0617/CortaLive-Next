@@ -1,7 +1,7 @@
 import pytest
 np=pytest.importorskip('numpy')
 cv2=pytest.importorskip('cv2')
-from core.dynamic_layout import text_overlay_rows
+from core.dynamic_layout import rank_verified_insets, text_overlay_rows
 
 def overlay(n=10):
     g=np.full((155,165),78,np.uint8)
@@ -28,3 +28,13 @@ def test_plain_texture_is_not_chat():
     for i in range(5):
         image=rng.integers(30,210,size=(120,190),dtype=np.uint8)
         assert not text_overlay_rows(cv2.GaussianBlur(image,(5,5),0))
+
+
+def test_dominant_chat_does_not_promote_a_weaker_irl_face_crop():
+    other_person=(.61,0.,.39,.40)
+    assert rank_verified_insets([(54.,other_person)],overlay_score=65.)==[]
+
+
+def test_a_stronger_real_webcam_is_kept_even_with_chat_elsewhere():
+    real=(.75,.13,.25,.30)
+    assert rank_verified_insets([(83.,real)],overlay_score=65.)==[real]
