@@ -18,6 +18,9 @@ OPTIONAL_RUNTIME_FILES = frozenset({
     "core/runtime_revision.txt", "publisher_local/__init__.py", "publisher_local/hybrid_client.py",
     "publisher_local/hybrid_remote.py", "publisher_local/hybrid_sync.py",
     "publisher_local/hybrid_sync_worker.py", "publisher_local/export_registry.py",
+    # These are required in the new package, but absent from older live installs.
+    "core/clip_reedit.py", "core/clip_library.py", "core/render_diagnostics.py",
+    "core/clip_storage_tools.py", "web/clip-filters.js", "web/clip-filters.css",
 })
 
 RUNTIME_FILES = (
