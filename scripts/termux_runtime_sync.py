@@ -40,6 +40,7 @@ RUNTIME_FILES = (
     "core/context_v27.py",
     "core/legacy_top_v29.py",
     "core/render_queue_v28.py",
+    "core/clip_reedit.py",
     "core/clip_series.py",
     "core/disk_guard.py",
     "core/speaker.py",

@@ -319,3 +319,10 @@ body.app-dialog-open{overflow:hidden}
 
 .bobe-intro-text{box-sizing:border-box;width:100%;margin:.25rem 0;padding:.45rem .6rem;border:1px solid var(--edge);border-radius:8px;background:#15141f;color:#dedbe9;font:inherit;resize:vertical}
 .bobe-intro-status{margin:.25rem .75rem;color:#b8c6d5;font-size:.78rem}.bobe-intro-status:empty{display:none}
+
+.clip-player-fixes{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.clip-player-fixes button{min-width:0;padding:7px 6px;font-size:clamp(10px,2.7vw,13px);line-height:1.15;min-height:36px;border-color:#6d60a5}
+.edit-versions,.edit-version,.edit-quick-panel,.edit-quick-rating[open]{display:grid;gap:8px}
+.edit-version,.edit-quick-panel{padding:10px;border:1px solid #4b4460;border-radius:12px}
+.edit-quick-panel p,.edit-version p{margin:0}
+.edit-quick-rating summary{cursor:pointer;padding:8px 0}

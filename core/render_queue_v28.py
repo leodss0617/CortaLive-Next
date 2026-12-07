@@ -300,9 +300,12 @@ def _release_idle_cache(engine, state, allow_current=False):
 def enqueue_edit(engine,ident):
     row=engine.qry("SELECT * FROM clip_edits WHERE id=? AND state='pending'",(ident,),True)
     if not row:return False
-    window=engine.original_window(row['parent_id'])
-    if not window:
-        engine.exe("UPDATE clip_edits SET state='error',error='Gravação original indisponível',updated=? WHERE id=? AND state='pending'",(time.time(),ident))
+    from .clip_reedit import EXTENSIONS, EditSourceUnavailable
+    try:
+        window=engine.edition_window(row['parent_id'],row['mode']) if row['mode'] in EXTENSIONS else engine.original_window(row['parent_id'])
+        if not window:raise EditSourceUnavailable('Gravação original indisponível')
+    except EditSourceUnavailable as exc:
+        engine.exe("UPDATE clip_edits SET state='error',error=?,updated=? WHERE id=? AND state='pending'",(str(exc),time.time(),ident))
         return False
     m,files=window
     return _enqueue(5,'edit:'+ident,('edit',row['job_id'],ident,tuple(files),m['offset'],m['duration'],0))
@@ -635,8 +638,9 @@ def _worker():
             if kind=='edit':
                 row=e.qry("SELECT * FROM clip_edits WHERE id=? AND state='pending'",(ident,),True)
                 if not row:continue
-                window=e.original_window(row['parent_id'])
-                if not window:raise ValueError('Gravação original indisponível')
+                from .clip_reedit import EXTENSIONS, EditSourceUnavailable
+                window=e.edition_window(row['parent_id'],row['mode']) if row['mode'] in EXTENSIONS else e.original_window(row['parent_id'])
+                if not window:raise EditSourceUnavailable('Gravação original indisponível')
                 parent=e.qry('SELECT score FROM clips WHERE id=?',(row['parent_id'],),True)
                 if not parent:raise ValueError('Clipe original removido')
                 if not e.exe("UPDATE clip_edits SET state='rendering',attempts=attempts+1,updated=? WHERE id=? AND state='pending'",(time.time(),ident)):continue
@@ -698,7 +702,9 @@ def _worker():
             if kind=='edit':
                 row=e.qry('SELECT attempts FROM clip_edits WHERE id=?',(ident,),True)
                 retry=transient and row and row['attempts']<3
-                e.exe("UPDATE clip_edits SET state=?,error=?,updated=? WHERE id=? AND state IN ('pending','rendering')",('pending' if retry else 'error','Edição será retomada' if retry else 'Não foi possível gerar a versão alternativa',time.time(),ident))
+                from .clip_reedit import EditSourceUnavailable
+                reason='Edição será retomada' if retry else (message if isinstance(exc,EditSourceUnavailable) else 'Não foi possível gerar a versão alternativa')
+                e.exe("UPDATE clip_edits SET state=?,error=?,updated=? WHERE id=? AND state IN ('pending','rendering')",('pending' if retry else 'error',reason,time.time(),ident))
                 if retry:requeued=_defer_unavailable_task(task,e,message)
             elif transient and not already_saved and _retry_attempts.get(_task_key(task),0)<1 and not cancel_event.is_set():
                 requeued=_defer_unavailable_task(task,e,message)

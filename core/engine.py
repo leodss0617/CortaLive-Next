@@ -230,22 +230,34 @@ def original_window(cid):
     except (OSError,KeyError,TypeError,ValueError):return None
 
 
+def edition_window(cid,mode):
+    from .clip_reedit import EXTENSIONS, with_extension
+    window=original_window(cid)
+    if mode not in EXTENSIONS or not window:return window
+    return with_extension(window,DATA/'sessions'/window[0]['job_id'],mode)
+
+
 def clip_tools(cid):
     c=qry("SELECT id FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
     if not c:raise ValueError('Clipe não encontrado')
     feedback=qry('SELECT moment,layout FROM clip_feedback WHERE clip_id=?',(cid,),True) or {'moment':0,'layout':''}
-    return {'feedback':feedback,'original_available':original_window(cid) is not None,
+    from .clip_reedit import actions
+    window=original_window(cid)
+    return {'feedback':feedback,'original_available':window is not None,
+            'edit_extensions':actions(window,DATA/'sessions'/window[0]['job_id']) if window else [],
             'edits':qry('SELECT id,mode,state,error FROM clip_edits WHERE parent_id=? ORDER BY created DESC LIMIT 8',(cid,))}
 
 
 def request_clip_edit(cid,mode):
     from .dynamic_layout import MODES
     from . import render_queue_v28 as queue
-    if not isinstance(mode,str) or mode not in MODES:raise ValueError('Escolha um dos cinco layouts')
+    from .clip_reedit import EXTENSIONS
+    if not isinstance(mode,str) or (mode not in MODES and mode not in EXTENSIONS):raise ValueError('Escolha um ajuste de final ou enquadramento válido')
     with LOCK:
         c=qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
-        window=original_window(cid)
-        if not c or not window:raise ValueError('Gravação original não disponível para refazer o enquadramento')
+        if not c:raise ValueError('Clipe original não encontrado')
+        window=edition_window(cid,mode)
+        if not window:raise ValueError('Gravação original não disponível para reeditar')
         existing=qry("SELECT id FROM clip_edits WHERE parent_id=? AND mode=? AND state IN ('pending','rendering','done')",(cid,mode),True)
         if existing:return existing['id']
         if qry("SELECT id FROM clip_edits WHERE parent_id=? AND state IN ('pending','rendering')",(cid,),True):raise ValueError('Já existe uma edição em andamento')
@@ -837,7 +849,12 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             available=check_media(intermediate)
             _render_log(jid,'concat','complete',time.monotonic()-phase_started)
             if available<5:raise RuntimeError('Material insuficiente para corte')
-            start=min(max(0,offset),max(0,available-5));duration=min(300,seconds,available-start)
+            from .clip_reedit import EXTENSIONS, EditSourceUnavailable, MISSING_TAIL
+            extending=bool(edit_parent and edit_mode in EXTENSIONS)
+            start=min(max(0,offset),max(0,available-5))
+            if extending and (abs(start-offset)>.05 or available-start<seconds-.35):
+                raise EditSourceUnavailable(MISSING_TAIL)
+            duration=min(330 if extending else 300,seconds,available-start)
             if editorial_analysis and priority=='auto' and abs(duration-seconds)<.25:
                 selected=dynamic_layout.contextual_end(editorial_analysis,duration,score)
                 if selected<duration:
@@ -862,7 +879,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             layout=qry('SELECT camera FROM layouts WHERE job_id=?',(jid,),True)
             from . import dynamic_layout
             from .layout_v3 import video_size
-            mode='layout_'+edit_mode if edit_parent else dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
+            mode='layout_'+edit_mode if edit_parent and not extending else dynamic_layout.normalize_preference((layout or {}).get('camera','auto'))
             source_width,source_height=video_size(intermediate)
             candidates=[];box=None
             try:
@@ -1021,7 +1038,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         f=Path(f)
                         if f.is_symlink() or not f.resolve(strict=True).is_relative_to(folder):raise ValueError('fonte não gerenciada')
                         st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
-                    exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration})))
+                    exe('INSERT OR REPLACE INTO clip_originals VALUES(?,?)',(cid,json.dumps({'job_id':jid,'files':originals,'offset':start,'duration':duration,'available':available})))
                 except (OSError,ValueError):pass
                 _render_log(jid,'persist','complete',time.monotonic()-phase_started)
                 queue.update_progress(100,'Corte salvo')

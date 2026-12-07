@@ -611,52 +611,125 @@ function choiceField(items,value,label){
  for(const [id,name] of items){const o=el('option',name);o.value=String(id);select.append(o)}
  select.value=String(value);return select;
 }
-async function showClipTools(c){
+const EDIT_ENDINGS=[['extend_10','+10 segundos'],['extend_20','+20 segundos'],['extend_30','+30 segundos']];
+async function showClipTools(c,section='all'){
+ const base='/api/clips/'+c.id;
+ let monitor=0,stopped=false;
  try{
-  const data=await api('/api/clips/'+c.id+'/tools');
+  let data=await api(base+'/tools');
   by('clipPlayerVideo').pause();
-  await appDialog({title:'Avaliar e reeditar',message:clipSourceName(c)+' · As avaliações ajudam os próximos cortes.',kind:'tools',icon:'edit',build:body=>{
-   const moment=choiceField([[0,'Sem avaliação'],[1,'Bom momento'],[-1,'Momento ruim']],data.feedback.moment,'Qualidade do momento');
-   const layout=choiceField([['','Sem preferência'],...EDIT_LAYOUTS],data.feedback.layout,'Layout preferido');
-   const message=el('p','','help');
-   const save=actionButton('check','Salvar avaliação','btn primary',async()=>{
-    save.disabled=true;try{await api('/api/clips/'+c.id+'/feedback','POST',{moment:Number(moment.value),layout:layout.value});message.textContent='Avaliação salva. Usada nas próximas escolhas.'}catch(e){message.textContent=e.message}finally{save.disabled=false}
-   });
-   body.append(el('strong','O momento foi bom?'),moment,el('strong','Qual layout você prefere?'),layout,save,message);
-   body.append(el('strong','Nova versão do clipe'));
-   const choose=choiceField(EDIT_LAYOUTS,'reaction','Novo enquadramento');
-   const edit=actionButton('edit','Gerar nova versão','btn',async()=>{
-    edit.disabled=true;try{await api('/api/clips/'+c.id+'/edit','POST',{mode:choose.value});message.textContent='Versão na fila. O original continua intacto. Reabra este painel para conferir.'}catch(e){message.textContent=e.message;edit.disabled=false}
-   });
-   choose.disabled=edit.disabled=!data.original_available||data.edits.some(e=>['pending','rendering'].includes(e.state));
-   body.append(el('p',data.original_available?'A gravação original está disponível. A versão alternativa não entra na fila do TikTok.':'A gravação original não está disponível. Este clipe não pode ser reenquadrado com segurança.'),choose,edit);
-   for(const item of data.edits){
-    const name=EDIT_LAYOUTS.find(x=>x[0]===item.mode)?.[1]||item.mode;
-    const state=({pending:'Na fila',rendering:'Editando',done:'Pronta',error:'Falhou'})[item.state]||item.state;
-    body.append(el('p',name+' · '+state+(item.error?' · '+item.error:'')));
-    if(item.state==='done'){
-     const video=el('video');video.controls=true;video.playsInline=true;video.preload='none';video.src='/api/clip-edits/'+item.id+'/video';video.className='alternate-preview';
-     body.append(video);
-     if(window.CortaLiveAndroid?.shareClip)body.append(actionButton('share','Compartilhar versão','btn',()=>window.CortaLiveAndroid.shareClip(item.id)));
-     if(window.CortaLiveAndroid?.downloadClip)body.append(actionButton('download','Baixar versão','btn',()=>window.CortaLiveAndroid.downloadClip(item.id)));
-     else{const dl=el('a','Baixar MP4','btn');dl.href='/api/clip-edits/'+item.id+'/video';dl.download='CortaLive-'+item.id+'.mp4';body.append(dl)}
-
-    }
-    if(['done','error'].includes(item.state)){
-     let armed=false;const del=actionButton('trash','Excluir versão','btn danger',async()=>{
-      if(!armed){armed=true;actionLabel(del,'trash','Confirmar exclusão da versão');return}
-      del.disabled=true;
-      try{await api('/api/clip-edits/'+item.id+'/delete','POST',{});if(window.CortaLiveAndroid?.deleteManagedCopies)window.CortaLiveAndroid.deleteManagedCopies(item.id);message.textContent='Versão excluída do motor. Reabra o painel para atualizar.';videoCleanup(item.id,body)}
-      catch(e){message.textContent=e.message;del.disabled=false}
-     });body.append(del)
+  const header=section==='end'?'Cortou antes da hora?':section==='frame'?'Corrigir enquadramento':'Avaliar e reeditar';
+  await appDialog({title:header,message:'Cada correção cria uma versão separada. O original e a publicação não mudam.',kind:'tools',icon:'edit',build:body=>{
+   const message=el('p','','help');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
+   const list=el('div',null,'edit-versions');
+   let sending=false,loading=false;
+   const busy=()=>data.edits.some(e=>['pending','rendering'].includes(e.state));
+   const frame=choiceField(EDIT_LAYOUTS,'content','Novo enquadramento');
+   const addTime=choiceField(EDIT_ENDINGS.filter(([mode])=>data.edit_extensions?.includes(mode)),(data.edit_extensions||[])[0]||'','Quanto acrescentar ao final');
+   const add=actionButton('edit','Gerar versão com final maior','btn primary',()=>queueEdit(addTime.value));
+   const reframe=actionButton('edit','Gerar versão reenquadrada','btn primary',()=>queueEdit(frame.value));
+   const frameNote=el('p','Escolha como a imagem deve aparecer na versão corrigida.','help');
+   const tailNote=el('p','','help');
+   const updated=actionButton('refresh','Atualizar versões','btn',()=>reload(true));
+   async function queueEdit(mode){
+    if(sending||busy()||!data.original_available||!mode)return;
+    sending=true;controls();
+    try{
+     await api(base+'/edit','POST',{mode});
+     message.textContent='Versão na fila. O original e a publicação não mudaram.';
+     await reload(false);
+    }catch(e){message.textContent=e.message;}
+    finally{sending=false;controls();}
+   }
+   function controls(){
+    frame.disabled=reframe.disabled=sending||busy()||!data.original_available;
+    addTime.disabled=add.disabled=sending||busy()||!data.original_available||!addTime.options.length;
+    tailNote.textContent=!data.original_available?'A gravação original não está mais disponível.':!Array.isArray(data.edit_extensions)?'Atualize o motor para liberar o ajuste de final.':!addTime.options.length?'Não há pelo menos 10 segundos contínuos de gravação depois deste corte.':'Só serão usados trechos da gravação original que ainda estiverem disponíveis.';
+    frameNote.textContent=data.original_available?'Escolha como a imagem deve aparecer na versão corrigida.':'A gravação original não está disponível para reenquadrar.';
+   }
+   function versions(){
+    const track=JSON.stringify(data.edits.map(x=>[x.id,x.mode,x.state,x.error]));
+    if(list.dataset.edits===track)return;
+    list.dataset.edits=track;
+    videoCleanup(null,list);
+    list.replaceChildren();
+    if(!data.edits.length){list.append(el('p','Ainda não há versões alternativas.','help'));return;}
+    for(const item of data.edits){
+     const label=EDIT_LAYOUTS.find(x=>x[0]===item.mode)?.[1]||EDIT_ENDINGS.find(x=>x[0]===item.mode)?.[1]||'Versão alternativa';
+     const state=({pending:'Na fila',rendering:'Editando',done:'Pronta',error:'Falhou'})[item.state]||'Indisponível';
+     const card=el('div',null,'edit-version');
+     card.append(el('strong',label+' · '+state));
+     if(item.error)card.append(el('p',item.error,'help'));
+     if(item.state==='done'){
+      const video=el('video');video.controls=true;video.playsInline=true;video.preload='none';video.src='/api/clip-edits/'+item.id+'/video';video.className='alternate-preview';
+      video.setAttribute('aria-label','Prévia da versão '+label);
+      video.addEventListener('play',()=>document.querySelectorAll('video').forEach(other=>{if(other!==video)other.pause()}));
+      card.append(video);
+      if(window.CortaLiveAndroid?.shareClip)card.append(actionButton('share','Compartilhar versão','btn',()=>window.CortaLiveAndroid.shareClip(item.id)));
+      if(window.CortaLiveAndroid?.downloadClip)card.append(actionButton('download','Baixar versão','btn',()=>window.CortaLiveAndroid.downloadClip(item.id)));
+      else{const dl=el('a','Baixar MP4','btn');dl.href='/api/clip-edits/'+item.id+'/video';dl.download='CortaLive-'+item.id+'.mp4';card.append(dl);}
+     }
+     if(['done','error'].includes(item.state)){
+      let armed=false;
+      const del=actionButton('trash','Excluir só esta versão','btn danger',async()=>{
+       if(!armed){armed=true;actionLabel(del,'trash','Confirmar exclusão da versão');return;}
+       del.disabled=true;
+       try{await api('/api/clip-edits/'+item.id+'/delete','POST',{});if(window.CortaLiveAndroid?.deleteManagedCopies)window.CortaLiveAndroid.deleteManagedCopies(item.id);
+        message.textContent='Versão excluída. O original continua intacto.';await reload(false);}
+       catch(e){message.textContent=e.message;del.disabled=false;}
+      });card.append(del);
+     }
+     list.append(card);
     }
    }
+   async function reload(tell){
+    if(loading||stopped)return;
+    loading=true;updated.disabled=true;
+    try{
+     const next=await api(base+'/tools');if(stopped)return;
+     const value=addTime.value;data=next;
+     const enabled=EDIT_ENDINGS.filter(([mode])=>data.edit_extensions?.includes(mode));
+     if(enabled.map(x=>x[0]).join(',')!==Array.from(addTime.options,o=>o.value).join(',')){
+      addTime.replaceChildren(...enabled.map(([mode,label])=>{const option=el('option',label);option.value=mode;return option;}));
+      if(enabled.some(x=>x[0]===value))addTime.value=value;
+     }
+     versions();controls();
+     if(tell)message.textContent='Versões atualizadas.';
+    }catch(e){if(tell)message.textContent=e.message;}
+    finally{loading=false;updated.disabled=false;}
+   }
+   const framePanel=el('section',null,'edit-quick-panel');
+   framePanel.append(el('strong','Enquadrou errado'),frameNote,frame,reframe);
+   const endPanel=el('section',null,'edit-quick-panel');
+   endPanel.append(el('strong','Cortou antes da hora'),tailNote,addTime,add);
+   if(section==='end')body.append(endPanel,framePanel);
+   else body.append(framePanel,endPanel);
+   body.append(message,el('strong','Versões para comparar'),el('p','Feche este painel para voltar ao clipe original.','help'),updated,list);
+   const rating=el('details',null,'edit-quick-rating');
+   rating.append(el('summary','Avaliar este clipe'));
+   const moment=choiceField([[0,'Sem avaliação'],[1,'Bom momento'],[-1,'Momento ruim']],data.feedback.moment,'Qualidade do momento');
+   const layout=choiceField([['','Sem preferência'],...EDIT_LAYOUTS],data.feedback.layout,'Layout preferido');
+   const save=actionButton('check','Salvar avaliação','btn',async()=>{
+    save.disabled=true;try{await api(base+'/feedback','POST',{moment:Number(moment.value),layout:layout.value});message.textContent='Avaliação salva.';}catch(e){message.textContent=e.message;}finally{save.disabled=false;}
+   });
+   rating.append(moment,layout,save);body.append(rating);
+   controls();versions();
+   monitor=setInterval(()=>{if(busy())reload(false);},6000);
   }});
- }catch(e){notify(e.message,true)}
+ }catch(e){notify(e.message,true);}
+ finally{stopped=true;clearInterval(monitor);}
 }
-function videoCleanup(id,root){for(const v of root.querySelectorAll('video'))if(v.getAttribute('src')==='/api/clip-edits/'+id+'/video'){v.pause();v.removeAttribute('src');v.load()}}
+function videoCleanup(id,root){
+ for(const v of root.querySelectorAll('video')){
+  if(id!==null&&v.getAttribute('src')!=='/api/clip-edits/'+id+'/video')continue;
+  v.pause();v.removeAttribute('src');v.load();
+ }
+}
+by('clipPlayerTools').addEventListener('click',()=>{if(st.currentClip)showClipTools(st.currentClip);});
+by('clipFixEnd')?.addEventListener('click',()=>{if(st.currentClip)showClipTools(st.currentClip,'end');});
+by('clipFixFrame')?.addEventListener('click',()=>{if(st.currentClip)showClipTools(st.currentClip,'frame');});
 
-by('clipPlayerTools').addEventListener('click',()=>{if(st.currentClip)showClipTools(st.currentClip)});
+
 function formatVideoTime(value){if(!Number.isFinite(value)||value<0)return'0:00';const n=Math.floor(value),h=Math.floor(n/3600),m=Math.floor(n%3600/60),s=n%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`}
 function syncClipPlayer(){const v=by('clipPlayerVideo');if(!v)return;by('clipPlayerTime').textContent=formatVideoTime(v.currentTime)+' / '+formatVideoTime(v.duration);by('clipPlayerSeek').value=String(v.duration?100*v.currentTime/v.duration:0)}
 by('clipPlayerClose').addEventListener('click',()=>closeClipPlayer());
