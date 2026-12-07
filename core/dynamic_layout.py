@@ -460,6 +460,39 @@ def track_subject(source,start,duration,region=(),cancel_event=None):
     if keyframes[-1]!=out[-1]:keyframes.append(out[-1])
     return tuple(keyframes),len(anchors)/max(1,math.ceil(n/2)),stable>=.55 and group_hits/max(1,len(anchors))<.20
 
+def text_overlay_rows(gray):
+    """Detect a persistent column of text-like, regularly spaced chat rows.
+
+    Use short, fragmented bright/dark glyph strokes, not OCR or a fixed
+    platform/corner. A label or subtitles alone do not qualify.
+    """
+    import cv2,numpy as np
+    h,w=gray.shape
+    if h<46 or w<54:return False
+    strip=min(94,max(37,round(w*.64)))
+    kernel=np.ones((5,5),np.uint8)
+    for left in {2,w-strip-2}:
+        roi=gray[3:-3,left:left+strip]
+        for operation in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT):
+            active=cv2.morphologyEx(roi,operation,kernel)>=21
+            counts=active.sum(axis=1)
+            transitions=np.count_nonzero(np.diff(active,axis=1),axis=1)
+            score=np.where((counts>=max(11,strip*.29))&(transitions>=8),counts,0)
+            peaks=np.array([y for y,q in enumerate(score) if q and q>=max(score[max(0,y-3):y+4])])
+            if len(peaks)<5:continue
+            # A stack must span most of a small inset, with few missing rows.
+            # Fractional pitches handle the 640px analysis resize.
+            for pitch in np.arange(7.,19.01,.5):
+                for first in peaks[:min(12,len(peaks))]:
+                    steps=np.rint((peaks-first)/pitch).astype('int32')
+                    near=(steps>=0)&(np.abs(peaks-first-steps*pitch)<=1.65)
+                    hsteps=np.unique(steps[near])
+                    if len(hsteps)>=5 and hsteps[-1]*pitch>=h*.42 and len(hsteps)/(1+hsteps[-1])>=.77:
+                        return True
+    return False
+
+
+
 def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None):
     """Rank real insets using repeated facial evidence, not circular HUD/border geometry."""
     import cv2,numpy as np
@@ -553,6 +586,11 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         # A moving scene around a static printed photo is not a live webcam.
         facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
         if facial_motion<3 or motion_hits<2:continue
+        # Emotes and avatars in scrolling chat can pass face and motion checks.
+        # Reject only recurrent, vertically distributed text; a label or a
+        # subtitle within a real webcam does not establish a chat overlay.
+        if sum(text_overlay_rows(f[y0:y1,x0:x1]) for f in frames)>=max(3,math.ceil(len(frames)*.55)):
+            continue
         # Prefer full inset, with border evidence and enough space around the face.
         score=len(hits)*12+motion_hits*4+edges*1.6+min(movement,28)*.08+w*h*12+min(strength,40)*.35
         rank.append((score,c))
