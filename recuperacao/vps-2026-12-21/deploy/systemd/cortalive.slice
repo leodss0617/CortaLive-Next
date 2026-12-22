@@ -1,0 +1,10 @@
+[Unit]
+Description=Shared resource limits for CortaLive services
+
+[Slice]
+CPUQuota=180%
+CPUWeight=50
+IOWeight=50
+MemoryHigh=1400M
+MemoryMax=1600M
+TasksMax=128

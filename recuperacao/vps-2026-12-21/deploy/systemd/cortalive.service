@@ -1,0 +1,48 @@
+[Unit]
+Description=CortaLive independent capture and rendering engine
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cortalive
+Group=cortalive
+Slice=cortalive.slice
+WorkingDirectory=/opt/cortalive/current
+Environment=CORTALIVE_DATA=/var/lib/cortalive
+Environment=CORTALIVE_PUBLISHER_HOME=/var/lib/cortalive/publisher
+Environment=CORTALIVE_RENDER_WIDTH=720
+Environment=CORTALIVE_TRANSCRIBE=1
+Environment=CORTALIVE_WHISPER_MODEL=base
+Environment=CORTALIVE_MIN_FREE_GB=5
+Environment=HF_HOME=/var/lib/cortalive/models/huggingface
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/cortalive/current/.venv/bin/python -m core.engine --host 127.0.0.1 --port 8766
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+KillSignal=SIGTERM
+UMask=0077
+
+# A separate unprivileged service with persistent writes only in its data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/cortalive
+
+# All CortaLive workers share CPU and memory limits in cortalive.slice.
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

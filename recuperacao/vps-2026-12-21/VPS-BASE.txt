@@ -1,0 +1,2 @@
+Versão de origem: df10a0f650e
+Dependências Python: ver requirements-runtime.txt.

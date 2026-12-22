@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101018">
+  <title>CortaLive Next — Studio</title>
+  <link rel="stylesheet" href="/style.css?v=2.8.1-management1">
+  <link rel="stylesheet" href="/clip-filters.css?v=2.8.1-management1">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><div class="brand-icon">▶</div><div><strong>Corta<span>Live</span></strong><small>STUDIO</small></div></div>
+    <div class="topbar-actions"><div class="server-status" id="server">● Conectando…</div><button class="settings-gear engine-menu-button" type="button" id="openEngineMenu" aria-label="Motores" title="Ligar Codespaces ou usar outro computador">⚡</button><button class="menu-toggle" type="button" id="menuButton" aria-label="Abrir menu" aria-controls="sideDrawer" aria-expanded="false"><span></span><span></span><span></span></button></div>
+  </header>
+  <section id="login" class="login-card hidden">
+    <div class="login-symbol">🔐</div><h1>Conectar ao CortaLive</h1>
+    <p>Você está acessando: <strong id="loginEngine">motor selecionado</strong>.</p>
+    <details class="studio-help"><summary aria-label="Ajuda de conexão" title="Ajuda de conexão">?</summary><div class="studio-help-body">Use a chave exclusiva desse motor. Depois do primeiro login ela fica salva no aplicativo.</div></details>
+    <form id="loginform"><input id="password" type="password" placeholder="Chave de pareamento" autocomplete="off" required><button class="primary" type="submit">Conectar</button></form>
+    <div id="loginerror" class="error" role="alert"></div>
+  </section>
+  <main id="main" class="hidden">
+    <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
+    <div id="connectionNotice" class="connection-notice hidden" role="status"></div>
+    <section id="tab-monitor" class="tabpage">
+      <div class="intro studio-heading"><h1>Monitorar lives</h1><details class="studio-help"><summary aria-label="Sobre o monitoramento" title="Sobre o monitoramento">?</summary><div class="studio-help-body">Até 3 transmissões ao mesmo tempo. O motor continua gravando em segundo plano.</div></details></div>
+      <form id="startform" class="new-live">
+        <div class="studio-label-row"><label for="url">Nova transmissão</label><details class="studio-help"><summary aria-label="Plataformas disponíveis" title="Plataformas disponíveis">?</summary><div class="studio-help-body">YouTube · Kick · Twitch · TikTok Live. A disponibilidade depende da plataforma.</div></details></div>
+        <div class="url-form"><input type="url" id="url" required placeholder="https://kick.com/canal" autocomplete="url"><button class="primary" id="start" type="submit">▶ Iniciar</button></div>
+        <details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="startMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details>
+      </form>
+      <p id="formerror" class="error" role="alert"></p>
+      <div class="metrics"><article><strong id="countRunning">0/3</strong><span>Lives ativas</span></article><article><strong id="countClips">0</strong><span>Cortes salvos</span></article><article><strong id="seconds">0m</strong><span>Vídeo capturado</span></article></div>
+      <div id="hybridNotice" class="channel-notice hidden" role="status"></div>
+      <div class="section-title"><h2><span class="dot"></span>Monitoramentos</h2><button class="subtle" id="refresh" type="button">↻ Atualizar</button></div>
+      <div id="renderProgress" class="render-progress hidden" role="status"></div>
+      <details id="clipRenderDetails" class="cloud-panel management-panel"><summary>Por que meu corte não saiu?</summary>
+        <div class="management-panel-body"><p class="help">Veja se a gravação está em análise, na fila ou faltando material.</p><button id="clipRenderRefresh" class="btn" type="button">Atualizar fila</button><p id="clipRenderReportStatus" class="help" role="status"></p><div id="clipRenderItems" class="management-list"></div></div>
+      </details>
+      <div id="jobs" class="joblist"><div class="empty">Nenhuma transmissão monitorada.</div></div>
+    </section>
+    <section id="tab-live" class="tabpage hidden">
+      <div class="section-title"><h2>Central ao vivo</h2><div class="studio-heading-actions"><span class="limit">3 telas</span><details class="studio-help"><summary aria-label="Como marcar momentos" title="Como marcar momentos">?</summary><div class="studio-help-body">Assista a até 3 lives. <b>Marcar</b> guarda 45s antes e 45s depois (1min30s); se o assunto continuar, pode estender até 2min30s. O motor continua gravando.</div></details></div></div>
+      <div id="livegrid" class="livegrid"><div class="empty">Inicie uma live na aba Monitorar para assistir aqui.</div></div>
+    </section>
+    <section id="tab-clips" class="tabpage hidden">
+      <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes.</div></details></div><span id="total">0 vídeos</span><button id="showAllClips" type="button" class="subtle old-clips">Ver antigos</button></div>
+      <nav aria-label="Listas de clipes"><button id="allClipView" aria-pressed="true">Todos os clipes</button> <button id="seriesClipView" aria-pressed="false">Continuações</button></nav>
+      <div id="clipFilters" aria-label="Filtrar clipes"></div>
+      <p id="clipFilterInfo" class="help" hidden></p>
+      <div class="management-links"><button id="clipQueueOpen" class="subtle" type="button">Ver fila de cortes</button><button id="clipStorageOpen" class="subtle" type="button">Ver uso de espaço</button></div>
+      <div id="clips" class="clipgrid"><div class="empty">Os primeiros cortes aparecerão aqui quando forem gerados.</div></div>
+    </section>
+    <section id="tab-channels" class="tabpage hidden">
+      <div class="section-title"><div class="studio-heading"><h2>Canais cadastrados</h2><details class="studio-help"><summary aria-label="Sobre os canais" title="Sobre os canais">?</summary><div class="studio-help-body">O motor verifica os canais sem manter esta tela aberta. A detecção depende do acesso real de cada plataforma.</div></details></div><strong id="channelCapacity">0/3 capturando</strong></div>
+      <div id="channelEngineNotice" class="channel-notice">Verificando motor…</div>
+      <form id="channelForm" class="new-live channel-form"><div class="studio-label-row"><label for="channelUrl">Novo canal</label><details class="studio-help"><summary aria-label="Plataformas dos canais" title="Plataformas dos canais">?</summary><div class="studio-help-body">Kick, Twitch, YouTube e TikTok são tentados pelo extrator instalado. O suporte depende de cada plataforma.</div></details></div><div class="url-form"><input id="channelUrl" type="url" required placeholder="https://kick.com/canal"><button class="primary" type="submit">＋ Adicionar canal</button></div><details><summary>Nota mínima dos cortes</summary><label>0–100 pontos <input id="channelMinScore" type="number" min="0" max="100" step="1" value="86" required></label></details></form>
+      <div id="channels" class="channel-list"><div class="empty">Nenhum canal cadastrado.</div></div>
+    </section>
+    <section id="tab-publisher" class="tabpage hidden">
+      <div class="section-title"><div><h2>Publicações</h2><p>TikTok · @clipesd.s.s</p></div><button type="button" id="publisherRefresh" class="btn">Atualizar</button></div>
+      <article class="cloud-panel publisher-dashboard"><div class="studio-label-row"><strong>Fila de publicações</strong><details class="studio-help"><summary aria-label="Como funciona a fila" title="Como funciona a fila">?</summary><div class="studio-help-body">Somente vídeos revisados e autorizados individualmente serão enviados. Intervalo mínimo de 60 minutos, na ordem de criação entre aprovados. Limites do serviço também se aplicam. Pausar não cancela um envio já iniciado.</div></details></div><p id="publisherNotice" role="status">Consultando…</p><div id="publisherCounts" class="publisher-metrics" aria-label="Resumo das publicações"></div><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button></article>
+      <div id="publisherReview" class="cloud-panel hidden"></div>
+      <div class="cloud-panel publisher-filters">
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+          <label style="min-width:0;font-size:.85em">Situação
+            <select id="publisherFilter" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px">
+              <option value="all">Todos</option><option value="review">Para revisar</option>
+              <option value="analysis">Em análise / fila</option><option value="context">Com contexto</option>
+              <option value="queue">Agendados / enviados</option>
+              <option value="attention">Precisam de atenção</option>
+            </select>
+          </label>
+          <label style="min-width:0;font-size:.85em">Streamer
+            <select id="publisherStreamer" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px"><option value="">Todos os streamers</option></select>
+          </label>
+        </div>
+        <div class="studio-label-row"><small id="publisherVisibleCount" aria-live="polite"></small><details class="studio-help"><summary aria-label="Sobre as miniaturas" title="Sobre as miniaturas">?</summary><div class="studio-help-body">Miniaturas carregadas conforme você percorre a lista. Toque para tentar novamente.</div></details></div>
+      </div>
+      <div id="publisherList" class="clipgrid"></div>
+    </section>
+    <section id="tab-sent" class="tabpage hidden">
+      <div class="section-title"><div class="studio-heading"><h2>Enviados</h2><details class="studio-help"><summary aria-label="Sobre os enviados">?</summary><div class="studio-help-body">Vídeos publicados e rascunhos entregues ao TikTok. Um rascunho ainda precisa ser finalizado no aplicativo. Excluir do celular remove apenas o arquivo e histórico locais; não cancela nem apaga o conteúdo no TikTok.</div></details></div><button type="button" id="sentRefresh" class="btn">Atualizar</button></div>
+      <small id="sentVisibleCount" aria-live="polite"></small>
+      <div id="sentList" class="clipgrid"></div>
+    </section>
+    <section id="tab-settings" class="tabpage hidden">
+      <div class="intro studio-heading"><h1>Configurações</h1><details class="studio-help"><summary aria-label="Sobre os recursos" title="Sobre os recursos">?</summary><div class="studio-help-body">RAM física e swap são exibidas separadamente. A swap é gerenciada pelo Android e não substitui RAM física. O modo preserva as capturas e adia trabalho pesado quando necessário.</div></details></div>
+      <article class="cloud-panel resource-panel">
+        <div class="section-title"><div><h2>Modo CortaLive</h2><p>Adia trabalho pesado sob pressão de memória; a captura continua e marcações manuais permanecem na fila.</p></div><label class="resource-switch"><input id="resourceModeEnabled" type="checkbox"><span>Gerenciamento adaptativo de memória</span></label></div>
+        <label class="resource-option"><input id="resourceSafeOptimization" type="checkbox"><span>Otimização segura: descarregar caches ociosos próprios sob lock</span></label>
+        <div id="resourceMetrics" class="resource-metrics" aria-live="polite"><span>Carregando estado do motor…</span></div>
+        <p id="resourceReason" class="help" role="status"></p>
+        <button id="settingsMotors" class="subtle" type="button">Motores e conexão</button>
+      </article>
+      <article class="cloud-panel">
+        <div class="section-title"><div><h2>Diagnóstico do sistema</h2><p>Fila, armazenamento e serviços deste motor.</p></div></div>
+        <button id="diagnosticsRefresh" class="btn" type="button">Verificar agora</button>
+        <div id="diagnosticsResults" class="resource-metrics"></div>
+        <p id="diagnosticsStatus" class="help" role="status">Consulta somente leitura. Nenhum arquivo será alterado.</p>
+      </article>
+      <article id="clipStoragePanel" class="cloud-panel management-panel">
+        <div class="section-title"><div><h2>Espaço do CortaLive</h2><p>Clipes, versões e gravações brutas deste motor.</p></div></div>
+        <button id="clipStorageRefresh" class="btn" type="button">Calcular espaço e proteção</button>
+        <div id="clipStorageMetrics" class="resource-metrics"></div>
+        <p id="clipStorageStatus" class="help" role="status">Prévia: nada será excluído.</p>
+        <div id="clipStorageSessions" class="management-list"></div>
+      </article>
+      <article class="cloud-panel">
+        <div class="section-title"><div><h2>Estatísticas por streamer</h2><p>Clipes salvos e suas avaliações neste motor.</p></div></div>
+        <button id="streamerStatsRefresh" class="btn" type="button">Ver estatísticas</button>
+        <div id="streamerStats" class="resource-metrics"></div>
+      </article>
+      <article class="cloud-panel gemini-panel">
+        <div class="section-title"><div><h2>Gemini gratuito</h2><p>Análise de vídeo opcional. Desativada até você configurar e confirmar o projeto.</p></div><label class="resource-switch"><input id="geminiEnabled" type="checkbox"><span>Usar Gemini</span></label></div>
+        <label class="gemini-field">Chave de API <input id="geminiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="Insira ou substitua a chave aqui"></label>
+        <div class="gemini-consent">
+          <label><input id="geminiFreeProject" type="checkbox"> Confirmo que este projeto Google está sem Cloud Billing habilitado. O estado não pode ser verificado pela API.</label>
+          <label><input id="geminiGoogleConsent" type="checkbox"> Autorizo enviar clipes com áudio e vídeo ao Google. Enviarei apenas mídia que tenho direito de processar.</label>
+        </div>
+        <p class="help">No tier gratuito, o Google pode usar o conteúdo enviado para melhorar produtos. Consulte <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">termos e tratamento de dados</a>. A confirmação de projeto sem Cloud Billing é sua; não pode ser verificada pela API. As cotas abaixo são locais e não mostram o saldo global do projeto. Verifique seus limites no <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener">AI Studio</a>.</p>
+        <label class="gemini-field">Modelo multimodal <select id="geminiModel"><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option><option value="gemini-3.8-flash">Gemini 3.8 Flash</option><option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option></select></label>
+        <div class="gemini-quota"><label>RPM do modelo/projeto <input id="geminiRpm" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>TPM do modelo/projeto <input id="geminiTpm" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>RPD do modelo/projeto <input id="geminiRpd" type="number" min="1" inputmode="numeric" placeholder="não informado"></label><label>Teto local/dia <select id="geminiGoal"><option>25</option><option>50</option><option>100</option></select></label><label>Banda de upload KiB/s <select id="geminiUploadRate"><option>512</option><option>768</option><option>1024</option><option>1536</option><option>2048</option></select></label></div>
+        <label class="resource-option"><input id="geminiQuotaConfirmed" type="checkbox"><span>Confirmo que RPM, TPM e RPD acima foram copiados do AI Studio para este modelo e este projeto.</span></label>
+        <p id="geminiState" class="help" role="status">Estado Gemini desconhecido.</p>
+        <div class="gemini-actions"><button id="geminiSave" class="primary" type="button">Salvar configuração</button><button id="geminiTest" class="subtle" type="button">Verificar modelos (listModels; sem gerar tokens)</button><button id="geminiRemove" class="subtle danger" type="button">Remover chave</button></div>
+      </article>
+    </section>
+    <section id="tab-cloud" class="tabpage hidden">
+      <div class="intro studio-heading"><h1>Motor na nuvem</h1><details class="studio-help"><summary aria-label="Sobre Codespaces" title="Sobre Codespaces">?</summary><div class="studio-help-body">Abra o motor no GitHub Codespaces sem procurar nas configurações. A disponibilidade depende da instância e dos limites da conta.</div></details></div>
+      <article class="cloud-panel">
+        <div class="studio-label-row"><strong>Meu Codespace</strong><details class="studio-help"><summary aria-label="Ajuda com Codespaces" title="Ajuda com Codespaces">?</summary><div class="studio-help-body">Veja suas instâncias, abra o editor ou reinicie uma sessão travada pelo GitHub. Se ficar em “Configurando espaço de código”, verifique se a instância está em execução.</div></details></div>
+        <button id="openCloudBrowser" class="primary" type="button">Abrir Codespaces dentro do CortaLive</button>
+      </article>
+    </section>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <footer><details class="studio-help"><summary aria-label="Informações gerais" title="Informações gerais">?</summary><div class="studio-help-body">Uma live é confirmada após receber blocos de vídeo. A prévia depende da plataforma. Grave apenas conteúdo que tenha autorização para usar.</div></details></footer>
+  </main>
+  <div id="menuBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="sideDrawer" class="side-drawer hidden" role="dialog" aria-modal="true" aria-label="Navegação principal" aria-hidden="true" tabindex="-1">
+    <div class="drawer-heading"><div><strong>CortaLive <span class="studio-accent">Studio</span></strong><small class="drawer-subtitle">Sua central de criação</small></div><button id="menuClose" type="button" aria-label="Fechar menu">✕</button></div>
+    <nav class="drawer-nav" aria-label="Seções do aplicativo">
+      <button type="button" data-menu-tab="monitor"><span class="drawer-icon">◉</span><span>Monitorar lives</span></button>
+      <button type="button" data-menu-tab="live"><span class="drawer-icon">▣</span><span>Ao vivo</span><span id="menuLiveCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="clips"><span class="drawer-icon">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="channels"><span class="drawer-icon">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="sent"><span class="drawer-icon">✓</span><span>Enviados</span></button>
+      <button type="button" data-menu-tab="cloud"><span class="drawer-icon">☁</span><span>Nuvem</span></button>
+    </nav>
+    <div class="drawer-footer">
+      <button type="button" id="openSettings"><span class="drawer-icon">⚙</span><span>Configurações</span></button>
+      <button type="button" id="copyBobeIntro" class="bobe-intro-copy"><span class="drawer-icon" aria-hidden="true">▤</span><span>Copiar introdução</span></button>
+      <textarea id="bobeIntroText" class="bobe-intro-text hidden" aria-label="Introdução da conversa do CortaLive" readonly rows="3">Bobe, vim pelo CortaLive. Nesta conversa, quero falar só do CortaLive. Usa o que já sabe sobre o projeto e, se faltar algum detalhe, me pergunta antes de assumir.</textarea>
+      <p id="bobeIntroStatus" class="bobe-intro-status" role="status" aria-live="polite"></p>
+      <a id="openBobe" class="drawer-link" href="https://chatgpt.com/dots" rel="noreferrer"><span class="drawer-icon" aria-hidden="true">◌</span><span>Falar com o Bobe</span><span aria-hidden="true">↗</span></a>
+    </div>
+  </aside>
+</div>
+<section id="clipPlayer" class="clip-player hidden" role="dialog" aria-modal="true" aria-labelledby="clipPlayerTitle" aria-hidden="true">
+  <div id="clipPlayerDialog" class="clip-player-dialog">
+    <header class="clip-player-header"><div class="clip-player-heading"><strong id="clipPlayerTitle"></strong><small id="clipPlayerOrigin">Origem não identificada</small></div><button id="clipPlayerClose" type="button" aria-label="Fechar player">✕</button></header>
+    <div class="clip-player-screen"><video id="clipPlayerVideo" controls playsinline preload="metadata"></video><div id="clipPlayerStatus" class="clip-player-status" role="status"></div></div>
+    <div class="clip-player-tools"><div class="clip-player-transport"><button id="clipPlayerBack" type="button" aria-label="Voltar 10 segundos">↶ 10</button><button id="clipPlayerPlay" type="button" aria-label="Reproduzir ou pausar">▶ / ⏸</button><button id="clipPlayerForward" type="button" aria-label="Avançar 10 segundos">10 ↷</button><span id="clipPlayerTime">0:00 / 0:00</span></div>
+      <input id="clipPlayerSeek" aria-label="Posição do vídeo" type="range" min="0" max="100" step="0.1" value="0">
+      <div class="clip-player-fixes"><button id="clipFixEnd" type="button">Cortou antes da hora</button><button id="clipFixFrame" type="button">Enquadrou errado</button></div>
+      <div class="clip-player-extras"><button id="clipPlayerVolume" type="button" aria-label="Ativar ou desativar som">🔊</button><button id="clipPlayerFullscreen" type="button" aria-label="Tela cheia">⛶ Tela cheia</button><button id="clipPlayerShare" type="button">Compartilhar MP4</button><button id="clipPlayerDownload" type="button">Baixar MP4</button><button id="clipPlayerTools" type="button">Versões e ajustes</button><button id="clipPlayerDelete" class="danger" type="button">Excluir clipe</button></div>
+    </div>
+  </div>
+</section>
+<div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
+<script src="/clip-filters.js?v=2.8.1-management1"></script>
+<script src="/app.js?v=2.8.1-variacao1"></script>
+</body>
+</html>

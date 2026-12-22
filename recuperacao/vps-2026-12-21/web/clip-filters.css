@@ -1,0 +1,11 @@
+.clip-filter-toolbar{margin:10px 0}
+.clip-filter-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:7px}
+.clip-filter-fields>label{display:grid;gap:4px;min-width:0;color:#d8d2e7;font-size:12px}
+.clip-filter-fields input,.clip-filter-fields select{box-sizing:border-box;width:100%;min-width:0;min-height:36px;padding:6px 7px;border:1px solid #4d4860;border-radius:9px;background:#13131d;color:#f2efff;font:inherit}
+.clip-filter-fields input[type=date]{color-scheme:dark}
+.clip-filter-fields input:focus-visible,.clip-filter-fields select:focus-visible,.clip-filter-reset:focus-visible{outline:2px solid #bca0ff;outline-offset:2px}
+.clip-filter-fields [aria-invalid=true]{border-color:#ff8d98}
+.clip-filter-fields .clip-filter-reset{min-width:0;min-height:36px;margin:0;font-size:12px}
+.clip-filter-note{margin:6px 0 0;color:#ffbacb}
+.clip-filter-note:empty{display:none}
+@media(min-width:720px){.clip-filter-fields{grid-template-columns:2fr repeat(5,minmax(0,1fr))}}
