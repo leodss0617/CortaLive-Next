@@ -107,6 +107,36 @@ def handle(h,data,method,path,clip_source=lambda _:None):
             if op=='result' and method=='GET' and not mid:return h.servefile(s.archived_result(pid),'video/mp4')
             raise
         if not op and method=='GET':return h.out(200,project)
+        if op=='highlights' and method=='POST' and not mid:
+            from . import studio_vod as vod
+            from .heavy_work import heavy_work_slot,WorkUnavailable
+            if project.get('title')!='Máquina de cortes' or len(project.get('media',[]))!=1:
+                return h.out(409,{'error':'Escolha um vídeo na Máquina de cortes.'})
+            media=project['media'][0]
+            if media['kind']!='video' or not media['audio'] or not 10<=media['duration']<=vod.MAX_SECONDS:
+                raise ValueError('Escolha um vídeo com áudio, de 10 segundos a 30 minutos.')
+            cached=vod.existing(s,pid)
+            if cached:return h.out(200,dict(cached,project=pid,state='done'))
+            if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
+            task=VOD_TASK={'state':'analyzing','project':pid}
+            def retry():
+                try:
+                    with heavy_work_slot(Path(data)/'heavy-work.lock',min_available_kb=650*1024):
+                        vod.generate(s,project,media['id'],lambda state,index:task.update(state=state,index=index))
+                    task.update(state='done')
+                except WorkUnavailable:
+                    task.update(state='error',error='O motor está ocupado. Tente de novo quando estiver livre.')
+                except ValueError as e:
+                    task.update(state='error',error=str(e))
+                except Exception:
+                    task.update(state='error',error='Não foi possível renderizar este vídeo.')
+                finally:RUN.release()
+            try:threading.Thread(target=retry,daemon=True).start()
+            except Exception:
+                RUN.release()
+                raise
+            return h.out(202,dict(task))
+
         if op=='highlights' and method=='GET' and not mid:
             from . import studio_vod as vod
             index=parse_qs(urlsplit(h.path).query).get('clip',[None])[0]

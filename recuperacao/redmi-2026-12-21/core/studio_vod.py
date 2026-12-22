@@ -1,43 +1,87 @@
 """Bounded, local-only highlights for a user-imported video."""
 from array import array
 from pathlib import Path
-import json, math, shutil, subprocess, sys, tempfile
+import json, math, shutil, subprocess, sys, tempfile, wave
 from statistics import median
 from .studio_export import render
 
-BLOCK=4000
+BLOCK=8000
 MAX_SECONDS=1800
-def picks(levels,duration):
-    if len(levels)<10 or duration<10:
-        return []
-    base=median(levels)
-    smooth=[sum(levels[max(0,i-1):i+2])/len(levels[max(0,i-1):i+2]) for i in range(len(levels))]
-    ranked=sorted(range(len(smooth)),key=lambda i:(-smooth[i],i))
+WINDOW=20
+
+def _db(amplitude):
+    return 20*math.log10(max(1.,amplitude)/32768)
+
+def _score(chunk,previous):
+    if not chunk:return 0.,-90.
+    mean=_db(math.sqrt(sum(x*x for x in chunk)/len(chunk)))
+    peak=_db(max(map(abs,chunk)))
+    frame=max(1,BLOCK//10)
+    quiet=0
+    for i in range(0,len(chunk),frame):
+        part=chunk[i:i+frame]
+        rms=math.sqrt(sum(x*x for x in part)/len(part))
+        if _db(rms)<-38:quiet+=len(part)
+    baseline=median(previous[-12:]) if previous else -29.
+    surprise=max(0,min(25,(mean-baseline)*3.5))
+    intensity=max(0,min(25,(mean+45)*1.4))
+    transient=max(0,min(20,(peak-mean-4)*1.2))
+    activity=20*(1-quiet/len(chunk))
+    if mean<=-65:return 0.,mean
+    return min(100,10+intensity+transient+surprise+activity),mean
+
+def _select(audio,duration,scratch):
+    from . import context_v27 as context
+    rows=[];history=[];pos=0.
+    for i in range(0,len(audio),BLOCK*WINDOW):
+        chunk=audio[i:i+BLOCK*WINDOW]
+        length=min(len(chunk)/BLOCK,max(0.,duration-pos))
+        if length<=0:break
+        wavepath=Path(scratch)/f'bloco-{i}.wav'
+        with wave.open(str(wavepath),'wb') as out:
+            out.setparams((1,2,BLOCK,0,'NONE','not compressed'))
+            if sys.byteorder!='little':chunk.byteswap()
+            out.writeframes(chunk.tobytes())
+            if sys.byteorder!='little':chunk.byteswap()
+        score,mean=_score(chunk,history);history.append(mean)
+        rows.append({'path':str(wavepath),'dur':length,'score':score,
+                     'connection':'video-importado','anchor':pos+length/2})
+        pos+=length
+    if not rows or pos<9.8:raise ValueError('O áudio não cobre tempo suficiente do vídeo.')
+    if all(r['score']==0 for r in rows):
+        return [(0.,min(duration,45.))]
+    # Use the live context planner, but no live minimum: the owner
+    # explicitly chose to process this video. Rank by surrounding activity.
+    ranked=[]
+    for r in rows:
+        a=r['anchor']
+        if r['score']<=0:continue
+        around=context.highlight_score(rows,max(0.,a-20),min(pos,a+25))
+        ranked.append((.55*r['score']+.45*(around or r['score']),a))
     found=[]
-    for i in ranked:
-        if smooth[i]<max(165,base*1.45,base+110):break
-        start=max(0,i-9)
-        end=min(duration,i+15)
-        if end-start<10:continue
-        if any(start<b+4 and end>a-4 for a,b in found):continue
-        found.append((start,end))
+    for _,anchor in sorted(ranked,key=lambda x:(-x[0],x[1])):
+        if any(a-4<anchor<b+4 for a,b in found):continue
+        before=max((b for a,b in found if b<=anchor),default=0.)
+        plan=context.plan_story(rows,anchor,pos,final=True,previous_end=before,editorial=True)
+        if plan is None:continue
+        a,b=plan[3:5];b=min(b,duration)
+        if b-a<9.8 or any(a<y+4 and b>x-4 for x,y in found):continue
+        found.append((a,b))
         if len(found)>=3:break
-    return sorted(found)
+    if found:return sorted(found)
+    return [(0.,min(duration,max(30.,min(45.,pos))))]
 
 def moments(path,duration):
     if not 10<=duration<=MAX_SECONDS:raise ValueError('Escolha um vídeo de 10 segundos a 30 minutos.')
     cmd=['nice','-n','12','ffmpeg','-nostdin','-v','error','-threads','1','-i',str(path),'-map','0:a:0',
          '-vn','-t',str(MAX_SECONDS),'-ar',str(BLOCK),'-ac','1','-c:a','pcm_s16le','-f','s16le','pipe:1']
-    try:b=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,timeout=90)
-    except (OSError, subprocess.SubprocessError) as e:raise ValueError('Não foi possível analisar o áudio desse vídeo.') from e
-    if len(b)>MAX_SECONDS*BLOCK*2:raise ValueError('O áudio excede o limite de análise.')
+    try:b=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,timeout=105)
+    except (OSError,subprocess.SubprocessError) as e:raise ValueError('Não foi possível analisar o áudio desse vídeo.') from e
+    if not b or len(b)>MAX_SECONDS*BLOCK*2:raise ValueError('Não foi possível ler o áudio desse vídeo.')
     a=array('h',b[:len(b)//2*2])
     if sys.byteorder!='little':a.byteswap()
-    levels=[]
-    for i in range(0,len(a),BLOCK):
-        chunk=a[i:i+BLOCK]
-        levels.append(math.sqrt(sum(x*x for x in chunk)/len(chunk)))
-    return picks(levels,duration)
+    with tempfile.TemporaryDirectory(prefix='cortalive-audio-') as scratch:
+        return _select(a,duration,scratch)
 
 def directory(studio,pid):
     return studio.folder(pid)/'cortes-de-video'
@@ -58,7 +102,6 @@ def generate(studio,project,media_id,notify=lambda *_:None):
         return previous
     if folder.exists():raise ValueError('Já há uma saída gerada neste projeto.')
     slices=moments(source,meta['duration'])
-    if not slices:raise ValueError('Não encontrei picos claros no áudio. O arquivo ficou intacto.')
     stages=Path(tempfile.mkdtemp(prefix='.cortes-vod-',dir=folder.parent))
     clips=[]
     try:

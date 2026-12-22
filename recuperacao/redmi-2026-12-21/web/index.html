@@ -106,6 +106,7 @@
           </details>
           <p class="help">Escolha um vídeo com áudio, de 10 segundos a 30 minutos e até 512 MB.</p>
           <button id="machineGo" type="submit" class="primary">Gerar clipes</button>
+          <button id="machineRetry" type="button" class="btn" hidden>Tentar de novo com o mesmo vídeo</button>
           <p id="machineStatus" class="help" role="status"></p>
           <div id="machineResults"></div>
         </form>
@@ -794,7 +795,7 @@ function studioAppleId(address){
  let pid=null,timer=null,busy=false,videoFile=null;
  try { const v=localStorage.getItem(key);if(/^[a-f0-9]{32}$/.test(v))pid=v; } catch {}
  const say=t=>{status.textContent=t};
- function active(v){busy=v;by('Go').disabled=v;by('Link').disabled=v;by('Gallery').disabled=v;by('File').disabled=v;}
+ function active(v){busy=v;by('Go').disabled=v;by('Link').disabled=v;by('Gallery').disabled=v;by('File').disabled=v;if(v)by('Retry').hidden=true;}
  const path=()=>'/api/studio/projects/'+pid+'/highlights';
  const api=async(url,body)=>{
    const method=body===undefined?'GET':'POST';
@@ -823,9 +824,9 @@ function studioAppleId(address){
  }
  function state(r){
    if(r.state==='done'){active(false);show(r.clips||[]);say((r.clips||[]).length+' clipe(s) prontos. Toque para assistir dentro do app.');return;}
-   if(r.state==='error'||r.state==='idle'){active(false);say(r.error||'Este trabalho não está mais ativo. Escolha um vídeo para tentar de novo.');return;}
+   if(r.state==='error'||r.state==='idle'){active(false);by('Retry').hidden=!pid;say(r.error||'Você pode tentar de novo com o último vídeo.');return;}
    active(true);
-   say(({importing:'Recebendo o vídeo…',analyzing:'Analisando os destaques de áudio…',rendering:'Gerando clipe '+r.index+'…'})[r.state]||'Preparando…');
+   say(({importing:'Recebendo o vídeo…',analyzing:'Analisando os trechos e o contexto…',rendering:'Gerando clipe '+r.index+'…'})[r.state]||'Preparando…');
    clearTimeout(timer);timer=setTimeout(poll,3600);
  }
  async function poll(){
@@ -868,6 +869,12 @@ function studioAppleId(address){
      try{localStorage.setItem(key,pid)}catch{}
      state(r);
    }catch(e){active(false);say(e.message);}
+ };
+ by('Retry').onclick=async()=>{
+   if(!pid||busy)return;
+   active(true);say('Analisando de novo o último vídeo…');
+   try{state(await api(path(),{}));}
+   catch(e){active(false);by('Retry').hidden=false;say(e.message);}
  };
  if(pid)poll();
 })();
