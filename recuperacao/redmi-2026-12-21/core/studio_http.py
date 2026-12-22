@@ -115,7 +115,7 @@ def handle(h,data,method,path,clip_source=lambda _:None):
             media=project['media'][0]
             if media['kind']!='video' or not media['audio'] or not 10<=media['duration']<=vod.MAX_SECONDS:
                 raise ValueError('Escolha um vídeo com áudio, de 10 segundos a 30 minutos.')
-            cached=vod.existing(s,pid)
+            cached=vod.existing(s,pid,current_only=True)
             if cached:return h.out(200,dict(cached,project=pid,state='done'))
             if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
             task=VOD_TASK={'state':'analyzing','project':pid}
@@ -144,9 +144,10 @@ def handle(h,data,method,path,clip_source=lambda _:None):
             if index is not None:
                 if index not in ('1','2','3') or not result or not any(str(c['index'])==index for c in result['clips']):
                     return h.out(404,{'error':'Clipe ainda não disponível'})
-                return h.servefile(vod.directory(s,pid)/f'corte-{index}.mp4','video/mp4')
-            if result:return h.out(200,dict(result,state='done'))
+                return h.servefile(vod.output_file(s,pid,result,index),'video/mp4')
             task=VOD_TASK
+            if result and (not task or task.get('project')!=pid or task.get('state')=='done' or result.get('visual_version')==vod.VISUAL_VERSION):
+                return h.out(200,dict(result,state='done'))
             return h.out(200,dict(task) if task and task.get('project')==pid else {'state':'idle'})
 
         if op=='media' and method=='GET' and mid:

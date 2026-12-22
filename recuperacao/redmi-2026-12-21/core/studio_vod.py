@@ -1,13 +1,18 @@
 """Bounded, local-only highlights for a user-imported video."""
 from array import array
+from dataclasses import replace
 from pathlib import Path
 import json, math, shutil, subprocess, sys, tempfile, wave
 from statistics import median
-from .studio_export import render
+from . import dynamic_layout
+from .layout_v3 import video_size
+from .webcam_rect_v27 import detect
 
 BLOCK=8000
 MAX_SECONDS=1800
 WINDOW=20
+VISUAL_VERSION=2
+ASSETS=Path(__file__).resolve().parents[1]/"assets"
 
 def _db(amplitude):
     return 20*math.log10(max(1.,amplitude)/32768)
@@ -83,13 +88,92 @@ def moments(path,duration):
     with tempfile.TemporaryDirectory(prefix='cortalive-audio-') as scratch:
         return _select(a,duration,scratch)
 
-def directory(studio,pid):
-    return studio.folder(pid)/'cortes-de-video'
+def directory(studio,pid,*,legacy=False):
+    suffix='cortes-de-video' if legacy else 'cortes-de-video-visual-v2'
+    return studio.folder(pid)/suffix
 
-def existing(studio,pid):
+def existing(studio,pid,*,current_only=False):
     file=directory(studio,pid)/'cortes.json'
-    if not file.is_file():return None
-    return json.loads(file.read_text())
+    if file.is_file():
+        return json.loads(file.read_text())
+    if current_only:
+        return None
+    prior=directory(studio,pid,legacy=True)/'cortes.json'
+    return json.loads(prior.read_text()) if prior.is_file() else None
+
+def output_file(studio,pid,result,index):
+    return directory(studio,pid,legacy=result.get('visual_version')!=VISUAL_VERSION)/f'corte-{index}.mp4'
+
+def _visual_plan(source,start,duration):
+    width,height=video_size(source)
+    if min(width,height)<2:
+        raise ValueError('Não foi possível identificar o tamanho do vídeo.')
+    candidates=[]
+    if width>=height:
+        window=min(8,duration)
+        for offset in sorted(set((0.,(duration-window)/2,duration-window))):
+            candidate=detect(source,start=start+offset,duration=window)
+            if candidate and len(candidate)>=7 and candidate[6]>0:
+                x,y,w,h=candidate[3:7]
+                if 1.28<=w*width/(h*height)<=2.6 and w*h<=.18 and not any(max(abs(a-b) for a,b in zip(candidate[3:7],c[3:7]))<.035 for c in candidates):
+                    candidates.append(candidate)
+    plan=dynamic_layout.analyze(source,start,duration,candidates)
+    # Do not crop a group to an incidental face. Without an inset, group and
+    # wide/uncertain shots keep the original composition on the portrait canvas.
+    if width<height:
+        plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)]
+    else:
+        plan=[replace(sc,mode='content',preserve=True)
+              if not sc.camera and (sc.mode in ('group','content') or len(sc.faces)>1) else sc
+              for sc in plan]
+    if not plan:
+        raise ValueError('Não foi possível enquadrar este trecho.')
+    return width,height,plan
+
+def _render_visual(source,start,duration,out,scratch):
+    # Analyze a short-GOP copy at reduced resolution to avoid repeatedly
+    # decoding the full-size source on Android. Export always uses the original.
+    proxy=scratch/'analise.mp4'
+    subprocess.run(['nice','-n','12','ffmpeg','-v','error','-nostdin','-y','-threads','2',
+        '-ss',f'{start:.6f}','-i',str(source),'-t',f'{duration:.6f}','-an',
+        '-vf','fps=8,scale=640:-2:flags=fast_bilinear,setsar=1',
+        '-c:v','libx264','-preset','ultrafast','-crf','20','-g','16','-threads','2',
+        '-pix_fmt','yuv420p',str(proxy)],check=True,capture_output=True,timeout=max(90,round(duration*2.5)))
+    _,_,plan=_visual_plan(proxy,0.,duration)
+    width,height=video_size(source)
+    dynamic_layout.make_brand(ASSETS,scratch,plan,'CLIPESDSS',None)
+    frame=ASSETS/'molduras'/'03-brasa.png'
+    seam=ASSETS/'molduras'/'03-brasa-seam.png'
+    shutil.copyfile(frame,scratch/'moldura-frame.png')
+    shutil.copyfile(seam,scratch/'moldura-seam.png')
+    # Same approved Brasa art and seam position as the live renderer.
+    graph=dynamic_layout.graph(plan,width,height,subtitles=False,brand=False)
+    graph=graph.removesuffix('[out]')+'[picture]'
+    label='picture'
+    positions=[dynamic_layout.band_position(sc) for sc in plan]
+    if any(y<dynamic_layout.HEIGHT-dynamic_layout.BAND for y in positions):
+        yy=[y if y<dynamic_layout.HEIGHT-dynamic_layout.BAND else -48 for y in positions]
+        expr=str(yy[-1])
+        for sc,y in reversed(list(zip(plan[:-1],yy[:-1]))):
+            expr=f'if(lt(t,{sc.end:.6f}),{y},{expr})'
+        graph+=f";movie=moldura-seam.png,format=rgba[mseam];[{label}][mseam]overlay=0:'{expr}':format=auto:eof_action=repeat[seamed]"
+        label='seamed'
+    graph+=f';movie=moldura-frame.png,format=rgba[mframe];[{label}][mframe]overlay=0:0:format=auto:eof_action=repeat[framed];[framed]ass=dynamic-labels.ass[out]'
+    cmd=['nice','-n','12','ffmpeg','-v','error','-nostdin','-y','-threads','2',
+         '-ss',f'{start:.6f}','-i',str(source),'-t',f'{duration:.6f}',
+         '-filter_complex_threads','2','-filter_complex',graph,
+         '-map','[out]','-map','0:a:0','-r','24','-c:v','libx264','-preset','ultrafast',
+         '-crf','23','-threads','2','-pix_fmt','yuv420p',
+         '-c:a','aac','-b:a','128k','-movflags','+faststart',str(out)]
+    subprocess.run(cmd,cwd=scratch,timeout=max(180,round(duration*6)),check=True,capture_output=True)
+    check=subprocess.check_output(['ffprobe','-v','error','-show_entries',
+        'stream=codec_type,width,height:format=duration','-of','json',str(out)],timeout=15)
+    info=json.loads(check)
+    if (not any(x.get('width')==720 and x.get('height')==1280 for x in info['streams'])
+        or not any(x.get('codec_type')=='audio' for x in info['streams'])
+        or abs(float(info['format']['duration'])-duration)>.55):
+        raise ValueError('A saída do corte está incompleta.')
+    return [sc.mode for sc in plan]
 
 def generate(studio,project,media_id,notify=lambda *_:None):
     source,meta=studio.media(project,media_id)
@@ -99,20 +183,21 @@ def generate(studio,project,media_id,notify=lambda *_:None):
     previous=existing(studio,project['id'])
     if previous is not None:
         if previous['media']!=media_id:raise ValueError('Crie outro projeto para analisar um vídeo diferente.')
-        return previous
+        if previous.get('visual_version')==VISUAL_VERSION:return previous
     if folder.exists():raise ValueError('Já há uma saída gerada neste projeto.')
-    slices=moments(source,meta['duration'])
+    slices=[(c['start'],c['end']) for c in previous['clips']] if previous else moments(source,meta['duration'])
+    if not slices or len(slices)>3 or any(not 0<=a<b<=meta['duration']+.05 for a,b in slices):
+        raise ValueError('Os limites dos cortes não são válidos.')
     stages=Path(tempfile.mkdtemp(prefix='.cortes-vod-',dir=folder.parent))
     clips=[]
     try:
         for i,(start,end) in enumerate(slices,1):
-            clip=dict(project,timeline=[{'media':media_id,'start':start,'end':end}],layers=[],music=None,voice=1)
-            clip.update(format='9:16',resolution=720)
             name=f'corte-{i}.mp4'
             notify('rendering',i)
-            render(studio,clip,stages/name)
+            with tempfile.TemporaryDirectory(prefix='.visual-',dir=stages) as scratch:
+                _render_visual(source,start,end-start,stages/name,Path(scratch))
             clips.append({'index':i,'start':start,'end':end,'name':name})
-        result={'media':media_id,'clips':clips}
+        result={'media':media_id,'clips':clips,'visual_version':VISUAL_VERSION}
         (stages/'cortes.json').write_text(json.dumps(result))
         stages.rename(folder)
         return result

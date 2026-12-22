@@ -805,7 +805,7 @@ function studioAppleId(address){
    return o;
  };
  const tc=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
- function show(clips){
+ function show(clips,version){
    const list=by('Results');list.replaceChildren();
    for(const c of clips){
      if(![1,2,3].includes(c.index))continue;
@@ -815,7 +815,7 @@ function studioAppleId(address){
        if(!row.open){row.querySelector('video')?.pause();return}
        for(const other of list.querySelectorAll('details'))if(other!==row)other.open=false;
        if(row.querySelector('video'))return;
-       const endpoint=path()+'?clip='+c.index,v=document.createElement('video'),a=document.createElement('a');
+       const endpoint=path()+'?clip='+c.index+'&v='+(version||1),v=document.createElement('video'),a=document.createElement('a');
        v.controls=true;v.playsInline=true;v.preload='metadata';v.style.maxWidth='100%';v.style.maxHeight='55vh';v.src=endpoint;
        a.href=endpoint;a.download='CortaLive-'+c.name;a.textContent='Baixar MP4';
        row.append(v,a);
@@ -823,8 +823,8 @@ function studioAppleId(address){
    }
  }
  function state(r){
-   if(r.state==='done'){active(false);show(r.clips||[]);say((r.clips||[]).length+' clipe(s) prontos. Toque para assistir dentro do app.');return;}
-   if(r.state==='error'||r.state==='idle'){active(false);by('Retry').hidden=!pid;say(r.error||'Você pode tentar de novo com o último vídeo.');return;}
+   if(r.state==='done'){active(false);show(r.clips||[],r.visual_version);by('Retry').textContent='Refazer com logo e enquadramento';by('Retry').hidden=!!r.visual_version;say((r.clips||[]).length+' clipe(s) prontos. Toque para assistir dentro do app.');return;}
+   if(r.state==='error'||r.state==='idle'){active(false);by('Retry').textContent='Tentar de novo com o mesmo vídeo';by('Retry').hidden=!pid;say(r.error||'Você pode tentar de novo com o último vídeo.');return;}
    active(true);
    say(({importing:'Recebendo o vídeo…',analyzing:'Analisando os trechos e o contexto…',rendering:'Gerando clipe '+r.index+'…'})[r.state]||'Preparando…');
    clearTimeout(timer);timer=setTimeout(poll,3600);
