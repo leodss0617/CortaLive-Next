@@ -1,0 +1,2 @@
+# APK de recuperação do CortaLive
+APK 2.8.15, build 51, id br.com.cortalive.next.studio271.notify. Binário idêntico ao APK instalado e assinatura verificada. O app carrega a interface e a Máquina de cortes do motor Termux. Reinstalar o APK não recria as configurações, os servidores, o banco ou as mídias, que devem ser preservados separadamente. Não é necessário desinstalar para atualizar na mesma assinatura.

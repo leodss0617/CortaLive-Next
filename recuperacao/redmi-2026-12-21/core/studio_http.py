@@ -28,25 +28,45 @@ def handle(h,data,method,path,clip_source=lambda _:None):
     if method=='GET' and path=='/api/studio/music':return h.out(200,{'tracks':studio_catalog.entries()})
     base='/api/studio/projects'
     try:
-        if path=='/api/studio/machine':
+        if path in ('/api/studio/machine','/api/studio/machine/gallery'):
             if method!='POST':return h.out(405,{'error':'Use a Máquina de cortes dentro do aplicativo.'})
             from . import studio_vod as vod, studio_video_link as links
+            from .studio_store import MAX_MEDIA
             from .heavy_work import heavy_work_slot, WorkUnavailable
-            raw=h.body().get('url')
-            links.parse_link(raw)
+            gallery=path.endswith('/gallery')
+            if gallery:
+                if h.headers.get('Transfer-Encoding'):raise ValueError('Envio inválido')
+                n=int(h.headers.get('Content-Length','0'))
+                label=Path(parse_qs(urlsplit(h.path).query).get('name',[''])[0]).name
+                if label.rsplit('.',1)[-1].lower() not in ('mp4','mov','webm','mkv') or not 0<n<=MAX_MEDIA:
+                    raise ValueError('Escolha um vídeo MP4, MOV, WebM ou MKV de até 512 MB.')
+            else:
+                raw=h.body().get('url')
+                links.parse_link(raw)
             if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
+            key=None
             try:
                 project=s.create('Máquina de cortes')
                 key=project['id']
                 task=VOD_TASK={'state':'importing','project':key}
+                def checked(meta):
+                    if meta['kind']!='video' or not meta['audio']:raise ValueError('Escolha um vídeo com áudio.')
+                    if not 10<=meta['duration']<=vod.MAX_SECONDS:raise ValueError('Escolha um vídeo de 10 segundos a 30 minutos.')
+                uploaded=None
+                if gallery:
+                    h.connection.settimeout(30)
+                    try:uploaded=s.ingest(key,h.rfile,n,label)
+                    finally:h.connection.settimeout(None)
+                    checked(uploaded['media'][0])
+                    task.update(state='analyzing')
                 def vod_job():
                     try:
-                        with links.fetch_video(raw,Path(data),s.reserve) as source:
-                            meta=s.inspect(source)
-                            if meta['kind']!='video' or not meta['audio']:raise ValueError('O link precisa entregar um vídeo com áudio.')
-                            if not 10<=meta['duration']<=vod.MAX_SECONDS:raise ValueError('Escolha um vídeo de 10 segundos a 30 minutos.')
-                            with source.open('rb') as body:
-                                ready=s.ingest(key,body,source.stat().st_size,source.name)
+                        ready=uploaded
+                        if ready is None:
+                            with links.fetch_video(raw,Path(data),s.reserve) as source:
+                                checked(s.inspect(source))
+                                with source.open('rb') as body:
+                                    ready=s.ingest(key,body,source.stat().st_size,source.name)
                         task.update(state='analyzing')
                         with heavy_work_slot(Path(data)/'heavy-work.lock',min_available_kb=650*1024):
                             vod.generate(s,ready,ready['media'][0]['id'],lambda state,index:task.update(state=state,index=index))
@@ -56,10 +76,13 @@ def handle(h,data,method,path,clip_source=lambda _:None):
                     except ValueError as e:
                         task.update(state='error',error=str(e))
                     except Exception:
-                        task.update(state='error',error='Não foi possível processar esse endereço.')
+                        task.update(state='error',error='Não foi possível processar este vídeo.')
                     finally:RUN.release()
                 threading.Thread(target=vod_job,daemon=True).start()
             except Exception:
+                if gallery and key is not None:
+                    try:s.delete_draft(key)
+                    except (OSError,ValueError,Conflict):pass
                 RUN.release()
                 raise
             return h.out(202,dict(task))

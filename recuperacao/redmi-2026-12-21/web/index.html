@@ -96,9 +96,15 @@
       <div class="section-title"><h2>Máquina de cortes</h2></div>
       <div class="cloud-panel management-panel">
         <form id="machineForm" class="management-panel-body">
-          <label for="machineLink">Link direto do vídeo</label>
-          <input id="machineLink" type="url" required maxlength="4096" placeholder="https://servidor/video.mp4" autocomplete="off">
-          <p class="help">Use um vídeo próprio ou autorizado, com áudio. Até 30 min e 512 MB. Links de páginas, como o do YouTube, não são arquivos de vídeo.</p>
+          <button id="machineGallery" type="button" class="btn primary">Abrir galeria</button>
+          <input id="machineFile" type="file" accept="image/*,video/*" aria-label="Escolher vídeo da galeria" hidden>
+          <p id="machineSelected" class="help">Nenhum vídeo selecionado.</p>
+          <details>
+            <summary>Usar link direto em vez da galeria</summary>
+            <label for="machineLink">Link direto do vídeo</label>
+            <input id="machineLink" type="url" maxlength="4096" placeholder="https://servidor/video.mp4" autocomplete="off">
+          </details>
+          <p class="help">Escolha um vídeo com áudio, de 10 segundos a 30 minutos e até 512 MB.</p>
           <button id="machineGo" type="submit" class="primary">Gerar clipes</button>
           <p id="machineStatus" class="help" role="status"></p>
           <div id="machineResults"></div>
@@ -785,10 +791,10 @@ function studioAppleId(address){
  const by=s=>document.getElementById('machine'+s), form=by('Form'), status=by('Status');
  if(!form)return;
  const key='cortalive:machine:last';
- let pid=null,timer=null,busy=false;
+ let pid=null,timer=null,busy=false,videoFile=null;
  try { const v=localStorage.getItem(key);if(/^[a-f0-9]{32}$/.test(v))pid=v; } catch {}
  const say=t=>{status.textContent=t};
- function active(v){busy=v;by('Go').disabled=v;by('Link').disabled=v;}
+ function active(v){busy=v;by('Go').disabled=v;by('Link').disabled=v;by('Gallery').disabled=v;by('File').disabled=v;}
  const path=()=>'/api/studio/projects/'+pid+'/highlights';
  const api=async(url,body)=>{
    const method=body===undefined?'GET':'POST';
@@ -817,7 +823,7 @@ function studioAppleId(address){
  }
  function state(r){
    if(r.state==='done'){active(false);show(r.clips||[]);say((r.clips||[]).length+' clipe(s) prontos. Toque para assistir dentro do app.');return;}
-   if(r.state==='error'||r.state==='idle'){active(false);say(r.error||'Este trabalho não está mais ativo. Cole o link para tentar de novo.');return;}
+   if(r.state==='error'||r.state==='idle'){active(false);say(r.error||'Este trabalho não está mais ativo. Escolha um vídeo para tentar de novo.');return;}
    active(true);
    say(({importing:'Recebendo o vídeo…',analyzing:'Analisando os destaques de áudio…',rendering:'Gerando clipe '+r.index+'…'})[r.state]||'Preparando…');
    clearTimeout(timer);timer=setTimeout(poll,3600);
@@ -826,17 +832,39 @@ function studioAppleId(address){
    if(!pid)return;
    try{state(await api(path()));}catch(e){active(false);say(e.message);}
  }
+ const mimeExt={'video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm','video/x-matroska':'mkv'};
+ const supported=/[.](mp4|mov|webm|mkv)$/i;
+ by('Gallery').onclick=()=>{by('File').value='';by('File').click()};
+ by('File').onchange=()=>{
+   const file=by('File').files?.[0];
+   if(!file)return;
+   videoFile=null;
+   by('Selected').textContent='Nenhum vídeo selecionado.';
+   if(!supported.test(file.name)&&!mimeExt[file.type]){say('Selecione um vídeo MP4, MOV, WebM ou MKV.');return;}
+   if(file.type&&file.type.startsWith('image/')){say('Selecione um vídeo, não uma foto.');return;}
+   if(file.size<1||file.size>512*1024**2){say('Escolha um vídeo de até 512 MB.');return;}
+   videoFile=file;by('Link').value='';by('Selected').textContent=file.name;say('');
+ };
+ by('Link').oninput=()=>{if(by('Link').value.trim()){videoFile=null;by('File').value='';by('Selected').textContent='Nenhum vídeo selecionado.';}};
+ async function sendVideo(file){
+   const name=supported.test(file.name)?file.name:'video.'+mimeExt[file.type];
+   const response=await fetch('/api/studio/machine/gallery?name='+encodeURIComponent(name),{
+      method:'POST',headers:{'X-CortaLive-Studio':'1'},body:file,credentials:'same-origin',cache:'no-store'});
+   const data=await response.json().catch(()=>null);
+   if(!response.ok)throw Error(data?.error||'Não foi possível importar o vídeo.');
+   return data;
+ }
  form.onsubmit=async ev=>{
    ev.preventDefault();
    if(busy)return;
-   const url=by('Link').value.trim();
-   if(!url.startsWith('https://')){say('Cole um link direto que começa com HTTPS.');return;}
-   active(true);clearTimeout(timer);by('Results').replaceChildren();say('Verificando o link…');
+   const url=by('Link').value.trim(),file=videoFile;
+   if(!file&&!url.startsWith('https://')){say('Escolha um vídeo na galeria ou informe um link direto HTTPS.');return;}
+   active(true);clearTimeout(timer);by('Results').replaceChildren();say(file?'Importando o vídeo…':'Verificando o link…');
    try{
-     const r=await api('/api/studio/machine',{url});
+     const r=file?await sendVideo(file):await api('/api/studio/machine',{url});
      if(!/^[a-f0-9]{32}$/.test(r.project))throw Error('O motor não confirmou o trabalho.');
-     pid=r.project;
-     by('Link').value='';
+     pid=r.project;videoFile=null;
+     by('File').value='';by('Link').value='';by('Selected').textContent='Nenhum vídeo selecionado.';
      try{localStorage.setItem(key,pid)}catch{}
      state(r);
    }catch(e){active(false);say(e.message);}
