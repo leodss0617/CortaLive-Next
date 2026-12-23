@@ -1027,6 +1027,43 @@ function kickCommentPanel(slug, jobId=null){
  sync();return drawer;
 }
 
+
+function installKickAutoPanel(){
+ const panel=by('kickPopular');
+ if(!panel||location.origin!=='http://127.0.0.1:8766'||by('kickAutoPanel'))return;
+ const details=el('details',null,'live-kick-chat');details.id='kickAutoPanel';
+ const summary=el('summary','🤖 Chat automático');
+ const hint=el('p','Usa sua conta conectada. Apenas canais autorizados e monitorados, com intervalo mínimo de 15 minutos. Sem contexto novo, não repete mensagens.','help');
+ const box=el('div'),status=el('p','','help');status.setAttribute('role','status');
+ let busy=false,timer=0;
+ async function load(){
+  if(busy||!details.open)return;
+  busy=true;
+  try{
+   const data=await api('/api/kick/oauth/auto');
+   box.replaceChildren();
+   if(!data.configured){status.textContent='Nenhum canal autorizado configurado.';return;}
+   status.textContent='';
+   for(const row of data.channels||[]){
+    const item=el('div',null,'kick-fav-row');
+    const title=el('span','@'+row.channel+' · '+(row.enabled?'Ativado':'Desativado'),'help');
+    const button=btn(row.enabled?'Desativar':'Ativar','btn',async()=>{
+     button.disabled=true;
+     try{await api('/api/kick/oauth/auto','POST',{channel:row.channel,enabled:!row.enabled});await load();}
+     catch(e){status.textContent=e.message;button.disabled=false;}
+    });
+    item.append(title,button);box.append(item,el('p',row.status||'','help'));
+   }
+  }catch(e){status.textContent=e.message;}
+  finally{busy=false;}
+ }
+ const off=btn('Desativar todos','btn danger',async()=>{try{await api('/api/kick/oauth/auto','POST',{channel:'all',enabled:false});await load()}catch(e){status.textContent=e.message;}});
+ details.append(summary,hint,box,off,status);
+ panel.prepend(details);
+ details.addEventListener('toggle',()=>{if(details.open){load();if(!timer)timer=setInterval(load,30000)}else{clearInterval(timer);timer=0}});
+}
+installKickAutoPanel();
+
 function liveKickSlug(job){
  if(job.platform!=='kick')return null;
  try{const url=new URL(job.url),match=url.pathname.match(/^\/([a-z0-9_-]{1,25})\/?$/i);

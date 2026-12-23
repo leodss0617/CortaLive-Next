@@ -1973,6 +1973,8 @@ def main():
         from . import vps_control,vps_receive
         for callback in (vps_control.poll,vps_receive.run):
             threading.Thread(target=callback,args=(DATA,),daemon=True,name=callback.__module__).start()
+        from . import kick_auto
+        threading.Thread(target=kick_auto.run,args=(DATA,qry),daemon=True,name='kick-auto-authorized').start()
         print('CORTALIVE-VPS-RECEIVER-ONLY',flush=True)
         server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)
         try:server.serve_forever()

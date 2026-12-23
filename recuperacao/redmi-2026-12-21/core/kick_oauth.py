@@ -177,13 +177,17 @@ class Session:
             with self.lock:
                 if self.generation==p[3]:self.error='A Kick não confirmou a conexão. Faça uma nova tentativa.'
             return 'Não foi possível conectar. Volte ao CortaLive.'
-    def send_chat(self,slug,message):
+    def send_chat(self,slug,message,automatic=False,expected_account=None):
         slug=slug.strip().lower() if isinstance(slug,str) else ''
         message=message.strip() if isinstance(message,str) else ''
         if not re.fullmatch(r'[a-z0-9_-]{1,25}',slug) or not 1<=len(message)<=500:
             return 400,{'error':'Informe o nome do canal e uma mensagem de até 500 caracteres.'}
+        if automatic:
+            from .kick_auto import SAFE_MESSAGES
+            if message not in SAFE_MESSAGES:return 400,{'error':'Mensagem automática não permitida.'}
         with self.lock:
             a=self.account
+            if automatic and (not a or a[0]!=expected_account):return 403,{'error':'Conta automática diferente.'}
             if not a or self.clock()>=a[1] or not CHAT_SCOPES<=a[3]:
                 return 403,{'error':'Autorize a leitura do canal e a escrita no chat da Kick primeiro.'}
             if self.sending or (self.last_send is not None and self.clock()-self.last_send<3):
@@ -198,6 +202,8 @@ class Session:
             broadcaster=ch.get('broadcaster_user_id') if ch else None
             if type(broadcaster) is not int or broadcaster<=0:
                 return 404,{'error':'Não achei esse canal na Kick. Confira o nome.'}
+            if automatic and (not isinstance(ch.get('stream'),dict) or ch['stream'].get('is_live') is not True):
+                return 409,{'error':'Canal não está ao vivo.'}
             with self.lock:
                 if self.account is not a or self.clock()>=a[1]:return 409,{'error':'A conta mudou. Confira a conexão e o canal.'}
             payload=json.dumps({'broadcaster_user_id':broadcaster,'content':message,'type':'user'},ensure_ascii=False).encode()
@@ -348,6 +354,12 @@ def handle(h,data,endpoint,method,body=None):
             params={}
         return browser_reply(h,session.finish(cfg,params,data))
     if not h.auth():return h.out(401,{'error':'Não autenticado'})
+    if endpoint=='auto':
+        from . import kick_auto
+        if method=='GET':return h.out(200,kick_auto.public(data))
+        if method!='POST' or h.headers.get('Origin')!=BASE or h.headers.get_content_type()!='application/json':
+            return h.out(403,{'error':'Abra o CortaLive para configurar.'})
+        return h.out(*kick_auto.configure(data,body,session.status()))
     if method=='GET' and endpoint=='channels':
         if not cfg:return h.out(409,{'error':'A integração com a Kick não está configurada.'})
         try:
