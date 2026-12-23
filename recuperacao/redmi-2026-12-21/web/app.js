@@ -1033,7 +1033,7 @@ function installKickAutoPanel(){
  if(!panel||location.origin!=='http://127.0.0.1:8766'||by('kickAutoPanel'))return;
  const details=el('details',null,'live-kick-chat');details.id='kickAutoPanel';
  const summary=el('summary','🤖 Chat automático');
- const hint=el('p','Usa sua conta conectada. Apenas canais autorizados e monitorados, com intervalo mínimo de 15 minutos. Sem contexto novo, não repete mensagens.','help');
+ const hint=el('p','Usa sua conta conectada. Apenas canais autorizados e monitorados, com 100 variações por assunto e intervalo mínimo de 7 minutos. Sem contexto novo, não repete mensagens.','help');
  const box=el('div'),status=el('p','','help');status.setAttribute('role','status');
  let busy=false,timer=0;
  async function load(){

@@ -5,7 +5,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-INTERVAL=900
+from .kick_auto_phrases import SAFE,PHRASES,CATEGORY_BY_TEXT,phrase,category_for
+INTERVAL=420
 LOCK=threading.RLock()
 GREETINGS=('🤖 Bom dia, pessoal!','🤖 Boa tarde, pessoal!','🤖 Boa noite, pessoal!')
 CONTEXT={
@@ -13,7 +14,7 @@ CONTEXT={
  'reaction':'🤖 Novo momento de reação registrado!',
  'talk':'🤖 Novo trecho de conversa registrado!',
 }
-SAFE_MESSAGES=frozenset(GREETINGS+tuple(CONTEXT.values()))
+SAFE_MESSAGES=SAFE
 def slug_url(url):
  try:
   p=urlsplit(url)
@@ -40,20 +41,21 @@ def proposal(now,row,job,clips):
  day=dt.date().isoformat()
  if row.get('greet_day')!=day:
   hour=dt.hour
-  return dict(text=GREETINGS[0 if 5<=hour<12 else 1 if 12<=hour<18 else 2],day=day,clip=None)
+  category='morning' if 5<=hour<12 else 'afternoon' if 12<=hour<18 else 'night'
+  return dict(text=phrase(category,job+day),day=day,clip=None)
  # A delivered cut is evidence of that recorded moment, not a claim about what is happening now.
  # No generic chatter, promotion, provocative replies, or text copied from untrusted titles.
  for clip in sorted(clips,key=lambda c:float(c.get('created') or 0),reverse=True):
   if (clip.get('job_id')!='hybrid-vps-'+job or clip.get('source_platform')!='kick'
       or clip.get('id')==row.get('last_clip') or not 0<=now-float(clip.get('created') or 0)<=900):continue
-  title=str(clip.get('title','')).casefold()
-  category=('game' if re.search(r'\b(jogada|partida|gol|golaço|jogo)\b',title) else
-            'reaction' if re.search(r'\b(react|reação|reage|reagindo)\b',title) else
-            'talk' if re.search(r'\b(conversa|debate|fala|explica)\b',title) else None)
+  category=category_for(clip.get('title'))
   if not category:continue
-  text=CONTEXT[category]
+  # A different wording does not make a repeated subject a new event.
+  used={CATEGORY_BY_TEXT.get(t) for t in row.get('sent_context',[])}
+  used.discard(None)
+  if category in used or len(used)>=3:continue
+  text=phrase(category,clip['id'])
   if text==row.get('last_text'):continue
-  if text in row.get('sent_context',[]):continue
   return dict(text=text,day=None,clip=clip['id'])
  return None
 def load(root):
@@ -81,7 +83,7 @@ def public(root):
  with LOCK:
   cfg=load(root)
   if not cfg:return {'configured':False,'channels':[]}
-  return {'configured':True,'interval':15,'channels':[{'channel':k,'enabled':cfg['rows'].get(k,{}).get('enabled') is True,
+  return {'configured':True,'interval':7,'channels':[{'channel':k,'enabled':cfg['rows'].get(k,{}).get('enabled') is True,
      'last_at':cfg['rows'].get(k,{}).get('sent_at'),'status':cfg['rows'].get(k,{}).get('status','Aguardando live autorizada')} for k in cfg['allowed']]}
 def configure(root,body,account):
  if not isinstance(body,dict) or set(body)!={'channel','enabled'} or type(body['enabled']) is not bool:return 400,{'error':'Opção inválida.'}
