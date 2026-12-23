@@ -246,7 +246,7 @@ function playKickPopular(slug,trigger){
  tools.append(actionButton('play','Reproduzir','btn',start),actionButton('monitor','Monitorar','btn',()=>{
    tab('monitor'); const url=by('url');url.value='https://kick.com/'+slug;url.focus();
  }));
- card.append(heading,frame,tools);player.append(card);start();
+ card.append(heading,frame,tools);if(location.origin==='http://127.0.0.1:8766')card.append(kickCommentPanel(slug));player.append(card);start();
 }
 async function loadKickPopular(force=false){
  const panel=by('kickPopular');if(!panel||location.origin!=='http://127.0.0.1:8766'||st.tab!=='live'||popularLoading||(!force&&Date.now()<popularNext))return;
@@ -951,6 +951,82 @@ window.cortaLiveCloseWide=()=>{if(liveWide)exitLandscape();};
 window.addEventListener('popstate',()=>{if(liveWide)exitLandscape(true);});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&liveWide)exitLandscape();});
 
+
+// CortaLive: private suggestions only. External writes require a deliberate user click.
+function kickCommentProposal({now, state, slug, jobId, clips}) {
+ const interval=15*60*1000;
+ const zone=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'});
+ const parts=Object.fromEntries(zone.formatToParts(now).map(p=>[p.type,p.value]));
+ const day=parts.year+'-'+parts.month+'-'+parts.day;
+ const elapsed=now-Number(state.lastAt||0);
+ if(state.day!==day){
+  const hour=Number(parts.hour);
+  const greeting=hour>=5&&hour<12?'Bom dia':hour>=12&&hour<18?'Boa tarde':'Boa noite';
+  return {text:greeting+', pessoal!',label:'Cumprimento conforme o horário',day,clipId:null};
+ }
+ if(elapsed<interval)return null;
+ const normalized=x=>String(x||'').trim().toLowerCase().replace(/^@/,'');
+ const fresh=(Array.isArray(clips)?clips:[]).filter(c=>{
+  if(!c||typeof c.id!=='string'||c.id===state.clipId||c.reedited||normalized(c.source_platform)!=='kick'||normalized(c.source_name)!==slug)return false;
+  if(jobId&&c.job_id&&c.job_id!==jobId)return false;
+  const created=Number(c.created)*1000;
+  return Number.isFinite(created)&&created<=now&&now-created<=interval;
+ }).sort((a,b)=>Number(b.created)-Number(a.created))[0];
+ if(!fresh)return null;
+ const title=String(fresh.suggested_title||fresh.title||'').trim().slice(0,160);
+ const subject=title.toLocaleLowerCase('pt-BR');
+ const text=/\b(jogada|partida|golaço|gol|jogo)\b/u.test(subject)?'O que vocês acharam dessa jogada?':
+  /\b(react|reação|reage|reagindo)\b/u.test(subject)?'O que vocês acharam dessa reação?':
+  /\b(conversa|debate|fala|explica)\b/u.test(subject)?'O que vocês acharam desse assunto?':
+  'O que vocês acharam desse momento?';
+ return {text,label:'Sugestão baseada em corte recente'+(title?': '+title:''),day,clipId:fresh.id};
+}
+const kickCommentStates=new Map();
+function kickCommentPanel(slug, jobId=null){
+ const drawer=el('details',null,'live-kick-chat live-kick-suggestions');
+ const summary=el('summary','💬 Sugestões de comentários');
+ const help=el('p','Sugestão privada a cada 15 min quando houver contexto. Só envia pela sua conta se você tocar em Enviar.','help');
+ const label=el('p','Abra para gerar sua primeira sugestão.','help');
+ const field=el('textarea',null,'app-dialog-field');field.rows=2;field.maxLength=500;field.placeholder='Escreva ou ajuste a sugestão';field.setAttribute('aria-label','Mensagem para @'+slug);
+ const status=el('p','','help');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+ let sending=false,timer=0,lastSuggestion='';
+ const storageKey='cortalive.kick.suggestion.'+slug;
+ let state=kickCommentStates.get(slug);
+ if(!state){try{state=JSON.parse(sessionStorage.getItem(storageKey)||'{}')||{}}catch(_){state={}};kickCommentStates.set(slug,state)}
+ const sync=()=>{send.disabled=sending||!field.value.trim()||field.value.trim().length>500};
+ const tick=()=>{
+  if(!drawer.isConnected){clearInterval(timer);timer=0;return;}
+  if(!drawer.open||st.tab!=='live'||document.hidden)return;
+  if(field.value.trim()&&field.value!==lastSuggestion)return; // never erase a draft edited by Leo
+  const now=Date.now(),p=kickCommentProposal({now,state,slug,jobId,clips:st.snapshot?.clips});
+  if(!p){if(!field.value.trim())label.textContent='Sem novo contexto confirmado; você também pode escrever a mensagem.';return;}
+  lastSuggestion=p.text;field.value=p.text;label.textContent=p.label;
+  Object.assign(state,{day:p.day,lastAt:now,clipId:p.clipId||state.clipId});
+  try{sessionStorage.setItem(storageKey,JSON.stringify(state))}catch(_){}
+  sync();
+ };
+ const send=actionButton('send','Enviar para @'+slug,'btn primary',async event=>{
+  // Only an actual human click. Timers and generated drafts never call the chat endpoint.
+  if(event.isTrusted!==true||sending||!drawer.isConnected||st.tab!=='live')return;
+  const message=field.value.trim();if(!message||message.length>500)return;
+  sending=true;sync();status.textContent='Enviando pela conta conectada…';
+  try{
+   const result=await api('/api/kick/oauth/chat','POST',{channel:slug,message});
+   if(result?.sent!==true)throw Error('A Kick não confirmou o envio.');
+   status.textContent='Mensagem enviada para @'+slug+'.';
+   if(field.value.trim()===message){field.value='';lastSuggestion='';}
+  }catch(e){status.textContent=e.message||'Não foi possível enviar. Confira a conta da Kick.';}
+  finally{sending=false;sync();}
+ });
+ drawer.append(summary,help,label,field,send,status);
+ field.addEventListener('input',sync);
+ drawer.addEventListener('toggle',()=>{
+  if(drawer.open){tick();if(!timer)timer=setInterval(tick,15000)}
+  else{clearInterval(timer);timer=0}
+ });
+ sync();return drawer;
+}
+
 function liveKickSlug(job){
  if(job.platform!=='kick')return null;
  try{const url=new URL(job.url),match=url.pathname.match(/^\/([a-z0-9_-]{1,25})\/?$/i);
@@ -1035,7 +1111,7 @@ if(!jobs.length){
  return;
 }
 for(const j of jobs){if(cards.has(j.id))continue;const c=el('article',null,'livecard');c.dataset.liveJob=j.id;c.liveJobSnapshot=j;const head=el('div',null,'livehead');head.append(el('strong',compactName(j.url)));head.append(el('span',STATUS[j.state]||j.state,'state '+j.state));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em “Assistir aqui” para abrir o player.','player-empty');holder.append(initial);c.append(holder);
-const chatSlug=liveKickSlug(j);if(chatSlug&&location.origin==='http://127.0.0.1:8766')c.append(kickReader(chatSlug));
+const chatSlug=liveKickSlug(j);if(chatSlug&&location.origin==='http://127.0.0.1:8766')c.append(kickReader(chatSlug),kickCommentPanel(chatSlug,j.id));
 const actions=el('div',null,'player-actions action-grid'),embed=liveEmbed(j);
 const fallback=()=>{
  if(!embed){notify('Prévia indisponível no CortaLive para este link.',true);return;}
