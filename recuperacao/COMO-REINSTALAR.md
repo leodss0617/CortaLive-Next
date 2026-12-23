@@ -1,6 +1,6 @@
 # Como reconstruir o CortaLive pelo GitHub
 
-Este pacote recupera **o sistema**, não os vídeos e dados pessoais que estavam nos aparelhos. A branch privada mantém três peças separadas: APK Android 2.8.16 (52), com 2.8.15 (51) preservado, fontes do motor Termux/Redmi e fontes da VPS (release df10a0f650e).
+Este pacote recupera **o sistema**, não os vídeos e dados pessoais que estavam nos aparelhos. A branch privada mantém três peças separadas: APK Android 2.8.17 (53), com versões anteriores preservadas, fontes do motor Termux/Redmi e fontes da VPS (release df10a0f650e).
 
 ## 1. Baixar e conferir em uma pasta nova
 
@@ -14,7 +14,7 @@ O verificador confere a integridade do APK e dos dois motores; se houver `apksig
 
 ## 2. Reinstalar no Android
 
-- Em aparelho limpo: instale Termux de uma fonte oficial e o APK assinado em `android/CortaLive-2.8.16-Jogo-Chat.apk` (Android 8+). O APK é a interface; **não substitui o motor do Termux**.
+- Em aparelho limpo: instale Termux de uma fonte oficial e o APK assinado em `android/CortaLive-2.8.17.apk` (Android 8+). O APK é a interface; **não substitui o motor do Termux**.
 - Prepare Python, FFmpeg/FFprobe, Node.js, Git, Bash, curl e as ferramentas Termux, incluindo `termux-wake-lock` e `flock`. Referência do Redmi nesta cópia: Python 3.14.10, FFmpeg 9.1 e Node 26.15.1; os pacotes Python de captura observados são `streamlink==8.6.3` e `yt-dlp==2026.12.12`. Use as versões compatíveis da instalação anterior quando disponíveis.
 - Em Termux novo, coloque o conteúdo de `redmi-2026-12-21/` em `$HOME/CortaLive-Next`. Inicie com `bash "$HOME/CortaLive-Next/scripts/termux-server.sh" start`. Antes de abrir o APK, confirme com `curl -fsS http://127.0.0.1:8766/health`. Para Termux:Boot use os scripts incluídos, só depois do teste manual.
 - Em aparelho já configurado, não desinstale nem sobrescreva a pasta em uso. Faça backup local, teste a cópia separada e só troque a versão com gravação e fila paradas. Atualize usando o APK assinado compatível.
@@ -27,7 +27,7 @@ O verificador confere a integridade do APK e dos dois motores; se houver `apksig
 
 ## 4. Recompilar o APK (quando necessário)
 
-`android/rebuild/` contém os fontes nativos e o script que gera o pacote `br.com.cortalive.next.studio271.notify`, build 52, alvo 35 mínimo 26. Requer Android SDK `android.jar` compatível com API 35, JDK, Python, AAPT2, D8, zipalign, apksigner e aapt. Veja `android/README.md` para o comando de compilação. Se perdeu a chave original, prefira instalar o APK assinado já guardado. Um binário assinado com outra chave **não atualiza** a instalação existente.
+`android/rebuild/` contém os fontes nativos e o script que gera o pacote `br.com.cortalive.next.studio271.notify`, build 53, alvo 35 mínimo 26. Requer Android SDK `android.jar` compatível com API 35, JDK, Python, AAPT2, D8, zipalign, apksigner e aapt. Veja `android/README.md` para o comando de compilação. Se perdeu a chave original, prefira instalar o APK assinado já guardado. Um binário assinado com outra chave **não atualiza** a instalação existente.
 
 ## Guarde fora do GitHub, em cópia privada protegida
 

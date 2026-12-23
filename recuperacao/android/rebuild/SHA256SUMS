@@ -6,7 +6,7 @@ b5e8790481547ee66aad49e03fb3dac5198ed98c87bd0c014bb961424b381895  android/app/sr
 b71db9bea61781f2ba9d397e733178d354730960e950ff6edaeeb30d55e46a8e  android/app/src/main/java/br/com/cortalive/next/GameNavigation.java
 143f9fbacc27b89ca272a5a14e719a4e5a0f66b792b55d923f10e38bea33c492  android/app/src/main/java/br/com/cortalive/next/GameOrigin.java
 65b587766da091565656be72c3150625236037baa2b904cf9fddab155bbb128e  android/app/src/main/java/br/com/cortalive/next/GamePaneBounds.java
-a91a6a52dd978b751fc191b58a7ca64f52358fa0bd14300bc46f51e2a523c35e  android/app/src/main/java/br/com/cortalive/next/InlineKickChat.java
+05905fb61122876fd72c99681d9c34458e12732580c353d1b35554e543129f8d  android/app/src/main/java/br/com/cortalive/next/InlineKickChat.java
 d19dbd4605882a40bd4bf06e6f8d8e72da94d53bfa3fb02dbcbd0288a4cbefa3  android/app/src/main/java/br/com/cortalive/next/InlinePokeIdle.java
 fbd8d3c3603e3d659ebfe0434a17e67228af753b25a96c8cac2d6277a64dec5c  android/app/src/main/java/br/com/cortalive/next/LiveNotifications.java
 020490b6eead20b1f2a2255105c2694a210ce0a21c1f00d6249667cb699265f6  android/app/src/main/java/br/com/cortalive/next/MainActivity.java
@@ -17,6 +17,7 @@ d496884a89bb8ce835572bc172b8b80be52fb49bf62d56932d45c072fa26fb1d  android/app/sr
 f939051232dc084484b44f5328eabf2a45ee0d949ee54874c639fcc81fd4dca4  android/app/src/main/res/drawable/ic_notify.xml
 5824f26be60146a2cc0527a451b73626c147a3d50b3e79aed05e7e8180f9517c  android/app/src/main/res/drawable/icon.xml
 66935355047ae7438290dc46b68831f7f97173b14df192b6e466f2bd580f7b4a  android/tests/ClipTransferTest.java
-630ea8334ea06bd2a9851110e0a3c04637c78b43aea9ea9861d9159d36aa91bc  scripts/build-android-termux.sh
-d64cafbf557a2d6bacda28ed6f184442b0f453c5437067f0cb5e63e3b4b794a9  scripts/verify-chat-compact.py
+bd1f252dd43de4afe8beb392a0e40e040dc7c23c7e824fdfcf41e83f3c929b1e  scripts/build-android-termux.sh
+c7b5185097ebb9c891342b575c2dd22c2ae4f23e41e16f5a7cc6505e7a9480aa  scripts/verify-chat-compact.py
+7147311a64b4dbc60a243a16184b64b88b1309fccd3aed8455076626d04d80f4  scripts/verify-chat-header.py
 96e09c10893d290f7d1637fd2d88e519c51dc52bff253612fa1c01c8413a9c92  scripts/verify-game-preload.py

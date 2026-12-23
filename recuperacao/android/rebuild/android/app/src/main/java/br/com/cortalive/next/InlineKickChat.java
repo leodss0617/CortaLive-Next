@@ -12,7 +12,7 @@ import java.util.Collections;
 
 final class InlineKickChat {
  private final FrameLayout parent;
- private final LinearLayout panel;
+ private final LinearLayout panel,header;
  private final WebView browser;
  private final TextView status;
  private String channel;
@@ -33,12 +33,12 @@ final class InlineKickChat {
   this.parent=parent;
   panel=new LinearLayout(owner);panel.setOrientation(LinearLayout.VERTICAL);
   panel.setBackgroundColor(0xff0d0e11);panel.setVisibility(View.GONE);panel.setClipChildren(true);
-  LinearLayout header=new LinearLayout(owner);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(owner,8),0,dp(owner,4),0);
+  header=new LinearLayout(owner);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(owner,8),0,dp(owner,4),0);
   status=new TextView(owner);status.setTextColor(0xffaeb8c0);status.setTextSize(12);status.setSingleLine(true);status.setPadding(0,0,0,0);status.setGravity(Gravity.CENTER_VERTICAL);
   header.addView(status,new LinearLayout.LayoutParams(0,dp(owner,44),1));
   Button retry=new Button(owner);retry.setText("↻");retry.setTextSize(17);retry.setAllCaps(false);retry.setMinWidth(0);retry.setMinimumWidth(0);retry.setMinHeight(0);retry.setMinimumHeight(0);retry.setPadding(0,0,0,0);retry.setTextColor(0xff70e2c4);retry.setBackgroundTintList(ColorStateList.valueOf(0xff172a25));retry.setContentDescription("Recarregar chat da Kick");
   retry.setOnClickListener(v->{if(channel!=null)load();});header.addView(retry,new LinearLayout.LayoutParams(dp(owner,44),dp(owner,44)));
-  panel.addView(header,new LinearLayout.LayoutParams(-1,-2));
+  panel.addView(header,new LinearLayout.LayoutParams(-1,-2));header.setVisibility(View.GONE);
   browser=new WebView(owner);browser.setBackgroundColor(Color.rgb(13,20,30));
   // This WebView is independent: no native bridge, no local engine, no OAuth data.
   WebSettings s=browser.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setTextZoom(85);
@@ -54,14 +54,14 @@ final class InlineKickChat {
     if(r.isForMainFrame()?isPage(url,channel):resource(url))return null;
     return new WebResourceResponse("text/plain","UTF-8",403,"Not allowed",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
    }
-   @Override public void onPageFinished(WebView v,String u){if(!failed&&isPage(u,channel))status.setText("@"+channel);}
+   @Override public void onPageFinished(WebView v,String u){if(!failed&&isPage(u,channel))header.setVisibility(View.GONE);}
    @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame())failure();}
    @Override public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse e){if(r.isForMainFrame()&&e.getStatusCode()>=400)failure();}
   });
   panel.addView(browser,new LinearLayout.LayoutParams(-1,0,1));parent.addView(panel,new FrameLayout.LayoutParams(1,1));
  }
- private void failure(){failed=true;status.setText("Falha no chat. Toque em ↻");}
- private void load(){failed=false;status.setText("Carregando…");browser.loadUrl(page(channel));}
+ private void failure(){failed=true;header.setVisibility(View.VISIBLE);status.setText("Falha no chat. Toque em ↻");}
+ private void load(){failed=false;header.setVisibility(View.GONE);status.setText("Carregando…");browser.loadUrl(page(channel));}
  void show(String slug,int[] box){
   if(!channel(slug))return;
   boolean change=!slug.equals(channel);channel=slug;
