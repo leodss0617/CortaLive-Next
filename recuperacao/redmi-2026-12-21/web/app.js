@@ -1115,7 +1115,7 @@ const kickReader=(()=>{
   }
  }
  return function build(slug){
-  const drawer=el('details',null,'live-kick-chat live-kick-read'),summary=el('summary','Ver chat da Kick');
+  const drawer=el('details',null,'live-kick-chat live-kick-read'),summary=el('summary','Chat da Kick');
   const pane=el('div',null,'kick-reader-slot');pane.dataset.kickChannel=slug;
   const hint=el('p','Para ver o chat aqui, abra a versão 2.8.12 do CortaLive.','help kick-reader-hint');
   drawer.append(summary,pane,hint);
@@ -1147,8 +1147,8 @@ if(!jobs.length){
  if(!root.firstElementChild)root.append(el('div','Inicie uma transmissão em Monitorar para assisti-la aqui.','empty'));
  return;
 }
-for(const j of jobs){if(cards.has(j.id))continue;const c=el('article',null,'livecard');c.dataset.liveJob=j.id;c.liveJobSnapshot=j;const head=el('div',null,'livehead');head.append(el('strong',compactName(j.url)));head.append(el('span',STATUS[j.state]||j.state,'state '+j.state));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em “Assistir aqui” para abrir o player.','player-empty');holder.append(initial);c.append(holder);
-const chatSlug=liveKickSlug(j);if(chatSlug&&location.origin==='http://127.0.0.1:8766')c.append(kickReader(chatSlug),kickCommentPanel(chatSlug,j.id));
+for(const j of jobs){if(cards.has(j.id))continue;const c=el('article',null,'livecard');c.dataset.liveJob=j.id;c.liveJobSnapshot=j;const head=el('div',null,'livehead'),identity=el('div',null,'live-identity');const name=compactName(j.url).split(' / ');identity.append(el('small',name.length>1?name[0].replace('.com','').toUpperCase():'TRANSMISSÃO','live-platform'),el('strong',name.length>1?name.slice(1).join(' / '):name[0]));head.append(identity,el('span',STATUS[j.state]||j.state,'state '+j.state));c.append(head);const holder=el('div',null,'liveplayer');holder.id='player-'+j.id;const initial=el('div','Toque em Assistir para abrir o player.','player-empty');holder.append(initial);c.append(holder);
+const chatSlug=liveKickSlug(j);
 const actions=el('div',null,'player-actions action-grid'),embed=liveEmbed(j);
 const fallback=()=>{
  if(!embed){notify('Prévia indisponível no CortaLive para este link.',true);return;}
@@ -1167,10 +1167,10 @@ const start=()=>{
  }else fallback();
  st.openedPreviews.add(j.id);
 };
-const play=actionButton('play','Assistir aqui','btn',start);
-play.disabled=!embed;actions.append(play);const wide=actionButton('expand','Paisagem','btn',()=>openLandscape(holder,start,wide));wide.disabled=!embed;actions.append(wide);
+const play=actionButton('play','Assistir','btn',start);
+play.disabled=!embed;actions.append(play);const wide=actionButton('expand','Tela cheia','btn',()=>openLandscape(holder,start,wide));wide.disabled=!embed;actions.append(wide);
 const markbtn=actionButton('mark','Marcar 1:30','btn marker',()=>mark(c.liveJobSnapshot));markbtn.dataset.markJob=j.id;actions.append(markbtn);const monitorToggle=actionButton('pause','Pausar','btn',()=>{});monitorToggle.dataset.monitorToggle=j.id;actions.append(monitorToggle);c.append(actions);
-const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c);cards.set(j.id,c)
+const meta=el('div','Recebendo os blocos de vídeo…','live-meta');meta.dataset.progress=j.id;c.append(meta);if(chatSlug&&location.origin==='http://127.0.0.1:8766'){const chatTools=el('section',null,'live-chat-tools');chatTools.setAttribute('aria-label','Interação com a live');chatTools.append(kickReader(chatSlug),kickCommentPanel(chatSlug,j.id));c.append(chatTools);}if(!embed)c.append(el('p','Prévia incorporada indisponível para este link. O monitoramento e as marcações continuam disponíveis.','jobdesc'));root.append(c);cards.set(j.id,c)
 }
 for(const j of jobs){const box=cards.get(j.id);if(!box)continue;box.liveJobSnapshot=j;const badge=box.querySelector('.livehead .state');if(badge){const label=j.state==='CAPTURING'?'● Gravando':(STATUS[j.state]||j.state);if(badge.textContent!==label)badge.textContent=label;if(badge.className!=='state '+j.state)badge.className='state '+j.state}const meta=box.querySelector('[data-progress]');if(meta)meta.textContent=(STATUS[j.state]||j.state)+' · '+fmt(j.seconds)+' capturados'+(j.last_block_at?' · Último bloco: '+new Date(j.last_block_at*1000).toLocaleTimeString():'');const marker=box.querySelector('[data-mark-job]');if(marker)marker.disabled=!canMark(j);const toggle=box.querySelector('[data-monitor-toggle]');if(toggle){toggle.hidden=!j.manual;toggle.disabled=!j.manual;if(j.manual){const label=j.state==='PAUSED'?'Retomar':(j.pause_requested?'Salvando pausa…':'Pausar');if(toggle.dataset.lastLabel!==label){actionLabel(toggle,j.state==='PAUSED'?'play':'pause',label);toggle.dataset.lastLabel=label;}}toggle.disabled=!j.manual||!!j.pause_requested;toggle.onclick=async()=>{try{await api('/api/jobs/'+j.id+'/'+(j.state==='PAUSED'?'resume':'pause'),'POST',{});await refresh()}catch(e){notify(e.message,true)}}}}
 }

@@ -57,8 +57,8 @@
   function mountChoices(levels){
    const list=choices(levels);
    if(!list.length)throw new Error('Nenhuma qualidade disponível');
-   const wrap=document.createElement('label'), select=document.createElement('select');
-   wrap.className='live-quality-control';wrap.textContent='Qualidade';
+   const wrap=document.createElement('div'), select=document.createElement('select');
+   wrap.className='live-quality-control';const caption=document.createElement('span');caption.className='live-quality-caption';caption.textContent='Qualidade';
    select.setAttribute('aria-label','Qualidade da live');
    select.add(new Option('Automática','-1'));
    for(const {height,index} of list)select.add(new Option(height+'p',String(index)));
@@ -83,7 +83,7 @@
    qualityReadout=document.createElement('small');
    qualityReadout.className='live-quality-readout';
    qualityReadout.setAttribute('role','status');
-   wrap.append(select,live,qualityReadout);holder.after(wrap);selection=wrap;
+   wrap.append(caption,select,live,qualityReadout);holder.after(wrap);selection=wrap;
    badge.hidden=true;markQuality();
    return first;
   }
