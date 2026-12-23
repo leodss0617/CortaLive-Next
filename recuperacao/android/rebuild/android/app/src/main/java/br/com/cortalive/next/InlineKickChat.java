@@ -2,6 +2,8 @@ package br.com.cortalive.next;
 import android.app.Activity;
 import android.graphics.Color;
 import android.view.View;
+import android.view.Gravity;
+import android.content.res.ColorStateList;
 import android.webkit.*;
 import android.widget.*;
 import java.io.ByteArrayInputStream;
@@ -15,6 +17,7 @@ final class InlineKickChat {
  private final TextView status;
  private String channel;
  private boolean failed;
+ private static int dp(Activity owner,int value){return Math.round(value*owner.getResources().getDisplayMetrics().density);}
  static boolean channel(String value){return value!=null&&value.matches("[a-z0-9_-]{1,25}");}
  static String page(String slug){if(!channel(slug))throw new IllegalArgumentException();return "https://kick.com/popout/"+slug+"/chat";}
  static boolean isPage(String url,String slug){
@@ -29,16 +32,16 @@ final class InlineKickChat {
  InlineKickChat(Activity owner,FrameLayout parent){
   this.parent=parent;
   panel=new LinearLayout(owner);panel.setOrientation(LinearLayout.VERTICAL);
-  panel.setBackgroundColor(0xff0d141d);panel.setVisibility(View.GONE);panel.setClipChildren(true);
-  LinearLayout header=new LinearLayout(owner);
-  status=new TextView(owner);status.setTextColor(0xffe3f4ed);status.setPadding(10,6,0,6);
-  header.addView(status,new LinearLayout.LayoutParams(0,-2,1));
-  Button retry=new Button(owner);retry.setText("↻");retry.setContentDescription("Recarregar chat da Kick");
-  retry.setOnClickListener(v->{if(channel!=null)load();});header.addView(retry);
+  panel.setBackgroundColor(0xff0d0e11);panel.setVisibility(View.GONE);panel.setClipChildren(true);
+  LinearLayout header=new LinearLayout(owner);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(owner,8),0,dp(owner,4),0);
+  status=new TextView(owner);status.setTextColor(0xffaeb8c0);status.setTextSize(12);status.setSingleLine(true);status.setPadding(0,0,0,0);status.setGravity(Gravity.CENTER_VERTICAL);
+  header.addView(status,new LinearLayout.LayoutParams(0,dp(owner,44),1));
+  Button retry=new Button(owner);retry.setText("↻");retry.setTextSize(17);retry.setAllCaps(false);retry.setMinWidth(0);retry.setMinimumWidth(0);retry.setMinHeight(0);retry.setMinimumHeight(0);retry.setPadding(0,0,0,0);retry.setTextColor(0xff70e2c4);retry.setBackgroundTintList(ColorStateList.valueOf(0xff172a25));retry.setContentDescription("Recarregar chat da Kick");
+  retry.setOnClickListener(v->{if(channel!=null)load();});header.addView(retry,new LinearLayout.LayoutParams(dp(owner,44),dp(owner,44)));
   panel.addView(header,new LinearLayout.LayoutParams(-1,-2));
   browser=new WebView(owner);browser.setBackgroundColor(Color.rgb(13,20,30));
   // This WebView is independent: no native bridge, no local engine, no OAuth data.
-  WebSettings s=browser.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
+  WebSettings s=browser.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setTextZoom(85);
   s.setAllowFileAccess(false);s.setAllowContentAccess(false);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   s.setJavaScriptCanOpenWindowsAutomatically(false);s.setSupportMultipleWindows(false);s.setSafeBrowsingEnabled(true);
   CookieManager.getInstance().setAcceptThirdPartyCookies(browser,false);
@@ -51,14 +54,14 @@ final class InlineKickChat {
     if(r.isForMainFrame()?isPage(url,channel):resource(url))return null;
     return new WebResourceResponse("text/plain","UTF-8",403,"Not allowed",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
    }
-   @Override public void onPageFinished(WebView v,String u){if(!failed&&isPage(u,channel))status.setText("Chat oficial da Kick");}
+   @Override public void onPageFinished(WebView v,String u){if(!failed&&isPage(u,channel))status.setText("@"+channel);}
    @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame())failure();}
    @Override public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse e){if(r.isForMainFrame()&&e.getStatusCode()>=400)failure();}
   });
   panel.addView(browser,new LinearLayout.LayoutParams(-1,0,1));parent.addView(panel,new FrameLayout.LayoutParams(1,1));
  }
- private void failure(){failed=true;status.setText("O chat não carregou. Toque em ↻");}
- private void load(){failed=false;status.setText("Abrindo chat da Kick…");browser.loadUrl(page(channel));}
+ private void failure(){failed=true;status.setText("Falha no chat. Toque em ↻");}
+ private void load(){failed=false;status.setText("Carregando…");browser.loadUrl(page(channel));}
  void show(String slug,int[] box){
   if(!channel(slug))return;
   boolean change=!slug.equals(channel);channel=slug;

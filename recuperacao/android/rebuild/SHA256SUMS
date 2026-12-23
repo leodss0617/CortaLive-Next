@@ -1,3 +1,4 @@
+a04929de8a33611137e449130bee959efe8a3b9a536e00bdfd42c75cc453ad80  TestStudioPicker.java
 b5e8790481547ee66aad49e03fb3dac5198ed98c87bd0c014bb961424b381895  android/app/src/main/AndroidManifest.xml
 853898ff559e0df54adaa630d0fd048274ebe24f8ad2be8198d5e3e9ad84e8d2  android/app/src/main/java/br/com/cortalive/next/ClipProvider.java
 99eca4448888b5ff041ad957b3c097c351beb1208d2c24adb8c0a04a7a4aa0f1  android/app/src/main/java/br/com/cortalive/next/ClipTransfer.java
@@ -5,10 +6,10 @@ b5e8790481547ee66aad49e03fb3dac5198ed98c87bd0c014bb961424b381895  android/app/sr
 b71db9bea61781f2ba9d397e733178d354730960e950ff6edaeeb30d55e46a8e  android/app/src/main/java/br/com/cortalive/next/GameNavigation.java
 143f9fbacc27b89ca272a5a14e719a4e5a0f66b792b55d923f10e38bea33c492  android/app/src/main/java/br/com/cortalive/next/GameOrigin.java
 65b587766da091565656be72c3150625236037baa2b904cf9fddab155bbb128e  android/app/src/main/java/br/com/cortalive/next/GamePaneBounds.java
-ca69249100096fc126cc7079bb3e75f8b3a2f2cc2d8b09ba15df929616f7f68d  android/app/src/main/java/br/com/cortalive/next/InlineKickChat.java
-7eb4657b08a87c1300007b470b2f1f69bf10488c94fc3528e6e0a084bc99d160  android/app/src/main/java/br/com/cortalive/next/InlinePokeIdle.java
+a91a6a52dd978b751fc191b58a7ca64f52358fa0bd14300bc46f51e2a523c35e  android/app/src/main/java/br/com/cortalive/next/InlineKickChat.java
+d19dbd4605882a40bd4bf06e6f8d8e72da94d53bfa3fb02dbcbd0288a4cbefa3  android/app/src/main/java/br/com/cortalive/next/InlinePokeIdle.java
 fbd8d3c3603e3d659ebfe0434a17e67228af753b25a96c8cac2d6277a64dec5c  android/app/src/main/java/br/com/cortalive/next/LiveNotifications.java
-74ebde911210b29b837fb32a6309b185135ba76ac7cae8c615b6460b13ab95c5  android/app/src/main/java/br/com/cortalive/next/MainActivity.java
+020490b6eead20b1f2a2255105c2694a210ce0a21c1f00d6249667cb699265f6  android/app/src/main/java/br/com/cortalive/next/MainActivity.java
 f4a2b586f493281c412207638c9d2a4dae347d56577862a4bc713c0f8f205d55  android/app/src/main/java/br/com/cortalive/next/NotificationBoot.java
 b377c49c1ceb07b6e98cb83b206f5f55e56d355a7d5af907693ab15b70fc98e0  android/app/src/main/java/br/com/cortalive/next/PokeIdleActivity.java
 699dbcb22b18b7da5d0f663899932c3f4e416719488571f8751dacec84a35378  android/app/src/main/java/br/com/cortalive/next/StudioPicker.java
@@ -16,5 +17,6 @@ d496884a89bb8ce835572bc172b8b80be52fb49bf62d56932d45c072fa26fb1d  android/app/sr
 f939051232dc084484b44f5328eabf2a45ee0d949ee54874c639fcc81fd4dca4  android/app/src/main/res/drawable/ic_notify.xml
 5824f26be60146a2cc0527a451b73626c147a3d50b3e79aed05e7e8180f9517c  android/app/src/main/res/drawable/icon.xml
 66935355047ae7438290dc46b68831f7f97173b14df192b6e466f2bd580f7b4a  android/tests/ClipTransferTest.java
-11bf45f248c427a6e62caec4a9a0cba0296047fe596b0365bea83cb57d39a12d  scripts/build-android-termux.sh
-a04929de8a33611137e449130bee959efe8a3b9a536e00bdfd42c75cc453ad80  TestStudioPicker.java
+630ea8334ea06bd2a9851110e0a3c04637c78b43aea9ea9861d9159d36aa91bc  scripts/build-android-termux.sh
+d64cafbf557a2d6bacda28ed6f184442b0f453c5437067f0cb5e63e3b4b794a9  scripts/verify-chat-compact.py
+96e09c10893d290f7d1637fd2d88e519c51dc52bff253612fa1c01c8413a9c92  scripts/verify-game-preload.py

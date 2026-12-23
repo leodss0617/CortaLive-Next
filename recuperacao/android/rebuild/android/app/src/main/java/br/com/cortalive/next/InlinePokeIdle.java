@@ -87,6 +87,13 @@ final class InlinePokeIdle {
  }
  private int dp(int n){return Math.round(n*owner.getResources().getDisplayMetrics().density);}
  private void load(){failed=false;loaded=true;state.setText("Carregando Poké Idle…");game.loadUrl(GameOrigin.HOME);}
+ // Warm up the same isolated WebView without displaying it or holding the screen awake.
+ void preload(){
+  if(loaded)return;
+  panel.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
+  panel.setVisibility(View.INVISIBLE);
+  load();
+ }
  private void place(){
   if(!visible||last==null)return;
   FrameLayout.LayoutParams p=fullscreen?new FrameLayout.LayoutParams(-1,-1):new FrameLayout.LayoutParams(last[2],last[3]);

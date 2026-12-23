@@ -1069,17 +1069,31 @@ function liveKickSlug(job){
  try{const url=new URL(job.url),match=url.pathname.match(/^\/([a-z0-9_-]{1,25})\/?$/i);
  return url.protocol==='https:'&&['kick.com','www.kick.com'].includes(url.hostname)&&!url.username&&!url.password&&match?match[1].toLowerCase():null;}catch(_){return null;}
 }
+function kickChatHeight(bottom,videoBottom,headerHeight){
+ return Math.max(112,Math.floor(bottom-videoBottom-headerHeight-8));
+}
 const kickReader=(()=>{
- let port=null,slot=null,ticket=0,last=null,lastWide=null;
+ let port=null,slot=null,ticket=0,last=null,lastWide=null,focusedCard=null,oldScroll=0;
+ function focusCard(card){
+  if(card===focusedCard)return;
+  if(focusedCard)focusedCard.classList.remove('kick-chat-focused');
+  const entering=!!card&&!focusedCard;
+  const leaving=!card&&!!focusedCard;
+  focusedCard=card;
+  if(entering)oldScroll=window.scrollY;
+  document.body.classList.toggle('kick-chat-focus',!!card);
+  if(card){card.classList.add('kick-chat-focused');window.scrollTo({top:0,behavior:'instant'});}
+  else if(leaving&&!by('tab-live')?.classList.contains('hidden'))window.scrollTo({top:oldScroll,behavior:'instant'});
+ }
  const send=value=>{if(port&&last!==value){try{port.postMessage(value);last=value;}catch(_){}}};
  function update(){
   ticket=0;
   const isWide=document.body.classList.contains('live-wide-active');
   if(port&&lastWide!==isWide){try{port.postMessage(isWide?'live-wide:on':'live-wide:off');lastWide=isWide;}catch(_){}}
   const drawer=slot?.closest('details');
-  if(!slot?.isConnected||!drawer?.open){slot=null;send('');return;}
+  if(!slot?.isConnected||!drawer?.open){slot=null;focusCard(null);send('');return;}
   if(by('tab-live')?.classList.contains('hidden')||isWide||document.fullscreenElement){
-   drawer.open=false;drawer.classList.toggle('kick-reader-docked',false);slot=null;send('');return;
+   drawer.open=false;drawer.classList.toggle('kick-reader-docked',false);slot=null;focusCard(null);send('');return;
   }
   const blocked=document.hidden||by('sideDrawer')?.getAttribute('aria-hidden')==='false'||
      by('appDialog')?.getAttribute('aria-hidden')==='false'||document.body.classList.contains('clip-player-open');
@@ -1090,6 +1104,15 @@ const kickReader=(()=>{
   const bottom=nav?.top>0&&nav.top<h?Math.floor(nav.top):h;
   drawer.style.setProperty('--kick-dock-bottom',Math.max(0,h-bottom)+'px');
   drawer.classList.toggle('kick-reader-docked',true);
+  const card=drawer.closest('.livecard');
+  const player=card?.querySelector('.liveplayer');
+  // Keep the already-running player at the top; hide only nonessential chrome while chatting.
+  focusCard(w<700&&h>350&&player?card:null);
+  if(focusedCard===card&&player){
+   const videoBottom=player.getBoundingClientRect().bottom;
+   const headerHeight=drawer.querySelector('summary').getBoundingClientRect().height;
+   drawer.style.setProperty('--kick-chat-height',kickChatHeight(bottom,videoBottom,headerHeight)+'px');
+  }else drawer.style.removeProperty('--kick-chat-height');
   const r=slot.getBoundingClientRect();
   const x=Math.max(0,Math.ceil(r.left)),y=Math.max(0,Math.ceil(r.top));
   const width=Math.floor(Math.min(r.right,w))-x, height=Math.floor(Math.min(r.bottom,bottom))-y;

@@ -555,7 +555,12 @@ public class MainActivity extends Activity {
  }
  private void syncInline(String geometry){
    if(!trustedInlineDashboard()){hideInline();return;}
-   if("park".equals(geometry)){if(inlineGame!=null)inlineGame.park();return;}
+   if("park".equals(geometry)){
+     if(inlineGame==null)inlineGame=new InlinePokeIdle(MainActivity.this,dashboardFrame);
+     inlineGame.preload();
+     inlineGame.park();
+     return;
+   }
    if(geometry.isEmpty()){hideInline();return;}
    try{
      JSONArray a=new JSONArray(geometry);

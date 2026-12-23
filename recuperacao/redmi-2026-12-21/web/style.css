@@ -786,3 +786,27 @@ button.kick-fav-bubble{border-color:#f6cd69}
 #tab-live .live-kick-suggestions textarea {box-sizing:border-box;max-width:calc(100% - 16px);margin:4px 8px;min-height:64px}
 #tab-live .live-kick-suggestions .help {font-size:12px;line-height:1.4}
 @media(max-width:340px){#tab-live .live-quality-control {grid-template-columns:minmax(0,1fr) auto}#tab-live .live-quality-caption {grid-column:1/-1}}
+
+/* Compact bottom chat: leave more of the live visible. */
+#tab-live .kick-reader-docked {border:1px solid #293631;border-radius:14px 14px 0 0;background:#0e1012;box-shadow:0 -3px 12px #0009;left:max(6px,calc((100% - 540px)/2));right:max(6px,calc((100% - 540px)/2))}
+#tab-live .kick-reader-docked>summary {min-height:44px;padding:11px 32px 10px 12px;font-size:13px;color:var(--white);border-bottom:1px solid #24302c}
+.kick-reader-ready #tab-live .kick-reader-docked .kick-reader-slot {height:min(340px,44vh);height:min(340px,44svh);background:#0d0e11}
+@media(orientation:landscape) and (max-height:480px){.kick-reader-ready #tab-live .kick-reader-docked .kick-reader-slot {height:46vh}}
+
+/* Chat focus: keep the current live visible directly above the chat. */
+body.kick-chat-focus .topbar,body.kick-chat-focus #tab-live::before,
+body.kick-chat-focus #tab-live>:not(#livegrid),
+body.kick-chat-focus #livegrid>.livecard:not(.kick-chat-focused) {display:none!important}
+body.kick-chat-focus:not(.landscape-mode) .shell {padding-top:4px}
+body.kick-chat-focus #livegrid {display:block}
+body.kick-chat-focus #tab-live .kick-chat-focused {margin:0;padding:4px;border-radius:9px;border:0;background:transparent}
+body.kick-chat-focus .kick-chat-focused .livehead {margin:0 0 3px;padding:0 3px;min-height:24px}
+body.kick-chat-focus .kick-chat-focused .live-identity {display:flex;align-items:center;gap:5px}
+body.kick-chat-focus .kick-chat-focused .live-platform {font-size:9px}
+body.kick-chat-focus .kick-chat-focused .livehead strong {font-size:13px;line-height:1.2}
+body.kick-chat-focus .kick-chat-focused .livehead .state {font-size:10px;padding:3px 6px}
+body.kick-chat-focus .kick-chat-focused :is(.live-quality-control,.player-actions,.live-meta,.live-kick-suggestions) {display:none!important}
+body.kick-chat-focus .kick-chat-focused .live-chat-tools {border:0;padding:0;margin:0}
+body.kick-chat-focus #tab-live .kick-reader-docked {border-radius:10px 10px 0 0}
+body.kick-chat-focus #tab-live .kick-reader-docked>summary {min-height:44px;font-size:12px;padding:10px 30px 9px 9px}
+.kick-reader-ready body.kick-chat-focus #tab-live .kick-reader-docked .kick-reader-slot {height:var(--kick-chat-height,44svh);max-height:none}

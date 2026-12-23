@@ -9,6 +9,6 @@ assert 'kickReader(chatSlug),kickCommentPanel(chatSlug,j.id)' in f
 assert "actionButton('expand','Tela cheia'" in f and "actionButton('mark','Marcar 1:30'" in f
 assert 'holder.after(wrap)' in p and 'wrap.append(caption,select,live,qualityReadout)' in p
 assert 'liveplayer:not(.live-wide-player)' in s and '#tab-live .player-actions>.icon-action[hidden]' in s
-assert i.count('v=live-compact-1')==3
+assert 'style.css?v=live-chat-focus3' in i and 'app.js?v=live-chat-focus3' in i and 'live-play.js?v=live-compact-1' in i
 print('8 verificações de estrutura e preservação dos controles: OK')
 
