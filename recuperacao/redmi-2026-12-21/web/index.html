@@ -92,25 +92,62 @@
       </section>
       <div id="livegrid" class="livegrid"><div class="empty">Inicie uma live na aba Monitorar para assistir aqui.</div></div>
     </section>
+<style id="machineV3Style">
+#tab-machine .machine-card{padding:14px;margin-bottom:12px;background:#101212;border:1px solid #272d2b;border-radius:18px;display:grid;gap:12px}
+#tab-machine .machine-heading{display:flex;gap:10px;align-items:center;font-size:1.02rem;font-weight:750;color:#f5f5f5}
+#tab-machine .machine-step{display:grid;place-items:center;width:28px;height:28px;background:#143a31;color:#73e4c3;border-radius:50%;font-size:.85rem;flex-shrink:0}
+#tab-machine .machine-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#tab-machine .machine-field{display:grid;gap:5px;min-width:0;font-size:.83rem;color:#c6ccc9}
+#tab-machine .machine-field select{width:100%;min-width:0;border:1px solid #343a38;background:#080a09;border-radius:10px;padding:12px 7px;color:#f6f7f6}
+#tab-machine .machine-fade{display:flex;align-items:center;gap:9px;color:#d4ddd8;padding:6px 0}
+#tab-machine .machine-fade input{width:20px;height:20px;accent-color:#65dfb8}
+#tab-machine .machine-hero{background:linear-gradient(130deg,#14352b,#101212);border-color:#244b3d}
+#tab-machine .machine-actions{display:flex;gap:8px;flex-wrap:wrap}
+#tab-machine .machine-actions>*{flex:1 1 130px;margin:0;text-align:center;min-width:0}
+#tab-machine .machine-result{border:1px solid #29332f;border-radius:14px;padding:12px;background:#101311;margin:10px 0}
+#tab-machine .machine-result>summary{cursor:pointer;list-style:none;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;font-weight:700}
+#tab-machine .machine-result>summary::-webkit-details-marker{display:none}
+#tab-machine .machine-result>summary small{display:block;color:#aeb8b2;font-size:.79rem;font-weight:500;margin-top:4px}
+#tab-machine .machine-badge{background:#173c30;color:#8aefd0;font-size:.75rem;white-space:nowrap;padding:5px 9px;border-radius:999px}
+#tab-machine .machine-result video{width:100%;max-height:62vh;background:#000;border-radius:12px;object-fit:contain;display:block;margin:12px auto}
+#tab-machine .machine-meta{font-size:.78rem;color:#aab6b0;margin:8px 0}
+#tab-machine .machine-progress{display:flex;align-items:center;gap:9px;color:#75dfbd;font-weight:700}
+#tab-machine .machine-progress[hidden]{display:none}
+#tab-machine .machine-dot{background:#75dfbd;width:8px;height:8px;border-radius:8px;flex-shrink:0}
+#tab-machine #machineGo{width:100%;min-height:52px;border-radius:14px;font-weight:800}
+@media(max-width:350px){#tab-machine .machine-controls{grid-template-columns:1fr}}
+</style>
     <section id="tab-machine" data-section="VÍDEOS GRAVADOS" class="tabpage hidden">
-      <div class="section-title"><h2>Máquina de cortes</h2></div>
-      <div class="cloud-panel management-panel">
-        <form id="machineForm" class="management-panel-body">
-          <button id="machineGallery" type="button" class="btn primary">Abrir galeria</button>
+      <div class="section-title"><h2>Máquina de cortes</h2><span class="machine-badge">9:16</span></div>
+      <form id="machineForm">
+        <div class="machine-card machine-hero">
+          <div class="machine-heading"><span class="machine-step">1</span>Escolha o vídeo</div>
+          <button id="machineGallery" type="button" class="btn primary">＋ Abrir galeria</button>
           <input id="machineFile" type="file" accept="image/*,video/*" aria-label="Escolher vídeo da galeria" hidden>
           <p id="machineSelected" class="help">Nenhum vídeo selecionado.</p>
-          <details>
-            <summary>Usar link direto em vez da galeria</summary>
+          <details><summary>Usar link direto de vídeo</summary>
             <label for="machineLink">Link direto do vídeo</label>
             <input id="machineLink" type="url" maxlength="4096" placeholder="https://servidor/video.mp4" autocomplete="off">
           </details>
-          <p class="help">Escolha um vídeo com áudio, de 10 segundos a 30 minutos e até 512 MB.</p>
-          <button id="machineGo" type="submit" class="primary">Gerar clipes</button>
-          <button id="machineRetry" type="button" class="btn" hidden>Tentar de novo com o mesmo vídeo</button>
+          <small class="help">Vídeo com áudio: 10 s a 30 min, até 512 MB.</small>
+        </div>
+        <div class="machine-card">
+          <div class="machine-heading"><span class="machine-step">2</span>Personalize os cortes</div>
+          <div class="machine-controls">
+            <label class="machine-field">Duração preferida<select id="machineDuration"><option value="auto">Automática</option><option value="short">30–60 segundos</option><option value="medium">1–2 minutos</option><option value="long">2–3 minutos</option></select></label>
+            <label class="machine-field">Quantidade<select id="machineCount"><option value="1">Até 1</option><option value="2">Até 2</option><option value="3" selected>Até 3</option><option value="4">Até 4</option><option value="5">Até 5</option></select></label>
+            <label class="machine-field">Enquadramento<select id="machineFraming"><option value="smart">Inteligente</option><option value="full">Cena inteira</option><option value="fill">Preencher vertical</option></select></label>
+            <label class="machine-field">Efeito visual<select id="machineEffect"><option value="natural">Natural</option><option value="vivid">Cores vivas</option><option value="cinema">Cinema suave</option><option value="bw">Preto e branco</option></select></label>
+          </div>
+          <label class="machine-fade"><input type="checkbox" id="machineFade">Entrada e saída suaves</label>
+          <small class="help">A duração é uma meta: a análise procura pausas naturais e evita encerrar uma fala à força.</small>
+          <button id="machineGo" type="submit" class="primary">✂ Gerar clipes</button>
+          <button id="machineRetry" type="button" class="btn" hidden>Gerar nova versão</button>
+          <div id="machineProgress" class="machine-progress" hidden><span class="machine-dot"></span><span id="machinePhase"></span></div>
           <p id="machineStatus" class="help" role="status"></p>
-          <div id="machineResults"></div>
-        </form>
-      </div>
+        </div>
+        <div class="machine-card"><div class="machine-heading"><span class="machine-step">3</span>Resultados <span id="machineResultCount" class="machine-badge">0</span></div><div id="machineResults"><p class="help">Os seus clipes aparecerão aqui.</p></div></div>
+      </form>
     </section>
     <section id="tab-clips" data-section="BIBLIOTECA" class="tabpage hidden">
       <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes. A nota estima o potencial do momento, não a qualidade do enquadramento. Para comparar, abra Filtros e opções e escolha Maior nota.</div></details></div><span id="total">0 vídeos</span></div>
@@ -795,7 +832,9 @@ function studioAppleId(address){
  let pid=null,timer=null,busy=false,videoFile=null;
  try { const v=localStorage.getItem(key);if(/^[a-f0-9]{32}$/.test(v))pid=v; } catch {}
  const say=t=>{status.textContent=t};
- function active(v){busy=v;by('Go').disabled=v;by('Link').disabled=v;by('Gallery').disabled=v;by('File').disabled=v;if(v)by('Retry').hidden=true;}
+ const prefs=()=>({duration:by('Duration').value,count:Number(by('Count').value),framing:by('Framing').value,effect:by('Effect').value,fade:by('Fade').checked});
+ function restore(o){if(!o)return;for(const [id,k] of [['Duration','duration'],['Count','count'],['Framing','framing'],['Effect','effect']])if(o[k]!==undefined)by(id).value=String(o[k]);by('Fade').checked=!!o.fade;}
+ function active(v){busy=v;for(const id of ['Go','Link','Gallery','File','Duration','Count','Framing','Effect','Fade'])by(id).disabled=v;by('Progress').hidden=!v;if(v)by('Retry').hidden=true;}
  const path=()=>'/api/studio/projects/'+pid+'/highlights';
  const api=async(url,body)=>{
    const method=body===undefined?'GET':'POST';
@@ -805,28 +844,35 @@ function studioAppleId(address){
    return o;
  };
  const tc=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
- function show(clips,version){
-   const list=by('Results');list.replaceChildren();
+ function show(clips,version,recipe,options){
+   const list=by('Results');list.replaceChildren();by('ResultCount').textContent=String(clips.length);
    for(const c of clips){
-     if(![1,2,3].includes(c.index))continue;
+     if(![1,2,3,4,5].includes(c.index))continue;
      const row=document.createElement('details'),title=document.createElement('summary');
-     title.textContent='Clipe '+c.index+' · '+tc(c.start)+' a '+tc(c.end);row.append(title);
+     row.className='machine-result';const info=document.createElement('span'),time=document.createElement('small'),badge=document.createElement('span');info.textContent='Clipe '+c.index;time.textContent=tc(c.start)+' a '+tc(c.end)+' no original';info.append(time);badge.className='machine-badge';badge.textContent=tc(c.end-c.start);title.append(info,badge);row.append(title);
      row.addEventListener('toggle',()=>{
        if(!row.open){row.querySelector('video')?.pause();return}
        for(const other of list.querySelectorAll('details'))if(other!==row)other.open=false;
        if(row.querySelector('video'))return;
-       const endpoint=path()+'?clip='+c.index+'&v='+(version||1),v=document.createElement('video'),a=document.createElement('a');
-       v.controls=true;v.playsInline=true;v.preload='metadata';v.style.maxWidth='100%';v.style.maxHeight='55vh';v.src=endpoint;
-       a.href=endpoint;a.download='CortaLive-'+c.name;a.textContent='Baixar MP4';
-       row.append(v,a);
+       const endpoint=path()+'?clip='+c.index+'&v='+(version||1)+(recipe?'&recipe='+encodeURIComponent(recipe):''),v=document.createElement('video'),a=document.createElement('a');
+       v.controls=true;v.playsInline=true;v.preload='metadata';v.style.maxWidth='100%';v.style.maxHeight='62vh';v.src=endpoint;
+       a.href=endpoint;a.download='CortaLive-'+c.name;a.textContent='Baixar MP4';a.className='btn';
+       const actions=document.createElement('div');actions.className='machine-actions';
+       const share=document.createElement('button');share.type='button';share.className='btn primary';share.textContent='Compartilhar MP4';
+       share.onclick=()=>{
+         if(!/^[a-f0-9]{32}$/.test(c.share_id||'')){say('Clipe ainda não disponível para compartilhar.');return;}
+         if(window.CortaLiveAndroid?.shareClip){try{window.CortaLiveAndroid.shareClip(c.share_id)}catch(e){say('Não foi possível abrir o compartilhamento.')}return;}
+         say('Compartilhamento nativo indisponível neste navegador. Use Baixar MP4.');
+       };
+       actions.append(share,a);v.style.display='block';const meta=document.createElement('p');meta.className='machine-meta';meta.textContent='Vertical 9:16 · 720p'+(c.repaired?' · Enquadramento revisto':'')+(c.uncertain?' · Revisão parcial':'')+(options?.effect&&options.effect!=='natural'?' · Efeito aplicado':'');row.append(v,meta,actions);
      });list.append(row);
    }
  }
  function state(r){
-   if(r.state==='done'){active(false);show(r.clips||[],r.visual_version);by('Retry').textContent='Refazer com logo e enquadramento';by('Retry').hidden=!!r.visual_version;say((r.clips||[]).length+' clipe(s) prontos. Toque para assistir dentro do app.');return;}
+   if(r.state==='done'){active(false);restore(r.options);show(r.clips||[],r.visual_version,r.recipe,r.options);by('Retry').textContent='Gerar nova versão com estes ajustes';by('Retry').hidden=!pid;say(r.warning?'A nova versão não terminou. A versão anterior foi preservada. '+r.warning:(r.clips||[]).length+' clipe(s) prontos. Toque em um resultado para assistir.');return;}
    if(r.state==='error'||r.state==='idle'){active(false);by('Retry').textContent='Tentar de novo com o mesmo vídeo';by('Retry').hidden=!pid;say(r.error||'Você pode tentar de novo com o último vídeo.');return;}
    active(true);
-   say(({importing:'Recebendo o vídeo…',analyzing:'Analisando os trechos e o contexto…',rendering:'Gerando clipe '+r.index+'…'})[r.state]||'Preparando…');
+   by('Phase').textContent=({importing:'Etapa 1 de 3 · Importando',analyzing:'Etapa 2 de 3 · Analisando',rendering:'Etapa 3 de 3 · Gerando clipe '+r.index})[r.state]||'Preparando…';say(r.state==='rendering'?'Aplicando enquadramento, efeito e revisão final.':'O processamento ocorre no motor local.');
    clearTimeout(timer);timer=setTimeout(poll,3600);
  }
  async function poll(){
@@ -849,7 +895,8 @@ function studioAppleId(address){
  by('Link').oninput=()=>{if(by('Link').value.trim()){videoFile=null;by('File').value='';by('Selected').textContent='Nenhum vídeo selecionado.';}};
  async function sendVideo(file){
    const name=supported.test(file.name)?file.name:'video.'+mimeExt[file.type];
-   const response=await fetch('/api/studio/machine/gallery?name='+encodeURIComponent(name),{
+   const o=prefs(),q=new URLSearchParams({name,duration:o.duration,count:String(o.count),framing:o.framing,effect:o.effect,fade:o.fade?'1':'0'});
+   const response=await fetch('/api/studio/machine/gallery?'+q.toString(),{
       method:'POST',headers:{'X-CortaLive-Studio':'1'},body:file,credentials:'same-origin',cache:'no-store'});
    const data=await response.json().catch(()=>null);
    if(!response.ok)throw Error(data?.error||'Não foi possível importar o vídeo.');
@@ -862,7 +909,7 @@ function studioAppleId(address){
    if(!file&&!url.startsWith('https://')){say('Escolha um vídeo na galeria ou informe um link direto HTTPS.');return;}
    active(true);clearTimeout(timer);by('Results').replaceChildren();say(file?'Importando o vídeo…':'Verificando o link…');
    try{
-     const r=file?await sendVideo(file):await api('/api/studio/machine',{url});
+     const r=file?await sendVideo(file):await api('/api/studio/machine',{url,options:prefs()});
      if(!/^[a-f0-9]{32}$/.test(r.project))throw Error('O motor não confirmou o trabalho.');
      pid=r.project;videoFile=null;
      by('File').value='';by('Link').value='';by('Selected').textContent='Nenhum vídeo selecionado.';
@@ -873,7 +920,7 @@ function studioAppleId(address){
  by('Retry').onclick=async()=>{
    if(!pid||busy)return;
    active(true);say('Analisando de novo o último vídeo…');
-   try{state(await api(path(),{}));}
+   try{state(await api(path(),{options:prefs()}));}
    catch(e){active(false);by('Retry').hidden=false;say(e.message);}
  };
  if(pid)poll();

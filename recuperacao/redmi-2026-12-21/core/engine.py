@@ -1501,6 +1501,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 edit=qry("SELECT e.id FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(cid,),True)
                 path=DATA/'edits'/(cid+'.mp4')
                 if edit and path.is_file() and not path.is_symlink():return self.servefile(path,'video/mp4')
+                if not worker_only() and self.client_address[0] in ('127.0.0.1','::1'):
+                    from . import studio_share
+                    vod=studio_share.resolve(DATA,cid)
+                    if vod is not None:return self.servefile(vod,'video/mp4')
                 return self.out(404,{'error':'Clipe não encontrado'})
             return self.servefile(DATA/'clips'/c['filename'],'video/mp4')
         return self.out(404,{'error':'Rota não encontrada'})

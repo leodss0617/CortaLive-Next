@@ -635,7 +635,7 @@ def _wide_upper_corner_has_seam(stack, x0, y0, x1, y1):
             return True
     return False
 
-def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None,role_samples=None,*,extra=False):
+def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=None,role_samples=None,*,extra=False,_weak_corner=False):
     """Rank real insets using repeated facial evidence, not circular HUD/border geometry."""
     import cv2,numpy as np
     from .camera_single import resolve_haar_cascade
@@ -665,6 +665,13 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
     if extra:
         for w,h in ((.25,.25),(.22,.22),(.30,.30),(.36,.35),(.27,.34)):
             candidates.extend((((1-w)/2,0,w,h),(0,(1-h)/2,w,h),(1-w,(1-h)/2,w,h)))
+    if _weak_corner:
+        # Narrow second pass only if normal verification found no camera.
+        # A dark webcam can have a soft right/left seam despite an unmistakable
+        # bottom border; sample plausible small top corners separately so
+        # a rejected approximate rectangle cannot suppress the better one.
+        candidates=[(x,0.,w,h) for w,h in ((.245,.27),(.27,.29),(.22,.24))
+                    for x in (0.,1-w)]
     stack=np.stack(frames).astype('float32')
     dx=np.percentile(np.abs(np.diff(stack,axis=2)),65,axis=0)
     dy=np.percentile(np.abs(np.diff(stack,axis=1)),65,axis=0)
@@ -744,11 +751,23 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
         # Strong persistent rectangular borders allow a profile/occlusion
         # case with two detections; weak geometry needs repeated evidence.
         if extra and min(sides)>=17 and len(hits)<2:continue
-        if (not extra or min(sides)<17) and (edges<2 or (len(hits)<max(3,math.ceil(len(frames)*.57)) and not (len(hits)>=2 and edges>=4 and strength>=11))):continue
+        if _weak_corner:
+            # Do not lower the global edge guard. Only corroborate the weak
+            # seam with repeated moving faces and strong orthogonal geometry.
+            if (len(frames)<7 or len(hits)<6 or motion_hits<5
+                    or x0>5 and x1<635 or y0>5 or len(sides)!=2
+                    or not .22<=w<=.30 or not .22<=h<=.32
+                    or strength<9. or max(sides)<40.):continue
+        elif (not extra or min(sides)<17) and (edges<2 or (len(hits)<max(3,math.ceil(len(frames)*.57)) and not (len(hits)>=2 and edges>=4 and strength>=11))):continue
         # A static map/HUD must not count as a camera. Genuine webcam pixels change.
         crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
         movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
         if movement<3:continue
+        if _weak_corner:
+            outside=np.ones((360,640),dtype=bool)
+            outside[y0:y1,x0:x1]=False
+            outside_motion=float(np.median([np.abs(a-b)[outside].mean() for a,b in zip(stack,stack[1:])]))
+            if movement<max(4.,2.0*outside_motion):continue
         # A moving scene around a static printed photo is not a live webcam.
         facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
         if facial_motion<3 or motion_hits<(1 if extra and min(sides)>=17 else 2):continue
@@ -762,7 +781,10 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
             overlay_score=score if overlay_score is None else max(score,overlay_score)
             continue
         rank.append((score,c))
-    return rank_verified_insets(rank,overlay_score)
+    result=rank_verified_insets(rank,overlay_score)
+    if not result and overlay_score is None and not extra and not _weak_corner and duration>=20:
+        return verified_webcams(source,start,duration,(),advice,cancel_event,extra=False,_weak_corner=True)
+    return result
 
 
 def rank_verified_insets(rank,overlay_score=None):
@@ -1426,10 +1448,106 @@ def graph(plan,w,h,subtitles=False,brand=True,*,moldura=False):
     g.append(f'[{label}]'+('ass=subtitles.ass[out]' if subtitles else 'null[out]'))
     return ';'.join(g)
 
-def quality_retry_plan(plan,duration,issue,preference,*,automatic):
-    """Use the original full picture only when an automatic panel failed."""
+def _panel_scan(path,duration,width,height,start=0.):
+    import numpy as np
+    args=['ffmpeg','-v','error','-nostdin','-threads','2','-ss',str(start),'-i',str(path),
+          '-t',str(duration),'-an','-vf',f'fps=4,scale={width}:{height}:flags=area,format=gray','-f','rawvideo','pipe:1']
+    try:r=subprocess.run(args,capture_output=True,timeout=max(35,min(180,duration*.8)))
+    except (OSError,subprocess.TimeoutExpired):return None
+    n=len(r.stdout)//(width*height)
+    if r.returncode or n<max(4,math.floor(duration*4)-1):return None
+    return np.frombuffer(r.stdout[:n*width*height],np.uint8).reshape(n,height,width)
+
+
+def _panel_dark(a):
+    import numpy as np
+    return bool(a.size and np.percentile(a,98)<24 and a.std()<7)
+
+
+def _retry_slice(sc,a,b):
+    from dataclasses import replace
+    def clip(points):
+        if not points:return ()
+        def at(t):
+            if t<=points[0][0]:return points[0][1]
+            for (t0,v0),(t1,v1) in zip(points,points[1:]):
+                if t<=t1:
+                    q=(t-t0)/max(.001,t1-t0)
+                    if isinstance(v0,(tuple,list)):return tuple(x+(y-x)*q for x,y in zip(v0,v1))
+                    return v0+(v1-v0)*q
+            return points[-1][1]
+        lo=a-sc.start;hi=b-sc.start
+        return ((0.,at(lo)),)+tuple((t-lo,v) for t,v in points if lo<t<hi)+((hi-lo,at(hi)),)
+    return replace(sc,start=a,end=b,tracks=clip(sc.tracks),focus=clip(sc.focus),effect='none',detail=())
+
+
+def _localized_panel_retry(plan,duration,staged,source,start,moldura):
+    # A bounded diagnostic of the failed encode, not a weaker quality check.
+    # When reliable evidence is missing the caller uses the old full-frame fallback.
+    import numpy as np
+    if not plan or duration<=0 or duration>900:return None
+    if moldura:from .molduras import quality_pixels
+    frames=_panel_scan(staged,duration,72,128)
+    if frames is None:return None
+    intervals=[]
+    for index,sc in enumerate(plan):
+        if not sc.camera or band_position(sc)>=HEIGHT-BAND:continue
+        y=round(band_position(sc)/10);end=min(128,y+math.ceil(BAND/10)+1)
+        runs=[None,None]
+        lo=max(0,math.ceil(sc.start*4-1e-6));hi=min(len(frames),math.ceil(sc.end*4-1e-6))
+        for i in range(lo,hi+1):
+            panels=() if i==hi else ((quality_pixels(frames[i],0,0,end=max(0,y-1)),quality_pixels(frames[i],0,0,start=end)) if moldura else (frames[i][:max(0,y-1)],frames[i][end:124]))
+            for j in range(2):
+                dark=i<hi and _panel_dark(panels[j])
+                if dark and runs[j] is None:runs[j]=i
+                if not dark and runs[j] is not None:
+                    if i-runs[j]>=20:
+                        intervals.append((index,max(sc.start,runs[j]/4),min(sc.end,i/4),j))
+                    runs[j]=None
+    if not intervals or len(intervals)>8:return None
+    src=_panel_scan(source,duration,160,90,start)
+    if src is None:return None
+    def camera_only(sc,a,b,j):
+        # A genuine single-camera view can be enlarged only when the rest
+        # of the ORIGINAL source (not merely the failed crop) is black.
+        if j!=1 or sc.main_first or sc.mode not in ('reaction','reaction_large') or len(sc.camera)!=4:return False
+        x,y,w,h=sc.camera
+        if not (0<=x and 0<=y and .08<=w<=.43 and .08<=h<=.52 and x+w<=1.001 and y+h<=1.001 and (x<.17 or x+w>.83)):return False
+        x0=max(0,math.floor(x*160));x1=min(160,math.ceil((x+w)*160))
+        y0=max(0,math.floor(y*90));y1=min(90,math.ceil((y+h)*90))
+        mask=np.ones((90,160),dtype=bool)
+        mask[max(0,y0-1):min(90,y1+1),max(0,x0-1):min(160,x1+1)]=False
+        part=src[max(0,math.ceil(a*4-1e-6)):min(len(src),math.ceil(b*4-1e-6))]
+        if len(part)<20:return False
+        return all(_panel_dark(f[mask]) and np.percentile(f[y0:y1,x0:x1],98)>40 and f[y0:y1,x0:x1].std()>10 for f in part)
+    out=[]
+    for index,sc in enumerate(plan):
+        trouble=sorted((a,b,j) for k,a,b,j in intervals if k==index)
+        if not trouble:out.append(sc);continue
+        joined=[]
+        for a,b,j in trouble:
+            if joined and a<=joined[-1][1]+.001:
+                aa,bb,jj=joined.pop()
+                joined.append((aa,max(bb,b),j if j==jj else -1))
+            else:joined.append((a,b,j))
+        cursor=sc.start
+        for a,b,j in joined:
+            if a>cursor:out.append(_retry_slice(sc,cursor,a))
+            if camera_only(sc,a,b,j):
+                out.append(Scene(a,b,'solo',camera=sc.camera,preserve=True))
+            else:out.append(Scene(a,b,'content',preserve=True))
+            cursor=b
+        if cursor<sc.end:out.append(_retry_slice(sc,cursor,sc.end))
+    return out
+
+
+def quality_retry_plan(plan,duration,issue,preference,*,automatic,staged=None,source=None,start=0.,moldura=False):
+    """Keep valid framing outside a confirmed failed panel span."""
     from dataclasses import replace
     if automatic and preference=='auto' and issue=='BLACK_PANEL':
+        if staged is not None and source is not None:
+            localized=_localized_panel_retry(plan,duration,staged,source,start,moldura)
+            if localized:return localized
         return [Scene(0,duration,'content',preserve=True)]
     return [replace(sc,effect='none',detail=()) for sc in plan]
 

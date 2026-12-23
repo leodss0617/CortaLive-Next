@@ -1,0 +1,160 @@
+"""Independent source and encoded-image review for automatic framing."""
+from dataclasses import replace
+import math, subprocess, time
+import numpy as np
+
+def _valid_box(box):
+    return len(box)==4 and all(math.isfinite(v) for v in box) and 0<=box[0]<1 and 0<=box[1]<1 and .08<=box[2]<=.43 and .08<=box[3]<=.52 and box[0]+box[2]<=1.001 and box[1]+box[3]<=1.001
+
+def review_source(layout,source,start,duration,plan,cameras,cancel_event=None,*,probe=None):
+    """Conservatively correct a stable inset missed by primary analysis.
+
+    Ask the existing face/edge verifier on different temporal samples.
+    Never infer a webcam from only one detection or replace a manual/group
+    layout. If proof conflicts, preserve the original plan, not a guess.
+    """
+    probe=probe or layout.verified_webcams
+    hints=[tuple(x[3:7]) if len(x)>=7 else tuple(x) for x in cameras if x and len(x) in (4,7)]
+    hints=[x for x in hints if _valid_box(x)]
+    deadline=time.monotonic()+42;checks=changes=0;out=[]
+    for sc in plan:
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Revisão cancelada')
+        missing=(sc.mode=='content' and not sc.camera and sc.preserve)
+        known=(sc.mode in ('reaction','reaction_large') and bool(sc.camera) and not sc.main_first)
+        span=sc.end-sc.start
+        if not (missing or known) or span<18 or time.monotonic()>deadline or checks>=8:
+            out.append(sc);continue
+        # Bound the search; do not force a camera across unseen parts.
+        n=math.ceil(span/60)
+        pieces=[]
+        for j in range(n):
+            a=sc.start+span*j/n;b=sc.start+span*(j+1)/n
+            if j: a=round(a*24)/24
+            if j+1<n:b=round(b*24)/24
+            length=b-a
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Revisão cancelada')
+            def original():
+                return sc if n==1 else layout._retry_slice(sc,a,b)
+            if length<18 or checks>=8 or time.monotonic()>deadline:
+                pieces.append(original());continue
+            window=min(length*.8,max(20.,length*.58))
+            candidates=list(hints)+([sc.camera] if known and _valid_box(sc.camera) else [])
+            first=probe(source,start+a,window,candidates,(),cancel_event);checks+=1
+            if len(first)!=1 or not _valid_box(first[0]) or time.monotonic()>deadline:
+                pieces.append(original());continue
+            second=probe(source,start+b-window,window,candidates+[first[0]],(),cancel_event);checks+=1
+            if len(second)!=1 or not _valid_box(second[0]) or not layout.same_camera(first[0],second[0]):
+                pieces.append(original());continue
+            if known and layout.same_camera(sc.camera,first[0]):
+                pieces.append(original());continue
+            pieces.append(layout.Scene(a,b,'reaction',camera=tuple(first[0]),preserve=True));changes+=1
+        if not any(p.camera!=sc.camera or p.mode!=sc.mode for p in pieces):
+            out.append(sc);continue
+        for p in pieces:
+            if out and p.mode==out[-1].mode and p.camera==out[-1].camera and p.preserve==out[-1].preserve and p.main_first==out[-1].main_first and p.detail==out[-1].detail and not p.tracks and not out[-1].tracks and not p.faces and not out[-1].faces and p.start==out[-1].end and p.effect==out[-1].effect=='none':
+                out[-1]=replace(out[-1],end=p.end)
+            else:out.append(p)
+    return out,dict(probes=checks,corrections=changes)
+
+def _decode(path,start,duration,w,h,rate):
+    args=['ffmpeg','-nostdin','-v','error','-threads','1','-ss',str(start),'-i',str(path),'-t',str(duration),'-an','-vf',f'fps={rate:.8f},scale={w}:{h}:flags=area,format=gray','-f','rawvideo','pipe:1']
+    try:r=subprocess.run(args,capture_output=True,timeout=max(35,min(180,duration*.7)))
+    except (OSError,subprocess.TimeoutExpired):return None
+    n=len(r.stdout)//(w*h)
+    if r.returncode or n<max(2,math.floor(duration*rate)-2):return None
+    return np.frombuffer(r.stdout[:n*w*h],np.uint8).reshape(n,h,w)
+
+def _crop(a,rect,trim=.12):
+    x,y,w,h=rect
+    x+=w*trim;y+=h*trim;w*=1-2*trim;h*=1-2*trim
+    x0=max(0,round(x*a.shape[1]));y0=max(0,round(y*a.shape[0]))
+    x1=min(a.shape[1],round((x+w)*a.shape[1]));y1=min(a.shape[0],round((y+h)*a.shape[0]))
+    return a[y0:y1,x0:x1]
+
+def _feature(a):
+    # Low-frequency appearance retains real picture identity across encoding,
+    # scaling, small borders and logos without relying on model confidence.
+    if min(a.shape)<8:return None
+    ys=np.linspace(0,a.shape[0]-1,14);xs=np.linspace(0,a.shape[1]-1,22)
+    yi=ys.astype(int);xi=xs.astype(int);yf=ys-yi;xf=xs-xi
+    yn=np.minimum(yi+1,a.shape[0]-1);xn=np.minimum(xi+1,a.shape[1]-1)
+    f=(a[yi[:,None],xi[None,:]]*(1-yf[:,None])*(1-xf[None,:])+a[yn[:,None],xi[None,:]]*yf[:,None]*(1-xf[None,:])+a[yi[:,None],xn[None,:]]*(1-yf[:,None])*xf[None,:]+a[yn[:,None],xn[None,:]]*yf[:,None]*xf[None,:])
+    f=f-f.mean();s=np.linalg.norm(f)
+    if s<10*math.sqrt(f.size):return None
+    return f.ravel()/s
+
+def _fit_area(rect,w,h,panel_y,panel_height):
+    x,y,bw,bh=rect
+    k=min(720/(bw*w),panel_height/(bh*h))
+    pw=bw*w*k;ph=bh*h*k
+    return ((720-pw)/2/720,(panel_y+(panel_height-ph)/2)/1280,pw/720,ph/1280)
+
+def _geometry(layout,sc,w,h):
+    # Return the source and actual expected portrait ROI.
+    if not sc.camera:
+        if sc.mode=='content' and sc.preserve:
+            return (0.,0.,1.,1.),_fit_area((0.,0.,1.,1.),w,h,(layout.HEIGHT-layout.BAND-900)/2,900)
+        return None
+    y=layout.band_position(sc)
+    if y<layout.HEIGHT-layout.BAND:
+        ph=layout.HEIGHT-layout.BAND-y if sc.main_first else y
+        top=y+layout.BAND if sc.main_first else 0
+        cropped=layout.safe_upper_camera_crop(sc,w,h,720,ph)
+        if cropped:return cropped,(0,top/1280,1,ph/1280)
+        return sc.camera,_fit_area(sc.camera,w,h,top,ph)
+    if sc.mode=='solo':
+        return sc.camera,_fit_area(sc.camera,w,h,0,layout.HEIGHT-layout.BAND)
+    return None
+
+def _similarity(a,b):
+    if a is None or b is None:return None
+    return float(np.dot(a,b))
+
+def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None):
+    """Independent source-to-output correspondence; reject only repeated,
+    confident mismatches of an expected visible camera. Unknown stays unknown.
+    """
+    if not plan:return [],dict(samples=0,unknown=1,issues=0)
+    active=[(i,sc,g) for i,sc in enumerate(plan) if (g:=_geometry(layout,sc,w,h))]
+    if not active:return [],dict(samples=0,unknown=len(plan),issues=0)
+    rate=min(1.,max(.20,360/max(duration,1)))
+    src=_decode(source,start,duration,320,180,rate)
+    dst=_decode(output,0,duration,180,320,rate)
+    if src is None or dst is None:return [],dict(samples=0,unknown=len(active),issues=0)
+    semantic_plan=None
+    if all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
+        from . import center_switch
+        semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=src,rate=rate)
+    metrics={};bad=[];unknown=0;total=0
+    for i,sc,(sr,dr) in active:
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Revisão cancelada')
+        lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(src)-1,len(dst)-1,math.floor((sc.end-.5)*rate))
+        if hi<lo:unknown+=1;continue
+        idx=np.unique(np.round(np.linspace(lo,hi,min(9,hi-lo+1))).astype(int))
+        scores=[]
+        for k in idx:
+            a=_feature(_crop(src[k],sr))
+            if a is None:continue
+            vals=[]
+            # Actual render can move by a frame or two at a transition.
+            for j in range(max(lo,k-1),min(hi,k+1)+1):
+                for dx,dy in ((0,0),(-.012,0),(.012,0),(0,-.012),(0,.012)):
+                    rect=(dr[0]+dx,dr[1]+dy,dr[2],dr[3])
+                    f=_feature(_crop(dst[j],rect))
+                    if f is not None:vals.append(_similarity(a,f))
+            # A featureful source with a flat destination is a genuine
+            # non-match, not an absent source observation.
+            scores.append(max(vals) if vals else -1.)
+        total+=len(scores)
+        metrics[i]=[round(s,3) for s in scores]
+        if len(scores)<3:unknown+=1;continue
+        low=sum(s<.25 for s in scores)
+        if low>=3 and low>=math.ceil(.60*len(scores)):
+            bad.append(i)
+    stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics)
+    if semantic_plan:stats['semantic_plan']=semantic_plan
+    return bad,stats
+
+def safer_retry(plan,bad):
+    """Retain confirmed source camera with native fit, remove accents/tracking."""
+    return [replace(sc,faces=(),tracks=(),focus=(),effect='none',detail=(),preserve=True) if i in bad else sc for i,sc in enumerate(plan)]

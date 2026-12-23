@@ -995,6 +995,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             except Exception as exc:
                 scene_plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)]
                 _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
+            # Primary automatic layout remains; only validate the finished MP4.
+            review_auto=mode=='auto' and not edit_parent and not variant
+            if review_auto:
+                from . import framing_review
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines and not variant:
                 from .speaker import classify
@@ -1122,22 +1126,61 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style))
             if issue:
                 _render_log(jid,'visual_quality','retry',reason=issue)
-                # Retry once. A black automatic panel needs the original
-                # full picture, not the same broken crop without effects.
+                # Retry the failed automatic panel span first, retaining
+                # valid reactions. The former full-frame retry remains the
+                # fallback; every re-encode goes through the original QA.
                 automatic=priority=='auto' and not manual and not edit_parent and not variant
-                scene_plan=dynamic_layout.quality_retry_plan(scene_plan,duration,issue,mode,automatic=automatic)
-                full_frame_retry=automatic and mode=='auto' and issue=='BLACK_PANEL'
-                if full_frame_retry:
+                panel_retry=automatic and mode=='auto' and issue=='BLACK_PANEL'
+                full_plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)]
+                scene_plan=dynamic_layout.quality_retry_plan(scene_plan,duration,issue,mode,automatic=automatic,
+                                                            staged=staged,source=intermediate,start=start,moldura=bool(frame_style))
+                full_frame_retry=panel_retry and scene_plan==full_plan
+                if panel_retry:
+                    _render_log(jid,'visual_quality','full_frame_retry' if full_frame_retry else 'localized_panel_retry',reason=issue)
+                for attempt in range(2 if panel_retry and not full_frame_retry else 1):
+                    filters=scene_filters(scene_plan);result=encode(False)
+                    if result in ('interrupted','cancelled'):return None
+                    if result=='timeout':raise TimeoutError('Tempo limite ao validar a reexportação em 9:16')
+                    if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
+                    issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style),
+                                                        compression_still_check=panel_retry,
+                                                        foreground_source=(source_width,source_height) if panel_retry else None)
+                    if not issue:break
+                    if not panel_retry or full_frame_retry:break
+                    scene_plan=full_plan;full_frame_retry=True
                     _render_log(jid,'visual_quality','full_frame_retry',reason=issue)
-                filters=scene_filters(scene_plan);result=encode(False)
-                if result in ('interrupted','cancelled'):return None
-                if result=='timeout':raise TimeoutError('Tempo limite ao validar a reexportação em 9:16')
-                if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
-                issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style),
-                                                    compression_still_check=full_frame_retry,
-                                                    foreground_source=(source_width,source_height) if full_frame_retry else None)
                 if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
             _render_log(jid,'visual_quality','complete')
+            # Final independent review: compare the finished portrait with
+            # the ORIGINAL source, not only plan metadata or black pixels.
+            if review_auto:
+                queue.update_progress(96,'Revisão final do enquadramento')
+                try:
+                    bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
+                    semantic=stats.get('semantic_plan')
+                    _render_log(jid,'framing_review_output','mismatch' if bad or semantic else 'complete',
+                                reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
+                    if bad or semantic:
+                        if semantic:
+                            scene_plan=semantic
+                            first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera)
+                            _render_log(jid,'framing_review_output','camera_switch_retry',reason=','.join(s.mode for s in scene_plan))
+                        else:
+                            first_bad=tuple(bad)
+                            scene_plan=framing_review.safer_retry(scene_plan,bad)
+                        filters=scene_filters(scene_plan);result=encode(False)
+                        if result in ('interrupted','cancelled'):return None
+                        if result=='timeout':raise TimeoutError('Tempo limite ao corrigir enquadramento')
+                        if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
+                        issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style),
+                                                            compression_still_check=True,foreground_source=(source_width,source_height))
+                        if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
+                        bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
+                        scores=stats.get('scores',{})
+                        if bad or stats.get('semantic_plan') or any(len(scores.get(k,()))<3 or sum(v>=.25 for v in scores.get(k,()))<2 for k in first_bad):
+                            raise RuntimeError('FRAMING_REVIEW_MISMATCH')
+                        _render_log(jid,'framing_review_output','corrected',reason=f"samples={stats['samples']}")
+                except InterruptedError:return None
             if story_part is not None:
                 if abs(check_media(staged)-seconds)>.3:
                     raise RuntimeError('Duração inválida na parte privada')

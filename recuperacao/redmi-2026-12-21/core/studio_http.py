@@ -33,15 +33,19 @@ def handle(h,data,method,path,clip_source=lambda _:None):
             from . import studio_vod as vod, studio_video_link as links
             from .studio_store import MAX_MEDIA
             from .heavy_work import heavy_work_slot, WorkUnavailable
+            from . import studio_machine_options as mo
             gallery=path.endswith('/gallery')
             if gallery:
+                query=parse_qs(urlsplit(h.path).query)
+                options=mo.normalize({k:query[k][0] for k in mo.DEFAULT if k in query})
                 if h.headers.get('Transfer-Encoding'):raise ValueError('Envio inválido')
                 n=int(h.headers.get('Content-Length','0'))
                 label=Path(parse_qs(urlsplit(h.path).query).get('name',[''])[0]).name
                 if label.rsplit('.',1)[-1].lower() not in ('mp4','mov','webm','mkv') or not 0<n<=MAX_MEDIA:
                     raise ValueError('Escolha um vídeo MP4, MOV, WebM ou MKV de até 512 MB.')
             else:
-                raw=h.body().get('url')
+                params=h.body()
+                raw=params.get('url');options=mo.normalize(params.get('options'))
                 links.parse_link(raw)
             if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
             key=None
@@ -69,7 +73,7 @@ def handle(h,data,method,path,clip_source=lambda _:None):
                                     ready=s.ingest(key,body,source.stat().st_size,source.name)
                         task.update(state='analyzing')
                         with heavy_work_slot(Path(data)/'heavy-work.lock',min_available_kb=650*1024):
-                            vod.generate(s,ready,ready['media'][0]['id'],lambda state,index:task.update(state=state,index=index))
+                            vod.generate(s,ready,ready['media'][0]['id'],lambda state,index:task.update(state=state,index=index),options=options)
                         task.update(state='done')
                     except WorkUnavailable:
                         task.update(state='error',error='O motor está ocupado. Tente de novo quando estiver livre.')
@@ -115,14 +119,23 @@ def handle(h,data,method,path,clip_source=lambda _:None):
             media=project['media'][0]
             if media['kind']!='video' or not media['audio'] or not 10<=media['duration']<=vod.MAX_SECONDS:
                 raise ValueError('Escolha um vídeo com áudio, de 10 segundos a 30 minutos.')
-            cached=vod.existing(s,pid,current_only=True)
-            if cached:return h.out(200,dict(cached,project=pid,state='done'))
+            from . import studio_machine_options as mo
+            options=mo.normalize(h.body().get('options'))
+            cached=vod.existing(s,pid,current_only=True,recipe=mo.recipe(options))
+            if cached:
+                from . import studio_share
+                if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
+                try:
+                    vod.activate(s,pid,cached['recipe'])
+                    VOD_TASK={'state':'done','project':pid}
+                    return h.out(200,dict(studio_share.payload(pid,cached),project=pid,state='done'))
+                finally:RUN.release()
             if not RUN.acquire(blocking=False):return h.out(409,{'error':'O Studio já está processando outro vídeo.'})
             task=VOD_TASK={'state':'analyzing','project':pid}
             def retry():
                 try:
                     with heavy_work_slot(Path(data)/'heavy-work.lock',min_available_kb=650*1024):
-                        vod.generate(s,project,media['id'],lambda state,index:task.update(state=state,index=index))
+                        vod.generate(s,project,media['id'],lambda state,index:task.update(state=state,index=index),options=options)
                     task.update(state='done')
                 except WorkUnavailable:
                     task.update(state='error',error='O motor está ocupado. Tente de novo quando estiver livre.')
@@ -139,15 +152,24 @@ def handle(h,data,method,path,clip_source=lambda _:None):
 
         if op=='highlights' and method=='GET' and not mid:
             from . import studio_vod as vod
-            index=parse_qs(urlsplit(h.path).query).get('clip',[None])[0]
+            query=parse_qs(urlsplit(h.path).query)
+            index=query.get('clip',[None])[0]
             result=vod.existing(s,pid)
             if index is not None:
-                if index not in ('1','2','3') or not result or not any(str(c['index'])==index for c in result['clips']):
+                version=query.get('v',[None])[0];recipe=query.get('recipe',[None])[0]
+                if version in ('1','2','3'):result=vod.existing(s,pid,version=int(version),recipe=recipe)
+                if index not in ('1','2','3','4','5') or not result or not any(str(c['index'])==index for c in result['clips']):
                     return h.out(404,{'error':'Clipe ainda não disponível'})
                 return h.servefile(vod.output_file(s,pid,result,index),'video/mp4')
             task=VOD_TASK
-            if result and (not task or task.get('project')!=pid or task.get('state')=='done' or result.get('visual_version')==vod.VISUAL_VERSION):
-                return h.out(200,dict(result,state='done'))
+            if task and task.get('project')==pid and task.get('state') not in ('done','idle'):
+                if task.get('state')=='error' and result:
+                    from . import studio_share
+                    return h.out(200,dict(studio_share.payload(pid,result),state='done',warning=task.get('error')))
+                return h.out(200,dict(task))
+            if result:
+                from . import studio_share
+                return h.out(200,dict(studio_share.payload(pid,result),state='done'))
             return h.out(200,dict(task) if task and task.get('project')==pid else {'state':'idle'})
 
         if op=='media' and method=='GET' and mid:
