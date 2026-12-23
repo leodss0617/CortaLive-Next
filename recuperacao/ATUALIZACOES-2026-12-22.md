@@ -6,3 +6,7 @@ O pacote desta branch contém as últimas fontes verificadas do Redmi e da VPS.
 - Testes: duas renderizações reais isoladas e validação do HTTP no Redmi, testes de enquadramento com gravação real e trecho reconstruído na VPS, retorno da captura e preservação de clipes existentes. Não significa garantia universal de detecção nem teste físico de reinstalação limpa.
 - Antes de reinstalar, execute o verificador de hashes e siga o guia. Não há vídeos do usuário, banco de dados, tokens, sessões, credenciais ou chave privada de assinatura neste pacote. As alterações não substituem backup dos dados e configurações pessoais.
 
+## 23/12 — Lixeira de cortes
+- Em Cortes → Lixeira · 2 horas, o receptor Redmi conserva uma cópia privada verificada antes de remover o corte da lista e galeria. A exclusão da VPS aguarda o fim do prazo; em caso de desconexão, a confirmação remota é repetida pelo receptor. Restaurar repõe o ID, título, vídeo e recibo original, sem republicar automaticamente. Nenhum arquivo antigo é recuperado retroativamente. Não é necessário reinstalar o APK.
+- Testes isolados de integridade, expiração, falhas de rede, fila de exclusão e ciclo HTTP completo com MP4 sintético; 60 clipes existentes preservados durante a atualização. O teste de exclusão remota utiliza confirmação simulada, não apaga vídeos reais.
+- Para repetir: na raiz dos fontes Redmi, `PYTHONPATH=. python tests/test_clip_trash.py`, `PYTHONPATH=. python tests/test_trash_api.py`, `PYTHONPATH=. python tests/test_trash_outbox.py`, `PYTHONPATH=. python tests/proof_trash_http.py`.

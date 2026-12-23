@@ -198,7 +198,7 @@ class HybridOutbox:
             "WHERE c.clip_id=? AND instr(e.source_manifest_json, 'files')>0", (clip_id,)
         ).fetchone())
 
-    def tombstone(self, clip_id, now=None):
+    def tombstone(self, clip_id, now=None, local_only=False):
         now = time.time() if now is None else float(now)
         if not re.fullmatch(r"[a-f0-9]{32}", str(clip_id or "")):
             raise ValueError("ID de clipe inválido")
@@ -207,6 +207,7 @@ class HybridOutbox:
                 "SELECT event_id FROM hybrid_tombstones WHERE clip_id=?", (clip_id,)
             ).fetchone()
             if found:
+                if local_only:self.db.execute("UPDATE hybrid_events SET state='DONE',updated=?,lease_until=0 WHERE event_id=? AND action='DELETE'",(now,found['event_id']))
                 return found["event_id"]
             event_id = uuid.uuid4().hex
             self.db.execute(
@@ -222,8 +223,8 @@ class HybridOutbox:
             self.db.execute(
                 """INSERT INTO hybrid_events
                    (event_id,clip_id,action,state,created,updated,next_attempt)
-                   VALUES(?,?,'DELETE','PENDING',?,?,?)""",
-                (event_id, clip_id, now, now, now),
+                   VALUES(?,?,'DELETE',?,?,?,?)""",
+                (event_id, clip_id, 'DONE' if local_only else 'PENDING', now, now, now),
             )
         for analysis_event in analysis_events:self._remove_proxy(analysis_event)
         return event_id

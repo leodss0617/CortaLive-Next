@@ -481,7 +481,7 @@ function forgetDeletedCut(id){
  justRemovedCuts.add(id);extraClipRows.delete(id);selectedCuts.delete(id);pubThumbs.delete(id);
 }
 async function deleteLocalClip(id,sent=false){
- if(!await appConfirm(sent?'Excluir do celular?':'Excluir clipe?',sent?'O arquivo local e este item do histórico serão removidos. O vídeo no TikTok será mantido.':'O clipe e as cópias gerenciadas serão excluídos do celular e dos motores. Se o Android pedir autorização, confirme. Vídeos já publicados no TikTok serão mantidos.','Excluir',true,'trash'))return false;
+ if(!await appConfirm(sent?'Excluir do celular?':'Excluir clipe?',sent?'O clipe ficará na lixeira por duas horas. O vídeo no TikTok será mantido.':'O clipe ficará na lixeira por duas horas e poderá ser restaurado. Vídeos já publicados no TikTok serão mantidos.','Excluir',true,'trash'))return false;
  try{
   const deletion=await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
   if(deletion.ok!==true)throw new Error(deletion.error||'Exclusão não confirmada');
@@ -492,7 +492,7 @@ async function deleteLocalClip(id,sent=false){
   try{if(window.CortaLiveAndroid?.deleteManagedCopies){const androidRemoved=window.CortaLiveAndroid.deleteManagedCopies(id)!==false;managedCopiesRemoved=managedCopiesRemoved&&androidRemoved}}catch(e){managedCopiesRemoved=false}
   pubThumbs.delete(id);pubRows=pubRows.filter(r=>r.id!==id);pubSignature='';st.clipFingerprint='';
   if(['publisher','sent'].includes(st.tab)){closePublisherReview();pubRenderRows();void loadPublisher()}
-  void Promise.resolve().then(refresh).catch(()=>{});const remotePending=deletion.remote_delete_state!=='DONE';const copyMessage=managedCopiesRemoved?'Cópias sem registro não foram alteradas.':'Uma cópia gerenciada foi preservada; confirme a autorização do Android para removê-la.';notify((remotePending?'Arquivo local excluído; exclusão na VPS pendente de sincronização. ':'Exclusão local e remota concluída. ')+copyMessage);return true;
+  void Promise.resolve().then(refresh).catch(()=>{});const remotePending=deletion.remote_delete_state!=='DONE';const copyMessage=managedCopiesRemoved?'Cópias sem registro não foram alteradas.':'Uma cópia gerenciada foi preservada; confirme a autorização do Android para removê-la.';if(deletion.trash_expires){notify('Clipe na lixeira por 2 horas.');if(by('clipTrashPanel')?.open)void loadClipTrash()}else notify((remotePending?'Arquivo local excluído; exclusão na VPS pendente de sincronização. ':'Exclusão local e remota concluída. ')+copyMessage);return true;
  }catch(e){notify(e.message,true);return false}
 }
 async function loadPublisher(){
@@ -1572,7 +1572,7 @@ async function deleteSelectedCuts(){
  if(clipBatchRunning||clipSelectingAll||!selectedCuts.size)return;
  const ids=[...selectedCuts];
  if(!await appConfirm('Excluir '+ids.length+' cortes?',
-    'Os cortes Via VPS serão excluídos da VPS e do celular. Se a VPS não confirmar, o arquivo fica no celular. Vídeos publicados e gravações brutas não serão apagados.',
+    'Os cortes selecionados vão para a lixeira por duas horas. Vídeos publicados e gravações brutas não serão apagados.',
     'Excluir selecionados',true,'trash'))return;
  clipBatchRunning=true;drawClipBatch();let done=0,waiting=0,failed=0,protectedCopies=0;
  for(const id of ids){
@@ -1580,7 +1580,7 @@ async function deleteSelectedCuts(){
   try{
    const r=await api('/api/clips/'+encodeURIComponent(id)+'/delete','POST',{});
    if(r.ok!==true)throw new Error(r.error||'Exclusão não confirmada');
-   if(r.remote_delete_state==='DONE')done++;else waiting++;
+   if(r.trash_expires||r.remote_delete_state==='DONE')done++;else waiting++;
    if(r.managed_gallery_copy_removed===false)protectedCopies++;
    try{if(window.CortaLiveAndroid?.deleteManagedCopies?.(id)===false)protectedCopies++}catch(e){protectedCopies++}
    forgetDeletedCut(id);
@@ -1588,11 +1588,41 @@ async function deleteSelectedCuts(){
  }
  clipBatchRunning=false;if(!selectedCuts.size)clipSelectMode=false;
  refreshClipBatch();await refresh();
- notify([done?done+' com exclusão confirmada no celular e na VPS.':'',
+ notify([done?done+' movido(s) para a lixeira por 2 horas.':'',
    waiting?waiting+' sem confirmação na VPS.':'',failed?failed+' não concluídos; continuam selecionados.':'',
    protectedCopies?'Há cópias da galeria que precisam de autorização do Android.':''].filter(Boolean).join(' '),failed>0);
 }
 by('clipBatchDelete')?.addEventListener('click',deleteSelectedCuts);
+let clipTrashBusy=false;
+async function loadClipTrash(){
+ const root=by('clipTrashRows');if(!root||clipTrashBusy)return;
+ clipTrashBusy=true;
+ try{
+  const data=await api('/api/clip-trash');root.replaceChildren();
+  if(!data.clips?.length){root.append(el('p','Lixeira vazia.','help'));return}
+  for(const c of data.clips){
+   const row=el('div',null,'clip-trash-row'),info=el('div',null,'clip-trash-info');
+   const minutes=Math.max(1,Math.ceil(c.remaining_seconds/60));
+   info.append(el('strong',c.title),el('small',(c.source_name?c.source_name+' · ':'')+minutes+' min para restaurar','help'));
+   const button=el('button','Restaurar','btn');button.type='button';
+   button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+     const r=await api('/api/clip-trash/'+encodeURIComponent(c.id)+'/restore','POST',{});
+     if(r.ok!==true)throw new Error('Restauração não confirmada.');
+     justRemovedCuts.delete(c.id);if(r.clip)extraClipRows.set(c.id,r.clip);
+     st.clipFingerprint='';notify('Clipe restaurado em Cortes.');await refresh();
+     await loadClipTrash();
+    }catch(e){notify(e.message,true);button.disabled=false}
+   });
+   row.append(info,button);root.append(row);
+  }
+ }catch(e){root.replaceChildren(el('p',e.message,'help'))}
+ finally{clipTrashBusy=false}
+}
+by('clipTrashPanel')?.addEventListener('toggle',()=>{if(by('clipTrashPanel').open)void loadClipTrash()});
+setInterval(()=>{if(st.tab==='clips'&&by('clipTrashPanel')?.open)void loadClipTrash()},30000);
+
 by('clipLoadMore')?.addEventListener('click',async()=>{
  if(clipPageLoading||!st.snapshot)return;
  clipPageLoading=true;const button=by('clipLoadMore'),msg=by('clipLoadMoreStatus');

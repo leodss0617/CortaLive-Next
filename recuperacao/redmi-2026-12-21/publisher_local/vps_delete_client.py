@@ -37,7 +37,7 @@ def delete_both(ident,sha,size,remote,local):
     if result.get('ok') is not True:raise Unconfirmed('VPS confirmou; falta concluir no celular. Tente novamente.')
     return dict(result,local_only=False,remote_delete_state='DONE')
 
-def delete_received(ui,ident):
+def delete_received(ui,ident,defer=False):
     """Return None for non-VPS clips; never fall back to legacy delete for a VPS clip."""
     from .export_registry import sha256
     src=ui.SOURCE
@@ -66,5 +66,9 @@ def delete_received(ui,ident):
         sha,size=receipt
         if not p.is_file() or p.stat().st_size!=size or sha256(p)!=sha:
             raise Unconfirmed('O arquivo no celular não confere com o recibo; nada excluído.')
+    if defer:
+        result=ui.delete_local(ident,propagate=False)
+        if result.get('ok') is not True:raise Unconfirmed('Não foi possível mover o clipe para a lixeira.')
+        return dict(result,local_only=False,remote_delete_state='TRASH')
     return delete_both(ident,sha,size,lambda *v:confirm_remote(ui.HOME,*v),
         lambda:ui.delete_local(ident,propagate=False))

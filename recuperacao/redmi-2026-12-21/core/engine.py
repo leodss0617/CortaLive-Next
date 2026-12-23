@@ -1304,6 +1304,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return kick_oauth.handle(self,DATA,path.rsplit('/',1)[-1],'GET')
         if path=='/health':return self.out(200,{'ok':True,'name':'CortaLive Next','version':'2.8.1','renderer':'stable-corner-crop-v275','hybrid_protocol':1,'hybrid_config':True,'revision':RUNTIME_REVISION})
         if not self.auth():return self.out(401,{'error':'Entre com a chave deste motor'})
+        if path=='/api/clip-trash':
+            if not receiver_only():return self.out(404,{'error':'Lixeira disponível no Redmi.'})
+            from . import clip_trash
+            try:
+                with LOCK:return self.out(200,{'clips':clip_trash.entries(DATA),'retention_seconds':clip_trash.TTL})
+            except (OSError,sqlite3.Error,ValueError):return self.out(503,{'error':'Não foi possível abrir a lixeira.'})
         if path.startswith('/api/live-source/'):
             if not receiver_only():return self.out(404,{'error':'Player original disponível no Redmi pareado.'})
             from .phone_live import relay
@@ -1864,6 +1870,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(404,{'error':'Clipe não encontrado'})
             exe('UPDATE clips SET title=? WHERE id=?',(title.strip(),cid))
             return self.out(200,{'ok':True,'title':title.strip()})
+        if re.fullmatch(r'/api/clip-trash/[a-f0-9]{32}/restore',path):
+            if not receiver_only() or self.client_address[0] not in ('127.0.0.1','::1'):
+                return self.out(403,{'error':'Restaure pelo CortaLive no Redmi.'})
+            from . import clip_trash
+            try:
+                with LOCK:result=clip_trash.restore(DATA,path.split('/')[3])
+                return self.out(200,{'ok':True,'clip':result})
+            except ValueError as e:return self.out(409,{'error':str(e)})
+            except (OSError,sqlite3.Error):return self.out(503,{'error':'Não foi possível restaurar. O clipe continua protegido na lixeira.'})
         if re.fullmatch(r'/api/clips/[a-f0-9]{32}/delete',path):
             cid=path.split('/')[3]
             try:
@@ -1875,13 +1890,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     with LOCK:
                         from publisher_local.vps_delete_client import delete_received
-                        result=delete_received(ui_api,cid)
-                        if result is None:
-                            result=ui_api.delete_local(cid)
-                            cleanup_clip_edits()
+                        if receiver_only():
+                            from . import clip_trash
+                            expires=clip_trash.prepare(DATA,cid)
+                            if not qry('SELECT id FROM clips WHERE id=?',(cid,),True):
+                                return self.out(200,{'ok':True,'trash_expires':expires,'remote_delete_state':'TRASH'})
+                            result=delete_received(ui_api,cid,defer=True)
+                            if result is None:
+                                result=ui_api.delete_local(cid)
+                                cleanup_clip_edits()
+                            result=dict(result,trash_expires=expires)
+                        else:
+                            result=delete_received(ui_api,cid)
+                            if result is None:
+                                result=ui_api.delete_local(cid)
+                                cleanup_clip_edits()
                     return self.out(200,result)
                 except ValueError as e:return self.out(409,{'error':str(e)})
                 except Exception:return self.out(503,{'error':'Não foi possível concluir a exclusão. Tente novamente.'})
+            if receiver_only():
+                return self.out(503,{'error':'A lixeira está indisponível. O clipe foi preservado.'})
             c=qry('SELECT * FROM clips WHERE id=?',(cid,),True)
             gallery_removed=None
             try:
@@ -1975,6 +2003,14 @@ def main():
             threading.Thread(target=callback,args=(DATA,),daemon=True,name=callback.__module__).start()
         from . import kick_auto
         threading.Thread(target=kick_auto.run,args=(DATA,qry),daemon=True,name='kick-auto-authorized').start()
+        from . import clip_trash
+        from publisher_local import ui_api
+        from publisher_local.vps_delete_client import confirm_remote,Unconfirmed
+        def finalize_trash(ident,sha,size):
+            ack=confirm_remote(ui_api.HOME,ident,sha,size)
+            if not isinstance(ack,dict) or ack.get('ok') is not True or ack.get('state')!='DELETED' or (ack.get('clip_id'),ack.get('sha256'),ack.get('size'))!=(ident,sha,size):
+                raise Unconfirmed('VPS não confirmou a exclusão definitiva.')
+        threading.Thread(target=clip_trash.run,args=(DATA,LOCK,finalize_trash),daemon=True,name='clip-trash-expiry').start()
         print('CORTALIVE-VPS-RECEIVER-ONLY',flush=True)
         server=http.server.ThreadingHTTPServer((o.host,o.port),Handler)
         try:server.serve_forever()

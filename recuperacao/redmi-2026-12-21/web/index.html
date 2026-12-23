@@ -152,6 +152,7 @@
     <section id="tab-clips" data-section="BIBLIOTECA" class="tabpage hidden">
       <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes. A nota estima o potencial do momento, não a qualidade do enquadramento. Para comparar, abra Filtros e opções e escolha Maior nota.</div></details></div><span id="total">0 vídeos</span></div>
       <button type="button" class="btn" data-menu-tab="machine">Máquina de cortes</button>
+      <details id="clipTrashPanel" class="clip-options clip-trash-panel"><summary>🗑 Lixeira · 2 horas</summary><p class="help">Cortes excluídos podem ser restaurados por até 2 horas. Depois, a exclusão é definitiva.</p><div id="clipTrashRows" aria-live="polite"></div></details>
       <div id="clipRenderProgress" class="render-progress hidden" role="status"></div>
       <div class="clip-library-tools">
         <nav class="clip-view-tabs" aria-label="Listas de clipes"><button id="allClipView" aria-pressed="true">Cortes</button><button id="seriesClipView" aria-pressed="false">Continuações</button></nav>
@@ -374,7 +375,7 @@
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
 <script src="/clip-filters.js?v=2.8.1-clip-scores"></script>
 <script src="/live-play.js?v=live-compact-1"></script>
-<script src="/app.js?v=live-chat-focus3"></script>
+<script src="/app.js?v=clip-trash-2h1"></script>
 <script id="pokeIdleLaunch">
 (()=>{
  const gameTab=document.getElementById('tab-pokeidle');

@@ -124,7 +124,7 @@ def delete_local(ident, propagate=True):
             from publisher_local.hybrid_sync import HybridOutbox
             outbox=HybridOutbox(q.home/'queue.sqlite3')
             try:
-                delete_event=outbox.tombstone(ident)
+                delete_event=outbox.tombstone(ident,local_only=not propagate)
                 remote_row=outbox.db.execute("SELECT state FROM hybrid_events WHERE event_id=? AND action='DELETE'",(delete_event,)).fetchone()
                 remote_delete_state=remote_row['state'] if remote_row else 'PENDING'
             finally:outbox.close()
