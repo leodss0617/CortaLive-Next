@@ -973,6 +973,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             mode=clip_variants.FRAMING.get(variant,configured_mode) if variant else ('layout_'+edit_mode if edit_parent and not extending else configured_mode)
             source_width,source_height=video_size(intermediate)
             candidates=[];box=None
+            composition_samples=[]
+            from . import adaptive_composition
             try:
                 if source_width>=source_height:
                     window=min(8,duration)
@@ -985,7 +987,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     if late:
                         semantic=shifted_context(late,opening_delta,duration) if opening_delta else late
                         _render_log(jid,'semantic_layout','late_ready')
-                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if (abs(duration+opening_delta-seconds)<.25 or editorial_analysis is not None) and abs(start-offset-opening_delta)<.05 else None)
+                scene_plan=dynamic_layout.analyze(intermediate,start,duration,candidates,lines,mode,cancel_event,audio_path=wav if has_audio else None,context=semantic if (abs(duration+opening_delta-seconds)<.25 or editorial_analysis is not None) and abs(start-offset-opening_delta)<.05 else None,composition_samples=composition_samples if mode=='auto' else None)
                 # Speaker classification uses actual current scene geometry.
                 first=next((sc.camera for sc in scene_plan if sc.camera),())
                 if first:
@@ -995,6 +997,13 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             except Exception as exc:
                 scene_plan=[dynamic_layout.Scene(0,duration,'content',preserve=True)]
                 _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
+            if mode=='auto' and not edit_parent and not variant:
+                try:
+                    scene_plan=adaptive_composition.apply(scene_plan,composition_samples,source_width,source_height)
+                    _render_log(jid,'adaptive_composition','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}')
+                except InterruptedError:return None
+                except Exception as exc:
+                    _render_log(jid,'adaptive_composition','fallback',reason=type(exc).__name__)
             # Primary automatic layout remains; only validate the finished MP4.
             review_auto=mode=='auto' and not edit_parent and not variant
             if review_auto:
@@ -1162,7 +1171,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
                         if semantic:
-                            scene_plan=semantic
+                            try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
+                            except InterruptedError:return None
+                            except Exception:scene_plan=semantic
                             first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera)
                             _render_log(jid,'framing_review_output','camera_switch_retry',reason=','.join(s.mode for s in scene_plan))
                         else:

@@ -93,7 +93,8 @@ def _geometry(layout,sc,w,h):
     # Return the source and actual expected portrait ROI.
     if not sc.camera:
         if sc.mode=='content' and sc.preserve:
-            return (0.,0.,1.,1.),_fit_area((0.,0.,1.,1.),w,h,(layout.HEIGHT-layout.BAND-900)/2,900)
+            region=sc.main_crop or (0.,0.,1.,1.)
+            return region,_fit_area(region,w,h,(layout.HEIGHT-layout.BAND-900)/2,900)
         return None
     y=layout.band_position(sc)
     if y<layout.HEIGHT-layout.BAND:
@@ -166,10 +167,40 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         low=sum(s<.25 for s in scores)
         if low>=3 and low>=math.ceil(.60*len(scores)):
             bad.append(i)
-    stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics)
+    # A valid face panel does not prove that the enlarged MAIN scene survived.
+    # Reuse the same decoded frames; compare the exact source region to its
+    # lower portrait panel, including the existing known-camera masking.
+    main_metrics={}
+    for i,sc in enumerate(plan):
+        if not sc.main_crop or not sc.camera or sc.main_first or sc.mode not in ('reaction','reaction_large','content'):continue
+        y=layout.band_position(sc);lower=layout.HEIGHT-layout.BAND-y
+        if lower<=0:continue
+        dr=_fit_area(sc.main_crop,w,h,y+layout.BAND,lower)
+        lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(src)-1,len(dst)-1,math.floor((sc.end-.5)*rate))
+        if hi<lo:continue
+        scores=[]
+        for k in np.unique(np.round(np.linspace(lo,hi,min(7,hi-lo+1))).astype(int)):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            raw=src[k].copy()
+            if layout.reaction_layer_mask(sc,w,h):
+                x,y0,bw,bh=sc.camera;hh,ww=raw.shape
+                import cv2
+                l=max(0,round(x*ww));r=min(ww,round((x+bw)*ww));u=max(0,round(y0*hh));b=min(hh,round((y0+bh)*hh))
+                if r>l and b>u:raw[u:b,l:r]=cv2.GaussianBlur(raw[u:b,l:r],(0,0),sigmaX=max(1.,65*ww/w))
+            a=_feature(_crop(raw,sc.main_crop))
+            if a is None:continue
+            vals=[]
+            for j in range(max(lo,k-1),min(hi,k+1)+1):
+                f=_feature(_crop(dst[j],dr))
+                if f is not None:vals.append(_similarity(a,f))
+            scores.append(max(vals) if vals else -1.)
+        main_metrics[i]=[round(v,3) for v in scores]
+        if len(scores)>=3 and sum(v<.25 for v in scores)>=max(3,math.ceil(.60*len(scores))):
+            if i not in bad:bad.append(i)
+    stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics,main_scores=main_metrics)
     if semantic_plan:stats['semantic_plan']=semantic_plan
     return bad,stats
 
 def safer_retry(plan,bad):
     """Retain confirmed source camera with native fit, remove accents/tracking."""
-    return [replace(sc,faces=(),tracks=(),focus=(),effect='none',detail=(),preserve=True) if i in bad else sc for i,sc in enumerate(plan)]
+    return [replace(sc,faces=(),tracks=(),focus=(),effect='none',detail=(),preserve=True,main_crop=()) if i in bad else sc for i,sc in enumerate(plan)]

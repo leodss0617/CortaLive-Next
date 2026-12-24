@@ -30,6 +30,7 @@ class Scene:
     detail: tuple=()
     preserve: bool=False
     main_first: bool=False
+    main_crop: tuple=()
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -860,7 +861,7 @@ def reference_background_stability(role_samples,camera):
     med=np.median(frames,axis=0)
     return float(np.mean(np.median(np.abs(frames-med),axis=0)<9))
 
-def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None,composition_samples=None):
     import cv2
     cv2.setNumThreads(2)
     import numpy as np
@@ -961,6 +962,8 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
                     f=(x+u/ratio/w,y+v/ratio/h,fw/ratio/w,fh/ratio/h)
                     if not any(abs(f[0]+f[2]/2-g[0]-g[2]/2)<.045 and abs(f[1]+f[3]/2-g[1]-g[3]/2)<.055 for g in faces):faces.append(f)
             faces.sort(key=lambda f:f[0]+f[2]/2)
+            if composition_samples is not None:
+                composition_samples.append((t,tuple(faces),cv2.resize(gray,(320,180),interpolation=cv2.INTER_AREA)))
             full_faces=prominent_full_frame_faces(faces,scene_recovered)
             current_inset_visible=(
                 any(_inside(f,c) for f in faces for c in candidates)
@@ -1159,7 +1162,7 @@ def editorial_plan(plan,context,duration):
         if cursor<s.end:output.append(slice_scene(s,cursor,s.end))
     return output
 
-def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None):
+def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_event=None,audio_path=None,context=None,composition_samples=None):
     if normalize_preference(preference)=='layout_full_safe':
         if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Enquadramento cancelado')
         return [Scene(0,duration,'content',preserve=True)]
@@ -1168,7 +1171,7 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
         camera=detect(source,start,duration,cancel_event)
         if camera:
             return [Scene(0,duration,'content',camera=camera,preserve=True)]
-    plan=_analyze_base(source,start,duration,cameras,lines,preference,cancel_event,audio_path,context)
+    plan=_analyze_base(source,start,duration,cameras,lines,preference,cancel_event,audio_path,context,composition_samples)
     if normalize_preference(preference)!='auto':return plan
     if (not validate_context(context,duration) and plan
             and all(sc.mode in ('solo','content') and not sc.camera for sc in plan)):
@@ -1374,8 +1377,21 @@ def graph(plan,w,h,subtitles=False,brand=True,*,moldura=False):
             game=p+'game'
             mask=reaction_layer_mask(s,w,h)
             if mask:
-                g.append(f'[{game}]'+mask+f'[{p}game_clean]')
+                if s.main_crop:
+                    # The known inset was already extracted to the top. Obscure
+                    # its duplicate using ONLY its own pixels, not a black box
+                    # or reconstruction of the missing background.
+                    x,y,bw,bh=s.camera
+                    x0=max(0,int(x*w)//2*2);y0=max(0,int(y*h)//2*2)
+                    g.append(f'[{game}]split=2[{p}clean_base][{p}duplicate]')
+                    g.append(f'[{p}duplicate]'+_crop(s.camera,w,h)+f',gblur=sigma=65:steps=3[{p}duplicate_blur]')
+                    g.append(f'[{p}clean_base][{p}duplicate_blur]overlay={x0}:{y0}:shortest=1[{p}game_clean]')
+                else:
+                    g.append(f'[{game}]'+mask+f'[{p}game_clean]')
                 game=p+'game_clean'
+            if s.main_crop:
+                g.append(f'[{game}]'+_crop(s.main_crop,w,h)+f'[{p}game_focused]')
+                game=p+'game_focused'
             if s.mode=='content':
                 # Keep the entire scene visible, including objects at the edges.
                 g.append(f'[{game}]'+_fit(720,lower)+f'[{p}bottom]')
@@ -1411,6 +1427,8 @@ def graph(plan,w,h,subtitles=False,brand=True,*,moldura=False):
                     main=f'scale=720:{mid}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,setsar=1,format=yuv420p'
                 else:
                     main=_tracked_fill(w,h,720,mid,focus)
+                if s.main_crop:
+                    main=_crop(s.main_crop,w,h)+','+main
                 g.append(f'[{p}subject]'+main+f'[{p}fg]')
                 g.append(f'[{p}bg][{p}fg]overlay=0:(H-h)/2,pad=720:1280:0:0:color=0x0b1a2b[{out}]')
                 continue
@@ -1596,7 +1614,8 @@ def output_quality(path,plan,duration,*,moldura=False,compression_still_check=Fa
         view=(quality_pixels(f,max(0,y-1),end) if moldura else
               np.concatenate((f[:max(0,y-1)].ravel(),f[end:124].ravel())))
         if roi and scene.mode=='content' and scene.preserve and not scene.camera:
-            top,bottom,right=roi
+            actual=_preserved_foreground((max(2,round(foreground_source[0]*scene.main_crop[2])),foreground_source[1])) if scene.main_crop else roi
+            top,bottom,right=actual or roi
             view=f[top:bottom,1:right].ravel()
         dark=bool(view.size and np.percentile(view,98)<30 and view.std()<9)
         dark_run=dark_run+1 if dark else 0
