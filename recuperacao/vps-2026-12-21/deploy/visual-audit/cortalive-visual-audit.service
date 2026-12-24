@@ -1,0 +1,10 @@
+[Unit]
+Description=CortaLive completed clip visual audit
+After=cortalive.service
+[Service]
+Type=oneshot
+ExecStart=/opt/cortalive/current/.venv/bin/python /var/lib/cortalive-watch/visual-audit.py
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=40%
+TimeoutStartSec=45

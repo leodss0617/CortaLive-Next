@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh CortaLive visual review sheets
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=120s
+AccuracySec=10s
+Unit=cortalive-visual-audit.service
+[Install]
+WantedBy=timers.target
