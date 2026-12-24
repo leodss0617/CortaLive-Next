@@ -116,15 +116,30 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     """
     if not plan:return [],dict(samples=0,unknown=1,issues=0)
     active=[(i,sc,g) for i,sc in enumerate(plan) if (g:=_geometry(layout,sc,w,h))]
-    if not active:return [],dict(samples=0,unknown=len(plan),issues=0)
     rate=min(1.,max(.20,360/max(duration,1)))
     src=_decode(source,start,duration,320,180,rate)
-    dst=_decode(output,0,duration,180,320,rate)
-    if src is None or dst is None:return [],dict(samples=0,unknown=len(active),issues=0)
-    semantic_plan=None
-    if all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
+    if src is None:return [],dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
+    from . import role_guard_new
+    try:
+        semantic_plan=role_guard_new.correct(layout,src,rate,plan,duration,cancel_event)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('Revisão semântica indisponível: %s', type(exc).__name__)
+        semantic_plan=None
+    if semantic_plan is None and all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
         from . import center_switch
         semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=src,rate=rate)
+    if not active:
+        stats=dict(samples=0,unknown=len(plan),issues=0)
+        if semantic_plan:stats['semantic_plan']=semantic_plan
+        return [],stats
+    dst=_decode(output,0,duration,180,320,rate)
+    if dst is None:
+        stats=dict(samples=0,unknown=len(active),issues=0)
+        if semantic_plan:stats['semantic_plan']=semantic_plan
+        return [],stats
     metrics={};bad=[];unknown=0;total=0
     for i,sc,(sr,dr) in active:
         if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Revisão cancelada')
