@@ -20,3 +20,8 @@ O pacote desta branch contém as últimas fontes verificadas do Redmi e da VPS.
 - Inset duplicado atenuado com os próprios pixels em recortes verificados; revisão final confere também o conteúdo ampliado.
 - Testes técnicos 8/8, comparação visual de cinco trechos reais e revisão de exportação 12 s (9 amostras de câmera, 7 de conteúdo principal, aprovadas). Não garante todas as cenas; caso de objetos sem evidência suficiente permanece preservado.
 - VPS implantada diretamente, serviço ativo, 58 MP4 já existentes preservados no instante da instalação. Não requer novo APK.
+
+### 24/12/2026 19h42 BRT — Continuação comprovada além de cinco minutos
+- Guardião conservador identifica intenção repetida no início e ação ainda iniciando no limite de 300 s. Abre checkpoint durável, preserva fonte e aguarda desfecho; não transforma falta de evidência em final. Não ativa o piloto antigo para todos os clipes.
+- Nova evidência específica de encerramento de apresentação: duas expressões reais de término, transição explícita para atividade diferente, confirmação visual de um novo ambiente e cauda de fala relacionada. Na gravação real de Coringa, descartou falso fim aos 304 s da apresentação e reconheceu a mudança aos 468,08 s; segunda transcrição e seis observações visuais retornaram prova válida. Não é medida de 90% independente.
+- Corrigida equivalência dos caminhos canônicos das fontes no histórico, sem preencher lacunas. 11 testes novos e 5 regressões de desfecho; suíte antiga tem as mesmas 16 falhas/erros da base, nenhuma nova. Instalado e serviço ativo; 58 MP4 existentes preservados.

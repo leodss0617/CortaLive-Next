@@ -20,6 +20,7 @@ class Cursor:
     proof:tuple=()
     terminal_review:float|None=None
     visual:tuple=()
+    not_before:float|None=None
 
 @contextmanager
 def _lock(path):
@@ -53,11 +54,12 @@ def load(path):
          or not re.fullmatch(r'connection_[0-9]+',d.connection)
          or not re.fullmatch(r'[a-f0-9]{32}',d.clip_id)
          or (d.terminal_review is not None and (not math.isfinite(d.terminal_review) or d.terminal_review<d.left))
+         or (d.not_before is not None and (not math.isfinite(d.not_before) or d.not_before<d.left or (d.end is not None and d.end<d.not_before)))
          or (d.end is not None and (not math.isfinite(d.end) or d.end<=d.left or not d.proof))):
         raise ValueError('História inválida')
     return d
 
-def open_story(path,left,connection,score,clip_id):
+def open_story(path,left,connection,score,clip_id,*,not_before=None,review_from=None):
     path=Path(path)
     if (not math.isfinite(left) or left<0 or not math.isfinite(score) or not 0<=score<=100
          or not re.fullmatch(r'connection_[0-9]+',connection) or not re.fullmatch(r'[a-f0-9]{32}',clip_id)):
@@ -65,14 +67,18 @@ def open_story(path,left,connection,score,clip_id):
     with _lock(path):
         try:return load(path)
         except FileNotFoundError:pass
-        state=Cursor(left,left,connection,score,clip_id)
+        at=left if review_from is None else float(review_from)
+        if not math.isfinite(at) or at<left or (not_before is None and at!=left) or (not_before is not None and (not math.isfinite(not_before) or not left<=at<=not_before)):
+            raise ValueError('Limite de continuidade inválido')
+        state=Cursor(left,at,connection,score,clip_id,not_before=not_before)
         _write(path,state)
         return state
 
 def next_probe(state,available,connection,*,terminal=False):
     if state.end is not None or state.connection!=connection or not math.isfinite(available):
         return None
-    if available>=state.cursor+PROBE+LOOKAHEAD:return state.cursor,state.cursor+PROBE
+    lookahead=65. if state.not_before is not None else LOOKAHEAD
+    if available>=state.cursor+PROBE+lookahead or (terminal and state.not_before is not None and available>=state.cursor+PROBE):return state.cursor,state.cursor+PROBE
     if terminal and available-state.left>=42. and state.terminal_review!=available:
         return max(state.left,available-PROBE),available
     return None
@@ -82,6 +88,7 @@ def observe(path,state,window,spans,available,*,terminal=False,visual=(),support
     with _lock(path):
         if load(path)!=state:raise ValueError('Checkpoint de história mudou')
         regular=next_probe(state,available,state.connection)
+        if state.not_before is not None and terminal and available>=state.cursor+PROBE:regular=(state.cursor,state.cursor+PROBE)
         if next_probe(state,available,state.connection,terminal=terminal)!=window:
             raise ValueError('Sondagem pulou um trecho')
         if len(spans)>64 or sum(len(t) for _,_,t in spans if isinstance(t,str))>11000 or any(not isinstance(t,str) or len(t)>250 for a,b,t in spans):
@@ -99,7 +106,9 @@ def observe(path,state,window,spans,available,*,terminal=False,visual=(),support
             watch=watch_exit(support.spans,support.visual)
             from .story_fade_exit import fade_exit
             fade=fade_exit(support.spans,support.visual)
-            candidate=min((v for v in (report,watch,fade) if v is not None),default=None)
+            from .story_showcase import showcase_exit
+            showcase=showcase_exit(support.spans,support.visual) if state.not_before is not None else None
+            candidate=min((v for v in (report,watch,fade,showcase) if v is not None),default=None)
             exact=confirmed_end((support,),state.left,available)
             back=12.
             # A late browse remark may request corroboration of the prior
@@ -109,8 +118,9 @@ def observe(path,state,window,spans,available,*,terminal=False,visual=(),support
                    p.left<=support.left+t<=p.left+12 for t,k in support.visual):
                 back=23.
             if (candidate is not None and exact is not None and abs((support.left+candidate)-exact)<.002
-                    and p.left-back<=exact<=p.right+12 and (end is None or exact<end)):
+                    and p.left-back<=exact<=p.right+(50 if showcase is not None and candidate==showcase else 12) and (end is None or exact<end)):
                 p=support;end=exact
+        if end is not None and state.not_before is not None and end<state.not_before:end=None
         if end is not None:
             result=replace(state,end=end,proof=((p.left,p.right),*p.spans),visual=p.visual)
         elif regular is None:
@@ -441,6 +451,12 @@ def review_closed_audio(engine,jid,segments,checkpoint,available,connection,canc
                     center=left+b
                     support=inspect_fade(engine,jid,segments,state,center,available,d,cancel_event)
                     break
+        if support is None and state.not_before is not None:
+            from .story_showcase import inspect as inspect_showcase,cue as showcase_cue
+            for a,b,text in spans:
+                if showcase_cue(text) and left+b>=state.not_before:
+                    support=inspect_showcase(engine,jid,segments,state,left+b,available,d,cancel_event)
+                    if support is not None:break
         opener=None
         from .story_independent_open import inspect as inspect_new_open,opening_cue
         if (checkpoint.name=='single-story.json' or checkpoint.name.startswith('single-auto-')) and not terminal and support is None:

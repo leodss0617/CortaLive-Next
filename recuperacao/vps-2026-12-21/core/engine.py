@@ -937,6 +937,19 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             transcription_reason=(TRANSCRIPTION_LAST_ERROR or ('nenhuma fala reconhecida' if has_audio else 'faixa de áudio ausente')) if not lines else None
             _render_log(jid,'transcription','complete',time.monotonic()-phase_started,transcription_reason)
             if story_part is None and priority=='auto' and not edit_parent and not manual and lines:
+                # A strong, measured continuation at the five-minute boundary
+                # is a veto, not a reason to export a falsely finished story.
+                if output_window is not None and duration>=295:
+                    from . import story_pending
+                    pending=story_pending.detect([line[:3] for line in lines],duration)
+                    if pending is not None:
+                        try:
+                            if story_pending.defer(DATA,jid,cid,files,start,duration,score,pending):
+                                output_window['deferred_story']=True
+                                _render_log(jid,'story_boundary','waiting_continuation',reason='intenção repetida e nova ação ainda por realizar')
+                                return None
+                        except (OSError,ValueError,TypeError) as exc:
+                            _render_log(jid,'story_boundary','defer_unavailable',reason=type(exc).__name__)
                 from .story_end_review import infer_spoken_end
                 end=infer_spoken_end([line[:3] for line in lines],duration)
                 if end is not None and 27<=end<=duration-12:

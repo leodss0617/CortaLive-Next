@@ -509,7 +509,8 @@ def _recover_final_story(engine):
             return
     for p in sorted((engine.DATA/'sessions').glob('*/story-resume.json')):
         jid=p.parent.name
-        if _single_story_enabled(engine,jid):continue
+        from .story_pending import deferred_ids
+        if _single_story_enabled(engine,jid) or deferred_ids(p.parent):continue
         marker=_read_story_resume(engine,jid)
         if not marker:continue
         job=engine.qry('SELECT * FROM jobs WHERE id=?',(jid,),True)
@@ -595,8 +596,8 @@ def _resource_watchdog():
             _release_idle_cache(engine, engine.RESOURCE_MODE.snapshot())
             recover_edits(engine)
             engine.cleanup_clip_edits()
-            if (engine.DATA/'vps-single-story.enabled').is_file():
-                _recover_single_story(engine)
+            # Dedicated deferred candidates must recover independently of the old pilot flag.
+            _recover_single_story(engine)
             _recover_final_story(engine)
             from .block_retention import prune_finished_sessions
             prune_finished_sessions(engine)
@@ -684,6 +685,14 @@ def schedule(job_id,completed,centers=None,lastclip=-999.,final=False,allow_auto
             e.qry('SELECT id FROM marks WHERE job_id=? AND status IN ("pending","rendering") LIMIT 1',(job_id,))):
         return lastclip
     if centers is None:return lastclip
+    from .story_pending import deferred_ids
+    if deferred_ids(e.DATA/'sessions'/job_id):
+        for marker in list(centers):
+            if isinstance(marker,tuple) and len(marker)==3 and marker[0]=='story_resume':centers.discard(marker)
+        return lastclip
+    # After a confirmed long story, do not admit a legacy candidate inside it.
+    covered=e.qry("SELECT max(sequence_start+duration) AS covered FROM clips WHERE job_id=? AND sequence_start IS NOT NULL",(job_id,),True)
+    if covered and covered['covered'] is not None:lastclip=max(lastclip,float(covered['covered']))
     with _guard:
         if sum(t[2][0]=='auto' for t in _heap)>=MAX_AUTO_PENDING:return lastclip
         if _remote_current.get('job_id')==job_id:return lastclip
@@ -828,7 +837,9 @@ def _recover_single_story(engine):
     jobs=engine.qry("SELECT * FROM jobs WHERE platform<>'hybrid' AND state IN ('CAPTURING','DONE','STOPPED') ORDER BY updated DESC LIMIT 12")
     for job in jobs:
         jid=job['id']; folder=engine.DATA/'sessions'/jid
-        if not _single_story_enabled(engine,jid):continue
+        from .story_pending import deferred_ids
+        enabled=_single_story_enabled(engine,jid);deferred=deferred_ids(folder)
+        if not enabled and not deferred:continue
         files=sorted(p for p in folder.glob('single-*.json') if re.fullmatch(r'single-(?:story(?:-[0-9a-f]{32})?|auto-[0-9a-f]{32})[.]json',p.name))
         if not files:continue
         try:segments=restore_timeline(folder,engine,job)
@@ -837,6 +848,7 @@ def _recover_single_story(engine):
         for path in files[:12]:
             try:state=story_cursor.load(path)
             except (OSError,ValueError,KeyError):continue
+            if not enabled and (state.clip_id not in deferred or path.name!='single-auto-'+state.clip_id+'.json'):continue
             manual=path.name.startswith('single-story-')
             if manual:
                 m=engine.qry('SELECT status FROM marks WHERE id=? AND job_id=?',(state.clip_id,jid),True)
@@ -883,8 +895,13 @@ def _run_single_step(e,task,cancel_event):
         segments=restore_timeline(folder,e,job)
         state=story_live.step(e,jid,segments,manual=manual,mark_id=ident if manual else None,
                               cancel_event=cancel_event,closed=job['state'] in ('DONE','STOPPED'),expected_clip=ident)
-        if state.status in ('saved','interrupted','incomplete','deleted','overlap'):
-            story_live.close_checkpoint(e,jid,ident,manual=manual,reason=state.status)
+        from .story_pending import deferred_ids
+        held=ident in deferred_ids(folder)
+        if state.status in ('saved','interrupted','incomplete','deleted','overlap') or (held and state.status=='source_missing'):
+            story_live.close_checkpoint(e,jid,ident,manual=manual,reason='incomplete' if state.status=='source_missing' else state.status)
+            if held:
+                (folder/('story-deferred-'+ident+'.json')).unlink(missing_ok=True)
+                if state.status!='saved':_record_result(e,task,'waiting','História sem desfecho confirmado; original preservado')
         if manual and state.status=='saved':
             e.exe('UPDATE marks SET status="done",clip_id=?,note=? WHERE id=? AND status="rendering"',(state.clip_id,'História concluída',ident))
         elif manual and state.status in ('interrupted','incomplete','source_missing','deleted'):
@@ -1044,6 +1061,10 @@ def _worker():
                     requeued=_defer_unavailable_task(task,e,'aguardando marcação manual prioritária')
                     continue
             if kind=='auto':
+                from .story_pending import deferred_ids
+                if deferred_ids(e.DATA/'sessions'/jid):
+                    requeued=_defer_unavailable_task(task,e,'História anterior em análise, fonte preservada')
+                    continue
                 task=_compare_before_encoding(e,task,update_progress)
                 kind,jid,ident,files,offset,duration,score=task
                 if manual_pending():
@@ -1076,12 +1097,21 @@ def _worker():
                                'semantic_override':[]}
                 elif rec and rec['end_state'] and rec['end_at'] is not None:
                     duration=round(rec['end_at']-rec['start'],3)
+            auto_outcome={}
+            if kind=='auto':extension['output_window']=auto_outcome
             result=ident if existing else e.render_clip(jid,list(files),score,offset=offset,seconds=duration,
                                  manual=(kind=='manual'),priority=kind,
                                  cancel_event=cancel_event if kind=='manual' else None,
                                  clip_id=ident,**extension)
             if result:
                 _record_result(e,task,'saved','Clipe salvo em Meus cortes')
+            if kind=='auto' and result is None and auto_outcome.get('deferred_story'):
+                # Durable special checkpoint owns the source and is recovered
+                # by the story watchdog. Do not requeue the arbitrary 300s cut.
+                _remove_auto_candidate(e,task)
+                _save_story_resume(e,jid,None)
+                _record_result(e,task,'waiting','História continua; aguardando desfecho confirmado')
+                continue
             if kind=='auto' and result is None:
                 # A queued manual mark may preempt the encoder. Keep the task and its files.
                 requeued=_requeue_interrupted_auto(task)

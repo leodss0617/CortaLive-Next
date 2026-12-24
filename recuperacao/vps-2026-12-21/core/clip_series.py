@@ -6,28 +6,31 @@ from pathlib import Path
 
 
 def source_position(folder, files, offset):
-    # Existing clips without a source interval remain available individually.
+    # Persisted retry manifests use canonical paths while capture history
+    # may use a trusted parent alias (/var/lib/cortalive). Compare canonical
+    # identities inside the SAME managed capture; never bridge a gap.
     try:
-        paths = [Path(p) for p in files]
-        records = json.loads((folder / 'capture-timeline.json').read_text(encoding='utf8'))
-        cursor = 0.0
-        for index, item in enumerate(records):
-            if Path(item['path']) == paths[0]:
-                window = records[index:index + len(paths)]
-                if ([Path(row['path']) for row in window] == paths
-                        and all(p.parent == paths[0].parent for p in paths)):
-                    offset=float(offset)
-                    duration=sum(float(row['dur']) for row in window)
-                    if isfinite(offset) and isfinite(duration) and 0<=offset<duration:
-                        return cursor + offset, paths[0].parent.name
-                break
-            duration = float(item['dur'])
-            if not isfinite(duration) or duration <= 0:
-                break
-            cursor += duration
-    except (OSError, ValueError, IndexError, TypeError, KeyError):
-        pass
-    return None, None
+        root=Path(folder).resolve(strict=True)
+        paths=[Path(p).resolve() for p in files]
+        if not paths or any(not p.is_relative_to(root) or p.parent!=paths[0].parent for p in paths):return None,None
+        records=json.loads((root/'capture-timeline.json').read_text(encoding='utf8'))
+        cursor=0.0
+        for index,item in enumerate(records):
+            if Path(item['path']).resolve()==paths[0]:
+                window=records[index:index+len(paths)]
+                connection=paths[0].parent.name
+                if len(window)!=len(paths) or [Path(row['path']).resolve() for row in window]!=paths or any(row.get('connection',connection)!=connection for row in window):
+                    return None,None
+                lengths=[float(row['dur']) for row in window]
+                offset=float(offset)
+                if all(isfinite(v) and v>0 for v in lengths) and isfinite(offset) and 0<=offset<sum(lengths):
+                    return cursor+offset,connection
+                return None,None
+            duration=float(item['dur'])
+            if not isfinite(duration) or duration<=0:break
+            cursor+=duration
+    except (OSError,ValueError,IndexError,TypeError,KeyError,RuntimeError):pass
+    return None,None
 
 
 # No temporal-only matches. Normalize Portuguese accents and ignore generic speech.

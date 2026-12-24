@@ -204,7 +204,9 @@ def confirmed_end(probes,story_start,available):
         watch=watch_exit(tuple((a-base,b-base,text) for a,b,text in spans),p.visual)
         from .story_fade_exit import fade_exit
         fade=fade_exit(tuple((a-base,b-base,text) for a,b,text in spans),p.visual)
-        endings=(base+fade if fade is not None else None,base+watch if watch is not None else None,base+report if report is not None else None,infer_spoken_end(spans,available-story_start),race_reaction_handoff(spans,available-story_start),
+        from .story_showcase import showcase_exit
+        showcase=showcase_exit(tuple((a-base,b-base,text) for a,b,text in spans),p.visual)
+        endings=(base+showcase if showcase is not None else None,base+fade if fade is not None else None,base+watch if watch is not None else None,base+report if report is not None else None,infer_spoken_end(spans,available-story_start),race_reaction_handoff(spans,available-story_start),
                  base+listing if listing is not None and p.right-p.left-listing>=22 else None)
         result=min((end for end in endings if end is not None),default=None)
         if result is not None and p.left<story_start+result<p.right:
