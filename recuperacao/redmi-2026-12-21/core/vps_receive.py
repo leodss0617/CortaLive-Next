@@ -137,7 +137,7 @@ def commit(root,stage,manifest,restore_deleted_at=None):
     long_native=(not legacy and manifest.get('single_story') is True)
     if (not re.fullmatch('[a-f0-9]{32}',ident) or not re.fullmatch('[a-f0-9]{64}',sha)
         or type(size) is not int or not 0<size<=384*1024*1024 or not isinstance(title,str)
-        or type(duration) not in (int,float) or not math.isfinite(duration) or duration<.5 or (not long_native and duration>301)):
+        or type(duration) not in (int,float) or not math.isfinite(duration) or duration<.5 or (not long_native and duration>(301 if legacy else 600.5))):
         raise ValueError('invalid manifest')
     created=manifest.get('created') if legacy else None
     if legacy and (not re.fullmatch('hybrid-'+ident+r'-[a-f0-9]{12}\.mp4',str(manifest.get('filename','')))
