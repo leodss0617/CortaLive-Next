@@ -207,7 +207,7 @@ def step(engine,jid,segments,*,manual=False,mark_id=None,cancel_event=None,close
         if found is not None:
             if found.get('job_id')!=jid or not file_manifest(engine.DATA,found).get('single_story'):
                 raise ValueError('Registro anterior não corresponde à história')
-            return State('saved',saved.clip_id,saved.end)
+            return State('capped' if saved.bounded else 'saved',saved.clip_id,saved.end)
     stop=None;interrupted=False
     for _,lo,a,b,k,_ in positions(segments):
         if stop is None:
@@ -215,6 +215,8 @@ def step(engine,jid,segments,*,manual=False,mark_id=None,cancel_event=None,close
         elif k!=saved.connection:interrupted=True;break
         else:stop=b
     if stop is None:return State('source_missing')
+    # At the safety ceiling, the source is real and contiguous. Do not await a semantic proof forever.
+    saved=cursor.limit_story(f,saved,stop)
     if saved.end is None:
         terminal=bool(closed or interrupted)
         if cursor.next_probe(saved,stop,saved.connection,terminal=terminal) is None:
@@ -222,9 +224,9 @@ def step(engine,jid,segments,*,manual=False,mark_id=None,cancel_event=None,close
         options={'terminal':True} if terminal else {}
         observed=review_closed_audio(engine,jid,segments,f,stop,saved.connection,cancel_event,**options)
         if observed.end is None:return State('reviewed' if observed!=saved else 'retry')
-        saved=observed
+        saved=cursor.limit_story(f,observed,stop)
     p=cursor.finish_probe(saved)
-    if p is None:return State('waiting')
+    if p is None and not saved.bounded:return State('waiting')
     if not manual and engine.qry(
             'SELECT id FROM clips WHERE job_id=? AND id<>? AND capture_accepted=1 '
             'AND sequence_start<? AND sequence_start+duration>? LIMIT 1',
@@ -233,8 +235,8 @@ def step(engine,jid,segments,*,manual=False,mark_id=None,cancel_event=None,close
         # Keep the complete proof and original instead of emitting overlaps.
         return State('overlap',saved.clip_id,saved.end)
     result=engine.render_confirmed_story(jid,saved.clip_id,segments,saved.left,saved.end,saved.score,
-                                        probes=(p,),available=stop,manual=manual,cancel_event=cancel_event)
-    return State('saved',result,saved.end) if result else State('retry')
+                                        probes=() if saved.bounded else (p,),available=stop,manual=manual,cancel_event=cancel_event,bounded=saved.bounded)
+    return State('capped' if saved.bounded else 'saved',result,saved.end) if result else State('retry')
 
 
 def close_checkpoint(engine,jid,cid,*,manual=False,reason):

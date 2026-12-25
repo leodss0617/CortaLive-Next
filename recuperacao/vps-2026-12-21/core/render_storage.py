@@ -13,7 +13,7 @@ DISK_WAIT = 'Espaço insuficiente para renderizar; corte preservado para nova te
 def required_free(files, duration, reserve):
     reserve = minimum_free_gb_from_environment(reserve)
     raw_bytes = sum(Path(x).stat().st_size for x in files)
-    scratch_bytes = raw_bytes + int(max(0., min(330., float(duration)))*4*1024**2)
+    scratch_bytes = raw_bytes + int(max(0., min(600., float(duration)))*4*1024**2)
     return int(reserve*1024**3) + max(512*1024**2, scratch_bytes)
 
 

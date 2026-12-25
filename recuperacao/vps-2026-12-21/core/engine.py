@@ -228,7 +228,7 @@ def original_window(cid):
             st=path.stat()
             if not path.is_file() or (st.st_size,st.st_mtime_ns)!=(item['size'],item['mtime_ns']):return None
             files.append(path)
-        if not files or not 0<=m['offset'] or not 2<=m['duration']<=300:return None
+        if not files or not 0<=m['offset'] or not 2<=m['duration']<=600:return None
         return m,files
     except (OSError,KeyError,TypeError,ValueError):return None
 
@@ -909,9 +909,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             from .clip_reedit import EXTENSIONS, EditSourceUnavailable, MISSING_TAIL
             extending=bool(edit_parent and edit_mode in EXTENSIONS)
             start=min(max(0,offset),max(0,available-5))
-            if extending and (abs(start-offset)>.05 or available-start<seconds-.35):
+            if extending and (seconds>600 or abs(start-offset)>.05 or available-start<seconds-.35):
                 raise EditSourceUnavailable(MISSING_TAIL)
-            duration=min(330 if extending else 300,seconds,available-start)
+            duration=min(600,seconds,available-start)
             if story_part is not None and (abs(start-offset)>.05 or abs(duration-seconds)>.25):
                 raise ValueError('Fonte incompleta para parte privada')
             if editorial_analysis and priority=='auto' and abs(duration-seconds)<.25:
@@ -1076,6 +1076,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 else:
                     cmd+=['-c:v','libx264','-preset','ultrafast','-crf','24',
                           '-threads','3','-pix_fmt','yuv420p']
+                    if duration>300:cmd+=['-maxrate','4200k','-bufsize','8400k']
                 cmd+=['-c:a','aac','-b:a','128k','-movflags','+faststart',str(staged)]
                 with errorlog.open('ab') as log:
                     proc=subprocess.Popen(cmd,cwd=scratch,stdout=subprocess.DEVNULL,stderr=log)
@@ -1222,13 +1223,16 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     exe("UPDATE clip_edits SET state='done',error='',updated=? WHERE id=?",(time.time(),cid))
                 return cid
             from publisher_local.export_registry import clip_deleted
+            from .vps_inbox_server import LIMIT as delivery_limit
+            if duration>300 and (staged.stat().st_size>delivery_limit or check_media(staged)>600.3):
+                raise RuntimeError('Limite de entrega ou duração excedido; fonte preservada')
             with LOCK:
                 if clip_deleted(DATA,cid):raise ValueError('Clipe excluído definitivamente')
                 staged.replace(output)
                 _render_log(jid,'encode','complete',time.monotonic()-phase_started)
                 text=' '.join(x[2] for x in lines).strip()
                 true_duration=check_media(output)
-                if true_duration<2:raise RuntimeError('Arquivo inválido')
+                if true_duration<2 or true_duration>600.3:raise RuntimeError('Duração do arquivo inválida')
                 from .clip_series import source_position
                 position, connection = source_position(DATA/'sessions'/jid, files, start)
                 queue.update_progress(96,'Salvando clipe e transcrição')
@@ -1264,7 +1268,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
         finally:shutil.rmtree(scratch,ignore_errors=True)
 
 
-def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,manual=False,cancel_event=None):
+def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,manual=False,cancel_event=None,bounded=False):
     """Internal renderer for one verified, uninterrupted source interval."""
     if not all(isinstance(x,str) and re.fullmatch(r'[a-f0-9]{32}',x) for x in (jid,cid)):
         raise ValueError('ID de história inválido')
@@ -1273,9 +1277,12 @@ def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,
     from . import context_v27,story_single,render_queue_v28 as queue
     from .disk_guard import minimum_free_gb_from_environment
     from publisher_local.export_registry import clip_deleted
-    resolved=story_single.confirmed_end(probes,left,available)
-    if resolved is None or not math.isfinite(right) or abs(resolved-right)>.002:
-        return None
+    if not math.isfinite(right) or not 0<right-left<=context_v27.MAX_STORY_SECONDS+.002:return None
+    if bounded:
+        if probes or abs(right-left-context_v27.MAX_STORY_SECONDS)>.002 or available<right:return None
+    else:
+        resolved=story_single.confirmed_end(probes,left,available)
+        if resolved is None or abs(resolved-right)>.002:return None
     blocks=[];cursor=0.
     for seg in segments:
         nxt=cursor+float(seg['dur'])
@@ -1343,7 +1350,7 @@ def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,
         transcript=' '.join(x.get('transcript','') for x in meta).strip()[:10000]
         title=next((x['title'] for x in meta if x.get('transcript') and x.get('title')),meta[0]['title'])
         manifest={'job_id':jid,'files':originals,'offset':offset,'duration':duration,
-                  'available':available,'single_story':True}
+                  'available':available,'single_story':True,'bounded_story':bool(bounded)}
         styles={x.get('moldura') for x in meta}
         if len(styles)>1:raise ValueError('A moldura mudou no meio da história')
         if next(iter(styles)):manifest['moldura']=next(iter(styles))

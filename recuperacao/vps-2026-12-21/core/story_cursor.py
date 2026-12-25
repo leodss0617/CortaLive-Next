@@ -21,6 +21,7 @@ class Cursor:
     terminal_review:float|None=None
     visual:tuple=()
     not_before:float|None=None
+    bounded:bool=False
 
 @contextmanager
 def _lock(path):
@@ -55,7 +56,9 @@ def load(path):
          or not re.fullmatch(r'[a-f0-9]{32}',d.clip_id)
          or (d.terminal_review is not None and (not math.isfinite(d.terminal_review) or d.terminal_review<d.left))
          or (d.not_before is not None and (not math.isfinite(d.not_before) or d.not_before<d.left or (d.end is not None and d.end<d.not_before)))
-         or (d.end is not None and (not math.isfinite(d.end) or d.end<=d.left or not d.proof))):
+         or type(d.bounded) is not bool
+         or (d.bounded and (d.end is None or abs(d.end-d.left-600.)>.002 or bool(d.proof)))
+         or (d.end is not None and (not math.isfinite(d.end) or d.end<=d.left or (not d.proof and not d.bounded)))):
         raise ValueError('História inválida')
     return d
 
@@ -130,8 +133,19 @@ def observe(path,state,window,spans,available,*,terminal=False,visual=(),support
         _write(path,result)
         return result
 
+def limit_story(path,state,available):
+    """Durably bound a still-open story; not a semantic ending or a proof."""
+    from .context_v27 import MAX_STORY_SECONDS
+    edge=state.left+MAX_STORY_SECONDS
+    if not math.isfinite(available) or available<edge or (state.end is not None and state.end<=edge):return state
+    with _lock(path):
+        if load(path)!=state:raise ValueError('Checkpoint de história mudou')
+        result=replace(state,end=edge,proof=(),visual=(),bounded=True)
+        _write(path,result)
+        return result
+
 def finish_probe(state):
-    if state.end is None:return None
+    if state.end is None or state.bounded:return None
     window,*spans=state.proof
     return Probe(*window,tuple(spans),state.visual)
 

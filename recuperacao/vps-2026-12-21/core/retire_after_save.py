@@ -58,7 +58,7 @@ def _coverage(r,db,data,jid,folder,positions,prior,delivered=frozenset()):
             if single and i not in delivered:continue
             if m['job_id']!=jid or not 1<=len(m['files'])<=(10000 if single else 300):continue
             off=r._number(m['offset']);seconds=min(r._number(m['duration']),r._number(row['duration']))
-            if seconds<2 or (not single and seconds>300):continue
+            if seconds<2 or (not single and seconds>600):continue
             first=None;last=None;exact={}
             for raw in m['files']:
                 path=r._raw(raw['path'],folder);a,b,n=positions[path]

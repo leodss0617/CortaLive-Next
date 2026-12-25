@@ -121,7 +121,7 @@ def _verified_original(raw, jid, data, budget):
         return False
     if type(saved.get("offset")) not in (int, float) or not 0 <= saved["offset"] < 1e6:
         return False
-    if type(saved.get("duration")) not in (int, float) or not 2 <= saved["duration"] <= 300:
+    if type(saved.get("duration")) not in (int, float) or not 2 <= saved["duration"] <= 600:
         return False
     root = data / "sessions" / jid
     for item in files:

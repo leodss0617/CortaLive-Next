@@ -80,7 +80,7 @@ def actions(window,session):
     manifest,files=window
     _,total=_window_sources(manifest,files,session)
     end=float(manifest['offset'])+float(manifest['duration'])
-    return [name for name,value in EXTENSIONS.items() if total >= end+value+MARGIN]
+    return [name for name,value in EXTENSIONS.items() if total >= end+value+MARGIN and float(manifest['duration'])+value<=600]
 
 def with_extension(window,session,mode):
     if mode not in EXTENSIONS:return window
@@ -88,5 +88,5 @@ def with_extension(window,session,mode):
     manifest,files=window
     source,total=_window_sources(manifest,files,session)
     requested=float(manifest['duration'])+EXTENSIONS[mode]
-    if total<float(manifest['offset'])+requested+MARGIN:raise EditSourceUnavailable(MISSING_TAIL)
+    if requested>600 or total<float(manifest['offset'])+requested+MARGIN:raise EditSourceUnavailable(MISSING_TAIL)
     return {**manifest,'duration':requested},source

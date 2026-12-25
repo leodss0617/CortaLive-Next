@@ -9,7 +9,7 @@ from pathlib import Path
 BASE_HALF=45
 MAX_HALF=75
 STEP=15
-MAX_STORY_SECONDS=300
+MAX_STORY_SECONDS=600
 MIN_STORY_SECONDS=90
 STORY_PREROLL=75
 STORY_LOOKAHEAD=25
@@ -209,7 +209,7 @@ def check_review_moment(analysis,duration,score,minimum):
 
 
 def plan_story(segments,anchor,total,final=False,previous_end=0.,resume=False,continuation=None,editorial=False):
-    """Conservative context window, with a hard 300s limit per part.
+    """Conservative context window, with a hard 600s limit per part.
 
     The audio test is not a semantic guarantee. The subsequent Gemini quality
     gate can still reject a candidate that lacks a complete story.

@@ -48,8 +48,8 @@ _verified_auto_retries=set()
 _preview_options={}
 _preview_lock=threading.Lock()
 MAX_AUTO_PENDING=1
-MAX_AUTO_SOURCE_AGE=420
-MAX_STORY_TAIL_AGE=600
+MAX_AUTO_SOURCE_AGE=720
+MAX_STORY_TAIL_AGE=840
 RESOURCE_WAIT_SECONDS=20.0
 RETRY_BASE_SECONDS=2.0
 RETRY_MAX_SECONDS=60.0
@@ -182,7 +182,7 @@ def auto_retry_candidate(engine,jid,ident):
         for source,identity in zip(sources,proof):
             if not identity or _file_identity(source,root)!=identity:return None
         offset,duration,score=(float(row[x]) for x in ('offset','duration','score'))
-        if not all(map(math.isfinite,(offset,duration,score))) or not (offset>=0 and 2<=duration<=300 and 0<=score<=100):
+        if not all(map(math.isfinite,(offset,duration,score))) or not (offset>=0 and 2<=duration<=600 and 0<=score<=100):
             return None
         return ('auto',jid,ident,tuple(map(Path,sources)),offset,duration,score)
     except (OSError,TypeError,ValueError,KeyError,OverflowError):
@@ -528,7 +528,7 @@ def _recover_final_story(engine):
 def _remote_index(engine):
     if _storage_hold:return None
     if not _current.get('kind') or not _current.get('job_id') or _remote_current or any(x[2][0]=='manual' for x in _heap):return None
-    return next((i for i,x in enumerate(_heap) if x[2][0]=='auto' and x[2][1]!=_current['job_id'] and _task_key(x[2]) not in _remote_attempted and _task_key(x[2]) not in _verified_auto_retries and any(item.get('id')==x[2][2] for item in (_read_auto_backlog(_backlog_path(engine,x[2][1])) or []))),None)
+    return next((i for i,x in enumerate(_heap) if x[2][0]=='auto' and x[2][5]<=300 and x[2][1]!=_current['job_id'] and _task_key(x[2]) not in _remote_attempted and _task_key(x[2]) not in _verified_auto_retries and any(item.get('id')==x[2][2] for item in (_read_auto_backlog(_backlog_path(engine,x[2][1])) or []))),None)
 
 def _remote_worker():
     """Reserve a second automatic task for a different live, never a manual mark."""
@@ -620,6 +620,8 @@ def start(engine):
                          daemon=True).start()
 
 def _enqueue_hybrid_source(engine,clip_id,job_id,files,offset,duration,score):
+    # Existing hybrid protocol is capped at 300s; never submit a truncated proxy for a longer clip.
+    if duration>300:return
     try:
         import os
         from pathlib import Path
@@ -897,17 +899,20 @@ def _run_single_step(e,task,cancel_event):
                               cancel_event=cancel_event,closed=job['state'] in ('DONE','STOPPED'),expected_clip=ident)
         from .story_pending import deferred_ids
         held=ident in deferred_ids(folder)
-        if state.status in ('saved','interrupted','incomplete','deleted','overlap') or (held and state.status=='source_missing'):
-            story_live.close_checkpoint(e,jid,ident,manual=manual,reason='incomplete' if state.status=='source_missing' else state.status)
+        if state.status=='capped' and not manual:
+            _save_story_resume(e,jid,('story_resume',state.end,task[-1]))
+            _append_render_event(e,jid,'story_boundary','safety_limit',reason='600s; continuação reservada, sem afirmar desfecho')
+        if state.status in ('saved','capped','interrupted','incomplete','deleted','overlap') or (held and state.status=='source_missing'):
+            story_live.close_checkpoint(e,jid,ident,manual=manual,reason='saved' if state.status=='capped' else 'incomplete' if state.status=='source_missing' else state.status)
             if held:
                 (folder/('story-deferred-'+ident+'.json')).unlink(missing_ok=True)
-                if state.status!='saved':_record_result(e,task,'waiting','História sem desfecho confirmado; original preservado')
-        if manual and state.status=='saved':
+                if state.status not in ('saved','capped'):_record_result(e,task,'waiting','História sem desfecho confirmado; original preservado')
+        if manual and state.status in ('saved','capped'):
             e.exe('UPDATE marks SET status="done",clip_id=?,note=? WHERE id=? AND status="rendering"',(state.clip_id,'História concluída',ident))
         elif manual and state.status in ('interrupted','incomplete','source_missing','deleted'):
             _mark_transition(e,ident,'error','História sem desfecho confirmado; gravação preservada',('rendering',))
-        if state.status=='saved':
-            _record_result(e,task,'saved','História completa salva em Meus cortes')
+        if state.status in ('saved','capped'):
+            _record_result(e,task,'saved','Limite de 10 minutos; clipe salvo' if state.status=='capped' else 'História completa salva em Meus cortes')
             return state.clip_id
         return None
     finally:

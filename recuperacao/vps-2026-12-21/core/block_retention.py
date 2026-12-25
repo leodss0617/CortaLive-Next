@@ -17,7 +17,7 @@ ID=re.compile(r'[a-f0-9]{32}')
 CONNECTION=re.compile(r'connection_\d{2,}')
 SEG=re.compile(r'seg_\d{6,}\.ts')
 AUTO_MODES=frozenset(('auto_abertura','auto_reacao','auto_conteudo'))
-PIN_RECENT=600.
+PIN_RECENT=720.
 REEDIT_GRACE=6*3600.
 MIN_AGE=180.
 MAX_FILES=32
@@ -235,7 +235,7 @@ def _verified_windows(db,data,jid,folder,positions,now):
             if m['job_id']!=jid or not 1<=len(m['files'])<=300:continue
             offset=_number(m['offset'])
             duration=min(_number(m['duration']),_number(row['duration']))
-            if not 2<=duration<=300:continue
+            if not 2<=duration<=600:continue
             prev=None;first=None
             for ref in m['files']:
                 path=_raw(ref['path'],folder)
