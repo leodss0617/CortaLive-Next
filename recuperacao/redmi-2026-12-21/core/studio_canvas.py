@@ -50,8 +50,8 @@ def scene_frame_fields(row):
         if not isinstance(custom,dict) or set(custom)!={'x','y','zoom'}:
             raise ValueError('Enquadramento manual inválido')
         x,y,z=(custom[k] for k in ('x','y','zoom'))
-        if not all(type(v) in (int,float) and isfinite(v) for v in (x,y,z)) or not (0<=x<=1 and 0<=y<=1 and 1<=z<=2):
-            raise ValueError('Zoom de 1× a 2×, posição entre 0% e 100%')
+        if not all(type(v) in (int,float) and isfinite(v) for v in (x,y,z)) or not (0<=x<=1 and 0<=y<=1 and 0.25<=z<=3):
+            raise ValueError('Zoom de 0,25× a 3×, posição entre 0% e 100%')
         return {'frameCrop':{'x':round(x,3),'y':round(y,3),'zoom':round(z,3)}}
     frame=row.get('frame','fit')
     if frame=='fit':return {}
@@ -71,6 +71,11 @@ def cover_filter(row,w,h):
     else:
         return ''
     # Match object-fit cover on a zoomed area, biased to the same X/Y position.
-    sw,sh=max(w,int(w*zoom)//2*2),max(h,int(h*zoom)//2*2)
-    return (f'fps=24,scale={sw}:{sh}:force_original_aspect_ratio=increase:force_divisible_by=2,'
-            f'crop={w}:{h}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,format=yuv420p')
+    sw,sh=max(2,int(w*zoom)//2*2),max(2,int(h*zoom)//2*2)
+    prefix=f'fps=24,scale={sw}:{sh}:force_original_aspect_ratio=increase:force_divisible_by=2,'
+    if zoom>=1:
+        return prefix+f'crop={w}:{h}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,format=yuv420p'
+    # Crop only the overflowing axes; position the remaining image in the canvas.
+    # Same normalized alignment is used for positive (padding) and negative (crop) offsets.
+    return (prefix+f"crop='min(iw,{w})':'min(ih,{h})':(iw-ow)*{x}:(ih-oh)*{y},"
+            f'pad={w}:{h}:(ow-iw)*{x}:(oh-ih)*{y}:color=black,setsar=1,format=yuv420p')

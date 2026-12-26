@@ -1,0 +1,14 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const src=fs.readFileSync(__dirname+'/../web/studio.js','utf8');
+const model=src.match(/\/\/ Free frame model: start([\s\S]*?)\/\/ Free frame model: end/);
+assert.ok(model,'gestos de enquadramento livre ausentes');
+const {frameGeometry,framePan,frameZoom}=vm.runInNewContext('const round=n=>Math.round(n*1000)/1000,cap=(n,a,b)=>Math.max(a,Math.min(b,n));'+model[1]+';({frameGeometry,framePan,frameZoom})');
+const c={x:.5,y:.5,zoom:1.5}, g=frameGeometry(c,1,1);assert.equal(g.w,1.5);assert.equal(g.h,1.5);assert.equal(g.left,-.25);
+assert.equal(framePan(c,1,1,.1,0).x,.3);
+const small={x:.5,y:.5,zoom:.5};assert.equal(framePan(small,1,1,.1,0).x,.7);
+assert.equal(framePan(c,1,1,2,0).x,0);
+const z=frameZoom(c,1,1,2,.25,.5);assert.equal(z.zoom,2);assert.equal(z.x,.417);
+assert.equal(frameZoom(c,1,1,9,.5,.5).zoom,3);
+assert.equal(frameZoom(c,1,1,.01,.5,.5).zoom,.25);
+assert.ok(src.includes("frameSurface.addEventListener('pointerdown'"));
+console.log('free-frame geometry: 10 assertions passed');
