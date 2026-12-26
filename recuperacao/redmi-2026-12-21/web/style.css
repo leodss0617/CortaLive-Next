@@ -812,3 +812,6 @@ body.kick-chat-focus #tab-live .kick-reader-docked>summary {min-height:44px;font
 .kick-reader-ready body.kick-chat-focus #tab-live .kick-reader-docked .kick-reader-slot {height:var(--kick-chat-height,44svh);max-height:none}
 
 .clip-trash-panel{margin:8px 0 12px;padding:8px 12px}.clip-trash-panel summary{cursor:pointer;font-weight:650}.clip-trash-panel>p{margin:8px 0}.clip-trash-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #333}.clip-trash-info{min-width:0;display:grid;gap:4px}.clip-trash-info strong{overflow-wrap:anywhere}.clip-trash-info small{display:block;color:#aab4bf}.clip-trash-row .btn{flex-shrink:0;padding:8px 12px}
+
+#tab-clips .clip-edit-studio{margin-top:5px;width:100%;min-height:34px;color:var(--green);border-color:var(--edge);font-size:12px;justify-content:center}
+#studioChooseClip{margin-top:8px;width:100%}

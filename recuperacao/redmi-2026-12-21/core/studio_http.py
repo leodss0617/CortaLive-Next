@@ -193,7 +193,9 @@ def handle(h,data,method,path,clip_source=lambda _:None):
         key=(str(s.root),pid,preview)
         if op in ('result','preview-result') and method=='GET' and not mid:return h.servefile(output,'video/mp4')
         if op in ('export','preview') and method=='GET' and not mid:
-            return h.out(200,TASKS.get(key,{'state':'idle','progress':0,'download':output.is_file()}))
+            from . import studio_share
+            info=studio_share.export_info(s,pid) if not preview else {}
+            return h.out(200,TASKS.get(key,{'state':'idle','progress':0,'download':output.is_file(),**info}))
         if op in ('export','preview') and method=='POST' and not mid:
             if not project['timeline']:raise ValueError('Adicione uma cena primeiro')
             size=output_size(project,preview=preview)
@@ -213,6 +215,9 @@ def handle(h,data,method,path,clip_source=lambda _:None):
                     from .heavy_work import heavy_work_slot,WorkUnavailable
                     with heavy_work_slot(Path(data)/'heavy-work.lock',min_available_kb=650*1024):
                         render(s,project,output,size=size,on_progress=lambda p:TASKS[key].update(progress=p))
+                    if not preview:
+                        from . import studio_share
+                        TASKS[key]['share_id']=studio_share.record_export(s,pid,project['revision'],output)
                     TASKS[key].update(state='done',download=True)
                 except Exception as e:
                     msg=str(e).splitlines()[0]
@@ -243,10 +248,19 @@ def handle(h,data,method,path,clip_source=lambda _:None):
 
 def from_engine(engine, cid):
     ident(cid)
+    def media(folder,name):
+        if not isinstance(name,str) or Path(name).name!=name:return None
+        path=folder/name
+        if folder.is_symlink() or path.parent!=folder or not path.is_file() or path.is_symlink():return None
+        return path
     row=engine.qry("SELECT * FROM clips WHERE id=? AND coalesce(source_platform,'')<>'hybrid'",(cid,),True)
-    if not row:return None
-    folder=engine.DATA/'clips'
-    path=folder/row['filename']
-    if path.parent!=folder or not path.is_file() or path.is_symlink():return None
-    return path,row.get('title') or 'Clipe do CortaLive'
-
+    if row:
+        path=media(engine.DATA/'clips',row['filename'])
+        return (path,row.get('title') or 'Clipe do CortaLive') if path else None
+    edit=engine.qry("SELECT c.title FROM clip_edits e JOIN clips c ON c.id=e.parent_id WHERE e.id=? AND e.state='done'",(cid,),True)
+    if edit:
+        path=media(engine.DATA/'edits',cid+'.mp4')
+        return (path,(edit.get('title') or 'Clipe')+' · versão editada') if path else None
+    from . import studio_share
+    path=studio_share.resolve(engine.DATA,cid)
+    return (path,'Clipe da Máquina de cortes') if path else None

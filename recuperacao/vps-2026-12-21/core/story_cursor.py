@@ -4,6 +4,7 @@ from pathlib import Path
 import json,math,os,re,tempfile,fcntl
 from contextlib import contextmanager
 from .story_single import Probe,confirmed_end,norm
+from .context_v27 import MAX_STORY_SECONDS
 
 PROBE=55.
 STRIDE=35.
@@ -57,7 +58,7 @@ def load(path):
          or (d.terminal_review is not None and (not math.isfinite(d.terminal_review) or d.terminal_review<d.left))
          or (d.not_before is not None and (not math.isfinite(d.not_before) or d.not_before<d.left or (d.end is not None and d.end<d.not_before)))
          or type(d.bounded) is not bool
-         or (d.bounded and (d.end is None or abs(d.end-d.left-600.)>.002 or bool(d.proof)))
+         or (d.bounded and (d.end is None or all(abs(d.end-d.left-cap)>.002 for cap in (480.,600.)) or bool(d.proof)))
          or (d.end is not None and (not math.isfinite(d.end) or d.end<=d.left or (not d.proof and not d.bounded)))):
         raise ValueError('História inválida')
     return d
@@ -140,7 +141,7 @@ def limit_story(path,state,available):
     if not math.isfinite(available) or available<edge or (state.end is not None and state.end<=edge):return state
     with _lock(path):
         if load(path)!=state:raise ValueError('Checkpoint de história mudou')
-        result=replace(state,end=edge,proof=(),visual=(),bounded=True)
+        result=replace(state,end=edge,proof=(),visual=(),bounded=True,not_before=None if state.not_before is not None and state.not_before>edge else state.not_before)
         _write(path,result)
         return result
 

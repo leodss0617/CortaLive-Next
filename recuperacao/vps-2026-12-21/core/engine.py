@@ -10,6 +10,7 @@ from urllib.parse import parse_qs,urlsplit
 from .heavy_work import WorkUnavailable, heavy_work_slot
 from .resource_mode import ResourceMode
 from .clip_source import resolve_clip_source
+from .context_v27 import MAX_STORY_SECONDS
 
 ROOT=Path(__file__).resolve().parent.parent
 try:RUNTIME_REVISION=(ROOT/'core'/'runtime_revision.txt').read_text(encoding='utf-8').strip()[:64]
@@ -911,7 +912,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             start=min(max(0,offset),max(0,available-5))
             if extending and (seconds>600 or abs(start-offset)>.05 or available-start<seconds-.35):
                 raise EditSourceUnavailable(MISSING_TAIL)
-            duration=min(600,seconds,available-start)
+            duration=min(600 if edit_parent else MAX_STORY_SECONDS,seconds,available-start)
             if story_part is not None and (abs(start-offset)>.05 or abs(duration-seconds)>.25):
                 raise ValueError('Fonte incompleta para parte privada')
             if editorial_analysis and priority=='auto' and abs(duration-seconds)<.25:
@@ -1231,7 +1232,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 return cid
             from publisher_local.export_registry import clip_deleted
             from .vps_inbox_server import LIMIT as delivery_limit
-            if duration>300 and (staged.stat().st_size>delivery_limit or check_media(staged)>600.3):
+            if duration>300 and (staged.stat().st_size>delivery_limit or check_media(staged)>MAX_STORY_SECONDS+.3):
                 raise RuntimeError('Limite de entrega ou duração excedido; fonte preservada')
             with LOCK:
                 if clip_deleted(DATA,cid):raise ValueError('Clipe excluído definitivamente')
@@ -1239,7 +1240,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'encode','complete',time.monotonic()-phase_started)
                 text=' '.join(x[2] for x in lines).strip()
                 true_duration=check_media(output)
-                if true_duration<2 or true_duration>600.3:raise RuntimeError('Duração do arquivo inválida')
+                if true_duration<2 or true_duration>MAX_STORY_SECONDS+.3:raise RuntimeError('Duração do arquivo inválida')
                 from .clip_series import source_position
                 position, connection = source_position(DATA/'sessions'/jid, files, start)
                 queue.update_progress(96,'Salvando clipe e transcrição')

@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 from .heavy_work import WorkUnavailable,heavy_work_slot
-from .context_v27 import EditorialSkip
+from .context_v27 import EditorialSkip, MAX_STORY_SECONDS
 
 _guard=threading.RLock()
 _condition=threading.Condition(_guard)
@@ -901,7 +901,7 @@ def _run_single_step(e,task,cancel_event):
         held=ident in deferred_ids(folder)
         if state.status=='capped' and not manual:
             _save_story_resume(e,jid,('story_resume',state.end,task[-1]))
-            _append_render_event(e,jid,'story_boundary','safety_limit',reason='600s; continuação reservada, sem afirmar desfecho')
+            _append_render_event(e,jid,'story_boundary','safety_limit',reason=f'{MAX_STORY_SECONDS}s; continuação reservada, sem afirmar desfecho')
         if state.status in ('saved','capped','interrupted','incomplete','deleted','overlap') or (held and state.status=='source_missing'):
             story_live.close_checkpoint(e,jid,ident,manual=manual,reason='saved' if state.status=='capped' else 'incomplete' if state.status=='source_missing' else state.status)
             if held:
@@ -912,7 +912,7 @@ def _run_single_step(e,task,cancel_event):
         elif manual and state.status in ('interrupted','incomplete','source_missing','deleted'):
             _mark_transition(e,ident,'error','História sem desfecho confirmado; gravação preservada',('rendering',))
         if state.status in ('saved','capped'):
-            _record_result(e,task,'saved','Limite de 10 minutos; clipe salvo' if state.status=='capped' else 'História completa salva em Meus cortes')
+            _record_result(e,task,'saved','Limite de 8 minutos; clipe salvo' if state.status=='capped' else 'História completa salva em Meus cortes')
             return state.clip_id
         return None
     finally:

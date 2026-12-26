@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=live-chat-focus3">
+  <link rel="stylesheet" href="/style.css?v=studio-from-cuts-1">
   <link rel="stylesheet" href="/clip-filters.css?v=2.8.1-management1">
 <link rel="stylesheet" href="/studio.css?v=studio-pro-trim1-workflow1-fx1"><style id="studioTrendsCss">
 #studioTrends{margin:0 0 1rem;min-width:0}
@@ -184,10 +184,10 @@
   <div class="section-title"><div><h2>Studio</h2><p>Edição manual · projetos no Redmi</p></div></div>
   <p id="studioStatus" role="status" class="help"></p>
   <div class="studio-home-actions"><p>Abra um projeto para cortar e enquadrar. Para achar uma faixa, use a busca.</p><button type="button" id="studioMusicShortcut" class="btn">Buscar músicas</button></div>
-  <div id="studioPicker"><div class="cloud-panel studio-card"><label for="studioTitle">Nome do projeto</label><input id="studioTitle" placeholder="Meu vídeo"><button id="studioNew" class="primary" type="button">＋ Novo projeto</button></div><h3>Seus rascunhos</h3><div id="studioProjects" class="studio-actions"></div></div>
+  <div id="studioPicker"><div class="cloud-panel studio-card"><label for="studioTitle">Nome do projeto</label><input id="studioTitle" placeholder="Meu vídeo"><button id="studioNew" class="primary" type="button">＋ Novo projeto</button><button id="studioChooseClip" class="btn" type="button">Escolher um dos seus cortes</button></div><h3>Seus rascunhos</h3><div id="studioProjects" class="studio-actions"></div></div>
   <div id="studioWork" hidden>
     <button id="studioBack" type="button" class="btn">← Projetos</button><h3 id="studioProjectName"></h3>
-    <div class="studio-workgrid"><div class="studio-preview"><div id="studioScreen"></div><div class="studio-actions"><button class="btn" type="button" id="studioPreview">Prévia da montagem</button><button class="primary" type="button" id="studioExport">Exportar MP4</button><a id="studioDownload" class="btn" download="CortaLive-Studio.mp4" hidden>Baixar MP4</a></div></div>
+    <div class="studio-workgrid"><div class="studio-preview"><div id="studioScreen"></div><div class="studio-actions"><button class="btn" type="button" id="studioPreview">Prévia da montagem</button><button class="primary" type="button" id="studioExport">Exportar MP4</button><a id="studioDownload" class="btn" download="CortaLive-Studio.mp4" hidden>Baixar MP4</a><button id="studioShareExport" class="btn" type="button" hidden>Compartilhar MP4</button></div></div>
      <div class="studio-edit"><h3>Cenas <small id="studioLength"></small></h3><button class="btn" type="button" id="studioUndo">Desfazer</button><div id="studioTimeline"></div>
      <h3>Sobreposições</h3><div id="studioLayers"></div><button class="btn" type="button" id="studioSuggest">Sugerir apoio visual</button><div id="studioHints"></div>
      <h3>Som e trilha</h3><div id="studioMix"></div>
@@ -375,7 +375,7 @@
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
 <script src="/clip-filters.js?v=2.8.1-clip-scores"></script>
 <script src="/live-play.js?v=live-compact-1"></script>
-<script src="/app.js?v=clip-trash-2h1"></script>
+<script src="/app.js?v=studio-from-cuts-1"></script>
 <script id="pokeIdleLaunch">
 (()=>{
  const gameTab=document.getElementById('tab-pokeidle');
@@ -430,7 +430,7 @@
  schedule();
 })();
 </script>
-<script src="/studio.js?v=studio-pro-trim1-workflow1-fx1"></script><script id="studioPlayControls">
+<script src="/studio.js?v=studio-from-cuts-1"></script><script id="studioPlayControls">
 function studioApplePreviewURL(value) {
   try {
     const u = new URL(value);
