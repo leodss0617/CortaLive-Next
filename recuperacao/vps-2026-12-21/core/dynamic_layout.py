@@ -1375,10 +1375,16 @@ def _camera_edge_proven(gray,rect,edge,*,soft=False):
 def avoid_empty_camera(plan,samples):
     """Use the complete main source when a confirmed inset is inactive.
     Face absence alone is insufficient: require repeated stable inset pixels,
-    meaningful activity outside, and time-separated observations. Keep the
+    either independent local absence or meaningful outside activity, and time-separated observations. Keep the
     original image, including any inset, rather than invent missing pixels.
     """
     import numpy as np
+    import cv2
+    detector=None
+    try:
+        from .framing_ai import MODEL
+        if MODEL.is_file():detector=cv2.FaceDetectorYN.create(str(MODEL),'',(640,360),.65,.3,40)
+    except Exception:pass
     out=[]
     for sc in plan:
         if not sc.camera or sc.main_first or sc.effect!='none' or sc.mode not in ('reaction','reaction_large','content') or sc.end-sc.start<8:
@@ -1387,9 +1393,23 @@ def avoid_empty_camera(plan,samples):
         relevant=sorted(((t,fs,g) for t,fs,g in samples if sc.start<=t<sc.end and g is not None and getattr(g,"ndim",0)==2),key=lambda r:r[0])
         if len(relevant)<3 or w<=0 or h<=0:
             out.append(sc);continue
+        occupancy={}
+        def occupied(row):
+            t,fs,g=row
+            if t in occupancy:return occupancy[t]
+            if any(len(f)>=4 and _inside(f[:4],sc.camera) for f in fs):
+                occupancy[t]=True;return True
+            if detector is None:return None
+            try:
+                hh,ww=g.shape
+                roi=g[max(0,round(y*hh)):min(hh,round((y+h)*hh)),max(0,round(x*ww)):min(ww,round((x+w)*ww))]
+                if min(roi.shape)<18:return None
+                _,hits=detector.detect(cv2.cvtColor(cv2.resize(roi,(640,360)),cv2.COLOR_GRAY2BGR))
+                value=bool(hits is not None and any(f[-1]>=.65 and 0<=f[0]+f[2]/2<=640 and 0<=f[1]+f[3]/2<=360 and f[2]>=25 and f[3]>=35 for f in hits))
+                occupancy[t]=value;return value
+            except Exception:return None
         def clean(row):
-            _,fs,g=row
-            return not any(len(f)>=4 and _inside(f[:4],sc.camera) for f in fs)
+            return occupied(row) is not True
         def evidence(a,b):
             t,fs,g=a;u,gs,j=b
             if not 1.0<=u-t<=9.0 or g.shape!=j.shape or not clean(a) or not clean(b):return False
@@ -1405,7 +1425,11 @@ def avoid_empty_camera(plan,samples):
             if not outside.any():return False
             main=float(delta[outside].mean())
             has_main=lambda faces:any(len(f)>=4 and f[2]>=.025 and f[3]>=.045 and not _inside(f[:4],sc.camera) for f in faces)
-            return main>=6.0 or (has_main(fs) and has_main(gs) and main>=2.5)
+            # A parked external view may be perfectly still as well. The
+            # local enlarged detector's repeated absence plus stable actual
+            # inset pixels is sufficient to avoid highlighting empty seats.
+            # If face detection is unavailable, retain the older motion gate.
+            return main>=6.0 or (has_main(fs) and has_main(gs) and main>=2.5) or (occupied(a) is False and occupied(b) is False)
         edges=[evidence(a,b) for a,b in zip(relevant,relevant[1:])]
         intervals=[];i=0
         while i<len(edges):
@@ -1430,6 +1454,47 @@ def avoid_empty_camera(plan,samples):
         if sc.end>cursor+1e-5:out.append(_retry_slice(sc,cursor,sc.end))
     return out
 
+def _dark_corner_bounds(rect,rows,inset_face):
+    """Measured dim lower-corner inset: require two recurrent seams, one
+    strongly lit and the other spatially distinct even when nearly black.
+    A fixed top line / a face alone never authorizes a second panel.
+    """
+    import numpy as np
+    x,y,w,h=rect
+    if not (len(rows)>=4 and rows[-1][0]-rows[0][0]>=2 and y+h>=.975 and .15<=w<=.45 and .25<=h<=.46 and (x<=.025 or x+w>=.975)):return None
+    right=x>.5
+    rows=[rows[i] for i in np.unique(np.round(np.linspace(0,len(rows)-1,min(9,len(rows)))).astype(int))]
+    measured=[]
+    for t,fs,gray in rows:
+        H,W=gray.shape
+        if W<500 or H<280:continue
+        a=(gray[:,::-1] if right else gray).astype('float32')
+        edge=round(w*W);top=round(y*H)
+        # Search locally around the proposed camera, not all image edges.
+        l=max(8,round(edge*.12));r=min(W-1,round(edge*.88))
+        q=np.abs(np.diff(a[:,l:r],axis=0));v=q.mean(1)
+        lo=max(1,top-17);hi=min(H-2,top+17)
+        if hi<=lo:continue
+        j=lo+int(np.argmax(v[lo:hi]))
+        if v[j]<25 or float((q[j]>=12).mean())<.65 or v[j]<2*max(1.,float(np.median(v[lo:hi]))):continue
+        t0=j+1;vt0=round(t0+(H-t0)*.12);vt1=round(H-(H-t0)*.12)
+        q=np.abs(np.diff(a[vt0:vt1,:],axis=1)).T;v=q.mean(1)
+        lo=max(1,edge-14);hi=min(W-2,edge+14)
+        if hi<=lo:continue
+        k=lo+int(np.argmax(v[lo:hi]));e=k+1
+        if v[k]<3.5 or float((q[k]>=6).mean())<.15 or v[k]<4*max(.5,float(np.median(v[lo:hi]))):continue
+        box=(1-e/W if right else 0.,t0/H,e/W,1-t0/H)
+        roi=a[t0+3:H-3,3:e-3]
+        if min(roi.shape)<18 or float(roi.mean())>28 or float(roi.std())<10:continue
+        # A real, visible person in this exact dark inset is mandatory.
+        measured.append((t,t0,e,box,inset_face(gray,box,.80)))
+    if len(measured)<max(4,math.ceil(len(rows)*.75)):return None
+    top=int(round(float(np.median([z[1] for z in measured]))));edge=int(round(float(np.median([z[2] for z in measured]))))
+    consistent=[z for z in measured if abs(z[1]-top)<=2 and abs(z[2]-edge)<=2]
+    if len(consistent)<max(4,math.ceil(len(rows)*.75)) or sum(z[4] for z in consistent)<3:return None
+    H,W=rows[0][2].shape
+    return (1-edge/W if right else 0.,top/H,edge/W,1-top/H)
+
 def validate_camera_panels(plan,samples):
     """Fail closed: a face in the scene is not a separate camera.
     Require an actually bounded inset over repeated original source frames.
@@ -1437,7 +1502,7 @@ def validate_camera_panels(plan,samples):
     """
     import cv2
     detector=None
-    def inset_face(gray,box):
+    def inset_face(gray,box,confidence=.65):
         nonlocal detector
         try:
             from .framing_ai import MODEL
@@ -1452,14 +1517,24 @@ def validate_camera_panels(plan,samples):
             # do not expand to pixels from the independent main scene.
             def visible(f):
                 x,y,w,h=map(float,f[:4])
-                if not (f[-1]>=.65 and .045<=w/640<=.88 and .12<=h/360<=1.10):return False
+                if not (f[-1]>=confidence and .045<=w/640<=.88 and .12<=h/360<=1.10):return False
                 if not (0<=x+w/2<=640 and 0<=y+h/2<=360):return False
                 return max(0,min(640,x+w)-max(0,x))*max(0,min(360,y+h)-max(0,y))>=.75*w*h
             return hits is not None and any(visible(f) for f in hits)
         except Exception:return False
     out=[]
-    for sc in plan:
+    for index,sc in enumerate(plan):
         if not sc.camera:
+            # A short loss of the same dim corner camera is recoverable
+            # only from independently measured pixels in this exact span.
+            # No propagation of earlier face/edge votes into a new scene.
+            if sc.mode=='content' and sc.preserve and not sc.main_first and sc.effect=='none' and sc.end-sc.start>=5:
+                rows=sorted((t,fs,g) for t,fs,g in samples if sc.start<=t<sc.end and g is not None and getattr(g,'ndim',0)==2)
+                neighbors=[plan[j].camera for j in (index-1,index+1) if 0<=j<len(plan) and plan[j].camera]
+                proofs=[_dark_corner_bounds(box,rows,inset_face) for box in neighbors]
+                valid=[q for q in proofs if q]
+                if valid and all(same_camera(valid[0],q) for q in valid):
+                    out.append(Scene(sc.start,sc.end,'reaction',camera=valid[0],preserve=True,native_camera=True));continue
             out.append(sc);continue
         x,y,w,h=sc.camera
         edges=(x>.025,y>.025,x+w<.975,y+h<.975)
@@ -1495,7 +1570,11 @@ def validate_camera_panels(plan,samples):
         if strict or corroborated:
             out.append(sc)
         else:
-            out.append(Scene(sc.start,sc.end,'content',preserve=True))
+            dark=_dark_corner_bounds(sc.camera,rows,inset_face) if valid_geometry else None
+            if dark:
+                from dataclasses import replace
+                out.append(replace(sc,camera=dark,native_camera=True))
+            else:out.append(Scene(sc.start,sc.end,'content',preserve=True))
     return out
 
 def supplement_camera_samples(source,start,plan,samples,cancel_event=None):
@@ -1504,10 +1583,11 @@ def supplement_camera_samples(source,start,plan,samples,cancel_event=None):
     """
     import cv2
     rows=list(samples);targets=[]
-    for sc in plan:
-        if not sc.camera or sc.end-sc.start<2.5:continue
+    for index,sc in enumerate(plan):
+        adjacent=(sc.mode=='content' and sc.preserve and sc.effect=='none' and not sc.main_first and sc.end-sc.start>=5 and any(0<=j<len(plan) and plan[j].camera for j in (index-1,index+1)))
+        if (not sc.camera and not adjacent) or sc.end-sc.start<2.5:continue
         local=[t for t,fs,g in rows if sc.start<=t<sc.end and g is not None]
-        if len(local)>=3:continue
+        if len(local)>=4:continue
         for frac in (.12,.36,.64,.88):
             t=sc.start+(sc.end-sc.start)*frac
             if all(abs(t-u)>=.25 for u in local):

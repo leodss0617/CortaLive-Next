@@ -209,6 +209,9 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     # the camera-switch reviewer. Use the original 640x360 sample for its
     # measured borders; a face in a full scene is not evidence of a panel.
     camera_samples=[(t,tuple(f[:4] for f in fs),src[min(len(src)-1,round(t*rate))]) for t,_,fs,gray in occupancy_rows]
+    # The independent review grid is sparse. It must not reject a real
+    # short dark camera solely for having too few grid samples.
+    camera_samples=layout.supplement_camera_samples(source,start,plan,camera_samples,cancel_event)
     guarded_original=layout.validate_camera_panels(plan,camera_samples)
     # Bounds review uses only a small subset of source frames. Its camera
     # removal is not an independent role decision: leave that to the
@@ -217,6 +220,8 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         semantic_plan=[old if old.camera and not new.camera and checked.camera else new
                        for old,new,checked in zip(plan,semantic_plan,guarded_original)]
     candidate=semantic_plan or plan
+    if semantic_plan is not None:
+        camera_samples=layout.supplement_camera_samples(source,start,candidate,camera_samples,cancel_event)
     guarded_candidate=layout.validate_camera_panels(candidate,camera_samples)
     inset_rejected=(guarded_candidate!=candidate or guarded_original!=plan)
     if guarded_candidate!=candidate and semantic_plan is not None:
