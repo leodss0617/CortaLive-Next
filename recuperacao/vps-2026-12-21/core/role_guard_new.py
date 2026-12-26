@@ -103,9 +103,9 @@ def decisions(rows):
             out.append((t,'solo',(),cx));continue
         out.append((t,'unknown',(),None))
     return out
-def correct(layout,frames,rate,plan,duration,cancel_event=None):
+def correct(layout,frames,rate,plan,duration,cancel_event=None,*,rows=None):
     if duration<10 or not plan or any(s.main_first or s.effect!='none' or s.mode=='group' for s in plan):return None
-    rows=observations(frames,rate,cancel_event)
+    if rows is None:rows=observations(frames,rate,cancel_event)
     if len(rows)<5:return None
     d=decisions(rows);runs=[];i=0
     while i<len(d):

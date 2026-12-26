@@ -1313,12 +1313,71 @@ def _camera_edge_proven(gray,rect,edge):
     i=k-2+int(np.argmax(means[k-2:k+3]))
     return bool(means[i]>=16 and (q[i]>=12).mean()>=.62 and means[i]>=2.0*max(1.,float(np.median(near))))
 
+def avoid_empty_camera(plan,samples):
+    """Use the complete main source when a confirmed inset is inactive.
+    Face absence alone is insufficient: require repeated stable inset pixels,
+    meaningful activity outside, and time-separated observations. Keep the
+    original image, including any inset, rather than invent missing pixels.
+    """
+    import numpy as np
+    out=[]
+    for sc in plan:
+        if not sc.camera or sc.main_first or sc.effect!='none' or sc.mode not in ('reaction','reaction_large','content') or sc.end-sc.start<8:
+            out.append(sc);continue
+        x,y,w,h=sc.camera
+        relevant=sorted(((t,fs,g) for t,fs,g in samples if sc.start<=t<sc.end and g is not None and getattr(g,"ndim",0)==2),key=lambda r:r[0])
+        if len(relevant)<3 or w<=0 or h<=0:
+            out.append(sc);continue
+        def clean(row):
+            _,fs,g=row
+            return not any(len(f)>=4 and _inside(f[:4],sc.camera) for f in fs)
+        def evidence(a,b):
+            t,fs,g=a;u,gs,j=b
+            if not 1.0<=u-t<=9.0 or g.shape!=j.shape or not clean(a) or not clean(b):return False
+            hh,ww=g.shape
+            l=max(0,round((x+w*.08)*ww));r=min(ww,round((x+w*.92)*ww))
+            top=max(0,round((y+h*.08)*hh));bottom=min(hh,round((y+h*.92)*hh))
+            if r-l<12 or bottom-top<12:return False
+            delta=np.abs(g.astype('float32')-j.astype('float32'))
+            inside=delta[top:bottom,l:r]
+            if float(inside.mean())>3.6 or float((inside>18).mean())>.035:return False
+            outside=np.ones(g.shape,dtype=bool)
+            outside[max(0,int(y*hh)-3):min(hh,math.ceil((y+h)*hh)+3),max(0,int(x*ww)-3):min(ww,math.ceil((x+w)*ww)+3)]=False
+            if not outside.any():return False
+            main=float(delta[outside].mean())
+            has_main=lambda faces:any(len(f)>=4 and f[2]>=.025 and f[3]>=.045 and not _inside(f[:4],sc.camera) for f in faces)
+            return main>=6.0 or (has_main(fs) and has_main(gs) and main>=2.5)
+        edges=[evidence(a,b) for a,b in zip(relevant,relevant[1:])]
+        intervals=[];i=0
+        while i<len(edges):
+            if not edges[i]:i+=1;continue
+            j=i+1
+            while j<len(edges) and edges[j]:j+=1
+            t,u=relevant[i][0],relevant[j][0]
+            if j-i>=2 and u-t>=8.:
+                a=sc.start if i==0 and t-sc.start<=9. else (t+relevant[i-1][0])/2 if i else t
+                b=sc.end if j==len(relevant)-1 and sc.end-u<=9. else (u+relevant[j+1][0])/2 if j+1<len(relevant) else u
+                a=max(sc.start,round(a*24)/24);b=min(sc.end,round(b*24)/24)
+                if b-a>=8:intervals.append((a,b))
+            i=j
+        if not intervals:out.append(sc);continue
+        cursor=sc.start
+        for a,b in intervals:
+            if a>cursor+1e-5:out.append(_retry_slice(sc,cursor,a))
+            # A known main crop was already checked against the subject
+            # envelope. Without one use the whole source, never a guessed crop.
+            out.append(Scene(a,b,'content',preserve=True,main_crop=sc.main_crop))
+            cursor=b
+        if sc.end>cursor+1e-5:out.append(_retry_slice(sc,cursor,sc.end))
+    return out
+
 def protect_camera_pixels(plan,samples):
     """Automatic-only: do not lose native webcam pixels or hide its duplicate.
     Expand a measured face only when the same crop edge is crossed repeatedly.
     Do not guess missing face pixels or select a person outside this camera.
     """
     from dataclasses import replace
+    plan=avoid_empty_camera(plan,samples)
     out=[]
     for sc in plan:
         if not sc.camera:

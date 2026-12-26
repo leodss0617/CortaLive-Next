@@ -1,6 +1,6 @@
 """Independent source and encoded-image review for automatic framing."""
 from dataclasses import replace
-import math, subprocess, time
+import math, subprocess, time, re, logging
 import numpy as np
 
 def _valid_box(box):
@@ -56,7 +56,33 @@ def review_source(layout,source,start,duration,plan,cameras,cancel_event=None,*,
             else:out.append(p)
     return out,dict(probes=checks,corrections=changes)
 
-def _decode(path,start,duration,w,h,rate):
+def _review_rate(duration):
+    # A 10-minute, 60fps source cannot be decoded in full within the review
+    # budget on a 4-core VPS. Eight-second independent samples stay bounded.
+    return .125 if duration>180 else min(1.,max(.20,360/max(duration,1)))
+
+def _decode_sparse(path,start,duration,w,h,rate,cancel_event=None):
+    frames=[];deadline=time.monotonic()+105
+    for i in range(math.ceil(duration*rate-1e-7)):
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+        left=deadline-time.monotonic()
+        if left<=0:return None
+        stamp=start+i/rate
+        args=['ffmpeg','-nostdin','-v','info','-threads','2','-copyts','-ss',f'{stamp:.6f}','-i',str(path),'-an','-frames:v','1','-vf',f'scale={w}:{h}:flags=area,format=gray,showinfo','-f','rawvideo','pipe:1']
+        try:r=subprocess.run(args,capture_output=True,timeout=min(10.,left))
+        except (OSError,subprocess.TimeoutExpired):return None
+        m=re.search(rb'pts_time:([0-9.+eE-]+)',r.stderr)
+        if r.returncode or len(r.stdout)!=w*h or m is None:return None
+        # Validate the actual media timestamp rather than inventing a sample
+        # from a failed/incorrect seek.
+        if abs(float(m[1])-stamp)>.25:return None
+        frames.append(np.frombuffer(r.stdout,np.uint8).reshape(h,w))
+    return np.stack(frames) if len(frames)>=2 else None
+
+def _decode(path,start,duration,w,h,rate,cancel_event=None):
+    if duration>180:
+        return _decode_sparse(path,start,duration,w,h,rate,cancel_event)
+
     args=['ffmpeg','-nostdin','-v','error','-threads','1','-ss',str(start),'-i',str(path),'-t',str(duration),'-an','-vf',f'fps={rate:.8f},scale={w}:{h}:flags=area,format=gray','-f','rawvideo','pipe:1']
     try:r=subprocess.run(args,capture_output=True,timeout=max(35,min(180,duration*.7)))
     except (OSError,subprocess.TimeoutExpired):return None
@@ -140,21 +166,31 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     """
     if not plan:return [],dict(samples=0,unknown=1,issues=0)
     active=[(i,sc,g) for i,sc in enumerate(plan) if (g:=_geometry(layout,sc,w,h))]
-    rate=min(1.,max(.20,360/max(duration,1)))
-    src=_decode(source,start,duration,320,180,rate)
-    if src is None:return [],dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
+    rate=_review_rate(duration)
+    src=_decode(source,start,duration,320,180,rate,cancel_event)
+    if src is None:
+        logging.getLogger(__name__).warning("Revisão de fonte sem amostras válidas")
+        return [],dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
     from . import role_guard_new
+    occupancy_rows=[]
     try:
-        semantic_plan=role_guard_new.correct(layout,src,rate,plan,duration,cancel_event)
+        occupancy_rows=role_guard_new.observations(src,rate,cancel_event)
+        semantic_plan=role_guard_new.correct(layout,src,rate,plan,duration,cancel_event,rows=occupancy_rows)
     except InterruptedError:
         raise
     except Exception as exc:
-        import logging
         logging.getLogger(__name__).warning('Revisão semântica indisponível: %s', type(exc).__name__)
         semantic_plan=None
     if semantic_plan is None and all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
         from . import center_switch
         semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=src,rate=rate)
+    vacancy_adjusted=False
+    if occupancy_rows:
+        base=semantic_plan or plan
+        guarded=layout.avoid_empty_camera(base,[(t,tuple(f[:4] for f in fs),gray) for t,_,fs,gray in occupancy_rows])
+        if guarded!=base:
+            vacancy_adjusted=True
+            semantic_plan=guarded if guarded!=plan else None
     native_adjusted=False
     if semantic_plan is None:
         try:
@@ -163,16 +199,17 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
                 semantic_plan=corrected;native_adjusted=True
         except InterruptedError:raise
         except Exception as exc:
-            import logging
             logging.getLogger(__name__).warning('Revisão de limites da câmera indisponível: %s',type(exc).__name__)
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
+        if vacancy_adjusted:stats['empty_camera']=True
         return [],stats
-    dst=_decode(output,0,duration,180,320,rate)
+    dst=_decode(output,0,duration,180,320,rate,cancel_event)
     if dst is None:
         stats=dict(samples=0,unknown=len(active),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
+        if vacancy_adjusted:stats['empty_camera']=True
         return [],stats
     metrics={};bad=[];unknown=0;total=0
     for i,sc,(sr,dr) in active:
@@ -186,7 +223,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             if a is None:continue
             vals=[]
             # Actual render can move by a frame or two at a transition.
-            for j in range(max(lo,k-1),min(hi,k+1)+1):
+            for j in range(max(lo,k-(1 if rate>=.2 else 0)),min(hi,k+(1 if rate>=.2 else 0))+1):
                 for dx,dy in ((0,0),(-.012,0),(.012,0),(0,-.012),(0,.012)):
                     rect=(dr[0]+dx,dr[1]+dy,dr[2],dr[3])
                     f=_feature(_crop(dst[j],rect))
@@ -223,7 +260,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             a=_feature(_crop(raw,sc.main_crop))
             if a is None:continue
             vals=[]
-            for j in range(max(lo,k-1),min(hi,k+1)+1):
+            for j in range(max(lo,k-(1 if rate>=.2 else 0)),min(hi,k+(1 if rate>=.2 else 0))+1):
                 f=_feature(_crop(dst[j],dr))
                 if f is not None:vals.append(_similarity(a,f))
             scores.append(max(vals) if vals else -1.)
@@ -232,6 +269,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             if i not in bad:bad.append(i)
     stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics,main_scores=main_metrics)
     if semantic_plan:stats['semantic_plan']=semantic_plan
+    if vacancy_adjusted:stats['empty_camera']=True
     if native_adjusted:stats['native_bounds']=True
     return bad,stats
 

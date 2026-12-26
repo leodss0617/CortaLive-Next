@@ -1021,7 +1021,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             review_auto=mode=='auto' and not edit_parent and not variant
             if review_auto:
                 from . import framing_review
+                unguarded=scene_plan
                 scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
+                if sum(s.end-s.start for s in scene_plan if s.camera)<sum(s.end-s.start for s in unguarded if s.camera)-1:
+                    _render_log(jid,'empty_camera','main_scene_selected')
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines and not variant:
                 from .speaker import classify
@@ -1183,7 +1186,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 try:
                     bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
                     semantic=stats.get('semantic_plan')
-                    _render_log(jid,'framing_review_output','mismatch' if bad or semantic else 'complete',
+                    _render_log(jid,'framing_review_output','mismatch' if bad or semantic else ('complete' if stats['samples'] else 'unverified'),
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
                         if semantic:
@@ -1191,7 +1194,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                             try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
                             except InterruptedError:return None
                             except Exception:scene_plan=semantic
-                            first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera and (not stats.get('native_bounds') or any(p.camera!=s.camera and p.start<s.end and p.end>s.start for p in prior_plan)))
+                            first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera and (not (stats.get('native_bounds') or stats.get('empty_camera')) or any(p.camera!=s.camera and p.start<s.end and p.end>s.start for p in prior_plan)))
                             _render_log(jid,'framing_review_output','camera_switch_retry',reason=','.join(s.mode for s in scene_plan))
                         else:
                             first_bad=tuple(bad)
@@ -1208,7 +1211,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         scores=stats.get('scores',{})
                         if bad or stats.get('semantic_plan') or any(len(scores.get(k,()))<3 or sum(v>=.25 for v in scores.get(k,()))<2 for k in first_bad):
                             raise RuntimeError('FRAMING_REVIEW_MISMATCH')
-                        _render_log(jid,'framing_review_output','corrected',reason=f"samples={stats['samples']}")
+                        _render_log(jid,'framing_review_output','corrected' if stats['samples'] else 'unverified',reason=f"samples={stats['samples']}")
                 except InterruptedError:return None
             if story_part is not None:
                 if abs(check_media(staged)-seconds)>.3:
