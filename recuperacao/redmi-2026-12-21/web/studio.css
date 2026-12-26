@@ -248,3 +248,8 @@
 #studioScreen .studio-free-frame-surface:active{cursor:grabbing}
 
 @media(max-width:760px){#studioScreen:has(.studio-free-frame-surface){--studio-limit:clamp(220px,47dvh,430px)}}
+
+/* Finished Studio result is immediately below preview, never buried in settings. */
+.studio-export-result{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem;padding:.35rem;border:1px solid var(--studio-green);border-radius:10px;background:var(--studio-deep)}
+#tab-studio #studioShareExport{width:100%;min-height:48px;background:var(--studio-green);color:var(--cl-ink,#071d17);font-size:1rem;font-weight:800;border:0}
+#tab-studio #studioDownload{text-align:center;text-decoration:none;min-height:44px;display:grid;place-items:center}

@@ -139,7 +139,10 @@
  const time=node('output','00:00.0 / 00:00.0');
  const seek=node('input');seek.type='range';seek.min=0;seek.max=0;seek.step=.01;seek.setAttribute('aria-label','Posição no projeto');
  seek.oninput=()=>{stopPlayback();showAt(Number(seek.value),true)};
- monitorBar.append(play,time,seek);stage.append(screen);monitor.append(stage,monitorBar,exportSettings,originalButtons,exportAdvanced);
+ const exportPanel=node('div',null,'studio-export-result');
+ exportPanel.hidden=true;exportPanel.setAttribute('aria-label','MP4 exportado');
+ exportPanel.append($('studioShareExport'),$('studioDownload'));
+ monitorBar.append(play,time,seek);stage.append(screen);monitor.append(stage,exportPanel,monitorBar,exportSettings,originalButtons,exportAdvanced);
  const bar=node('div',null,'studio-tools studio-workflow');bar.setAttribute('aria-label','Ações de edição');
  const split=btn('Dividir no cursor',splitAt,'btn primary studio-cut-now');
  const frameShortcut=btn('Enquadrar cena',frameSceneAtCursor,'btn studio-frame-jump');
@@ -983,16 +986,20 @@
      mix.append(node('small','0 s desativa. Cada transição usa no máximo metade da duração do trecho.'));
    }else mix.append(btn('Aplicar volume',()=>edit(d=>d.voice=voice.valueAsNumber)));
    $('studioHints').replaceChildren();
-   const dl=$('studioDownload');if(!dl.hidden&&dl.dataset.revision!==String(p.revision))dl.textContent='Baixar MP4 anterior';
+   const dl=$('studioDownload'),share=$('studioShareExport');
+   if(!dl.hidden&&dl.dataset.revision!==String(p.revision)){
+     dl.textContent='Baixar MP4 anterior';share.hidden=true;share.onclick=null;
+   }
  }
  async function open(job){
    if(frameDraft)closeFreeFrame(false);p=job;trimMarks=null;trimPanel.open=job.timeline.length===1;restoreBeats();undo=[];redo=[];suggestion=null;cursor=0;zoom=1;selected={key:'timeline',i:0};clearTimeout(watch);clearMonitor();screen.dataset.mode='';
    stateRow.prepend(statusLine);meter.hidden=true;panel.open=!job.timeline.length;
-   $('studioDownload').hidden=true;$('studioShareExport').hidden=true;draw();
+   hideExportActions();draw();
 
    status('Rascunho salvo');
    const q=await api(path('/export'));
-   if(q.download)download(q.revision,q.share_id);
+   if(q.state==='running'||q.state==='queued')await watchRender('export',job.id);
+   else if(q.download)download(q.revision,q.share_id);
  }
  async function list(){
    if(p)return;
@@ -1066,23 +1073,39 @@
      root.append(row);
    }
  });
+ function hideExportActions(){
+   const a=$('studioDownload'),share=$('studioShareExport');
+   exportPanel.hidden=true;a.hidden=true;share.hidden=true;a.onclick=null;share.onclick=null;
+   delete a.dataset.revision;
+ }
  function download(rev,alias){
-   const a=$('studioDownload'),share=$('studioShareExport'), ok=/^[a-f0-9]{32}$/.test(alias||'');
-   a.href=path('/result');a.dataset.revision=String(rev);a.textContent=rev===p.revision?'Baixar MP4':'Baixar MP4 anterior';a.hidden=false;
+   const a=$('studioDownload'),share=$('studioShareExport'),ok=/^[a-f0-9]{32}$/.test(alias||''),current=rev===p.revision,id=p.id;
+   a.href=path('/result');a.dataset.revision=String(rev);a.textContent=current?'Baixar MP4':'Baixar MP4 anterior';a.hidden=false;
    a.onclick=ok&&window.CortaLiveAndroid?.downloadClip?e=>{e.preventDefault();window.CortaLiveAndroid.downloadClip(alias)}:null;
-   share.hidden=!ok;
-   share.onclick=()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(alias);else notify('Baixe o arquivo MP4 para compartilhar.');};
+   share.hidden=!(ok&&current);
+   share.onclick=share.hidden?null:()=>{
+     if(!p||p.id!==id||p.revision!==rev||share.hidden)return;
+     if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(alias);
+     else notify('Baixe o arquivo MP4 para compartilhar.');
+   };
+   exportPanel.hidden=false;
  }
  async function generate(kind){
    stopPlayback();clearTimeout(watch);const id=p.id;
    status(kind==='preview'?'Preparando prévia renderizada…':'Preparando exportação…');
    meter.hidden=false;meter.removeAttribute('value');
+   if(kind==='export')hideExportActions();
    try{await api(path('/'+kind),'POST',{})}catch(e){meter.hidden=true;throw e}
+   await watchRender(kind,id);
+ }
+ async function watchRender(kind,id){
    const poll=async()=>{
      if(!p||p.id!==id)return;
      try{
-       const q=await api(path('/'+kind));
+       const q=await api(base+'/'+id+'/'+kind);
+       if(!p||p.id!==id)return;
        if(q.state==='running'||q.state==='queued'){
+         meter.hidden=false;
          const n=q.progress;
          if(typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100)meter.value=n;else meter.removeAttribute('value');
          status((q.state==='queued'?'Na fila':kind==='preview'?'Montando prévia':'Exportando')+(meter.hasAttribute('value')?' · '+n+'%':''));
