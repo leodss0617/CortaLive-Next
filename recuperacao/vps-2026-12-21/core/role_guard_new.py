@@ -128,7 +128,13 @@ def correct(layout,frames,rate,plan,duration,cancel_event=None):
     if not runs:return None
     # Only change if a significant verified piece contradicts the existing role.
     def same(p,q):
-        if q.mode=='reaction':return p.mode in ('reaction','reaction_large') and p.camera and _near(p.camera,q.camera)
+        if q.mode=='reaction':
+            if p.mode not in ('reaction','reaction_large') or not p.camera:return False
+            if _near(p.camera,q.camera):return True
+            if getattr(p,'native_camera',False):
+                x,y,w,h=p.camera;a,b,c,d=q.camera
+                return x<=a+.025 and y<=b+.025 and x+w>=a+c-.025 and y+h>=b+d-.025 and w*h<=c*d*1.55
+            return False
         return p.mode=='solo' and not p.camera and not p.preserve
     changed=[r for r in runs if sum(max(0,min(p.end,r.end)-max(p.start,r.start)) for p in plan if not same(p,r))>=max(3.,(r.end-r.start)*.20)]
     if not changed:return None

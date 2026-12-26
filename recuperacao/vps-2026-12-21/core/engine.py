@@ -1021,6 +1021,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             review_auto=mode=='auto' and not edit_parent and not variant
             if review_auto:
                 from . import framing_review
+                scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines and not variant:
                 from .speaker import classify
@@ -1161,6 +1162,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 if panel_retry:
                     _render_log(jid,'visual_quality','full_frame_retry' if full_frame_retry else 'localized_panel_retry',reason=issue)
                 for attempt in range(2 if panel_retry and not full_frame_retry else 1):
+                    if review_auto:scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                     filters=scene_filters(scene_plan);result=encode(False)
                     if result in ('interrupted','cancelled'):return None
                     if result=='timeout':raise TimeoutError('Tempo limite ao validar a reexportação em 9:16')
@@ -1185,14 +1187,16 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
                         if semantic:
+                            prior_plan=scene_plan
                             try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
                             except InterruptedError:return None
                             except Exception:scene_plan=semantic
-                            first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera)
+                            first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera and (not stats.get('native_bounds') or any(p.camera!=s.camera and p.start<s.end and p.end>s.start for p in prior_plan)))
                             _render_log(jid,'framing_review_output','camera_switch_retry',reason=','.join(s.mode for s in scene_plan))
                         else:
                             first_bad=tuple(bad)
                             scene_plan=framing_review.safer_retry(scene_plan,bad)
+                        scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                         filters=scene_filters(scene_plan);result=encode(False)
                         if result in ('interrupted','cancelled'):return None
                         if result=='timeout':raise TimeoutError('Tempo limite ao corrigir enquadramento')

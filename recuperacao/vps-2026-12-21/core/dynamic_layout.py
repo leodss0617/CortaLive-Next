@@ -31,6 +31,7 @@ class Scene:
     preserve: bool=False
     main_first: bool=False
     main_crop: tuple=()
+    native_camera: bool=False
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -1291,9 +1292,73 @@ def near_camera(scene):
 def natural_camera_panel(scene,w,h,tw,th):
     return _crop(scene.camera,w,h)+','+_fit(tw,th)
 
+def _camera_edge_proven(gray,rect,edge):
+    """A measured straight source seam is not a crop error; no pixels beyond it."""
+    if gray is None:return None
+    import numpy as np
+    if getattr(gray,'ndim',0)!=2:return None
+    H,W=gray.shape;x,y,w,h=rect
+    a=gray.astype('float32',copy=False)
+    if edge in (0,2):
+        k=round((x if edge==0 else x+w)*W)-1
+        l=max(0,round((y+h*.12)*H));r=min(H,round((y+h*.88)*H))
+        q=np.abs(np.diff(a[l:r,:],axis=1)).T
+    else:
+        k=round((y if edge==1 else y+h)*H)-1
+        l=max(0,round((x+w*.12)*W));r=min(W,round((x+w*.88)*W))
+        q=np.abs(np.diff(a[:,l:r],axis=0))
+    if k<2 or k>=len(q)-2 or q.shape[1]<12:return None
+    means=q.mean(axis=1);near=means[max(0,k-10):k+11]
+    if len(near)<5:return None
+    i=k-2+int(np.argmax(means[k-2:k+3]))
+    return bool(means[i]>=16 and (q[i]>=12).mean()>=.62 and means[i]>=2.0*max(1.,float(np.median(near))))
+
+def protect_camera_pixels(plan,samples):
+    """Automatic-only: do not lose native webcam pixels or hide its duplicate.
+    Expand a measured face only when the same crop edge is crossed repeatedly.
+    Do not guess missing face pixels or select a person outside this camera.
+    """
+    from dataclasses import replace
+    out=[]
+    for sc in plan:
+        if not sc.camera:
+            out.append(sc);continue
+        x,y,w,h=sc.camera
+        if not all(math.isfinite(v) for v in sc.camera) or w<=0 or h<=0:
+            out.append(sc);continue
+        evidence=[[],[],[],[]];seams=set()
+        for t,faces,gray in samples:
+            if not sc.start<=t<sc.end:continue
+            for f in faces:
+                if len(f)!=4 or not all(math.isfinite(v) for v in f):continue
+                a,b,fw,fh=f
+                if fw<=0 or fh<=0:continue
+                if not _inside(f,sc.camera):continue
+                overlap=max(0,min(x+w,a+fw)-max(x,a))*max(0,min(y+h,b+fh)-max(y,b))
+                if overlap<fw*fh*.62:continue
+                # Real face bounds, with small padding only on a clipped edge.
+                v=(max(0,a-fw*.05),max(0,b-fh*.05),min(1,a+fw*1.05),min(1,b+fh*1.05))
+                for i,(q,old) in enumerate(zip(v,(x,y,x+w,y+h))):
+                    if (i<2 and q<old-.008) or (i>=2 and q>old+.008):
+                        seam=_camera_edge_proven(gray,sc.camera,i)
+                        if seam:seams.add(i)
+                        elif seam is False:evidence[i].append((t,q))
+        bounds=[x,y,x+w,y+h]
+        for i,rows in enumerate(evidence):
+            if i in seams or len({round(t,2) for t,q in rows})<2:continue
+            bounds[i]=(min if i<2 else max)(q for t,q in rows)
+        l,u,r,b=bounds
+        # Small expansion is enough to include a clipped visible face.
+        # For ambiguous larger changes, keep the entire original camera instead.
+        if (r-l<=w*1.36 and b-u<=h*1.36 and (r-l)*(b-u)<=w*h*1.45):
+            rect=(l,u,r-l,b-u) if bounds!=[x,y,x+w,y+h] else sc.camera
+        else:rect=sc.camera
+        out.append(replace(sc,camera=rect,native_camera=True))
+    return out
+
 def safe_upper_camera_crop(scene,w,h,tw,th):
     """Fill with a real crop only when the tracked face retains all margins."""
-    if not scene.camera or scene.mode=='group' or len(scene.faces)>1:return ()
+    if scene.native_camera or not scene.camera or scene.mode=='group' or len(scene.faces)>1:return ()
     x,y,bw,bh=scene.camera
     hits=[(t,f) for t,f in scene.tracks if _inside(f,scene.camera)]
     span=scene.end-scene.start
@@ -1337,7 +1402,7 @@ def band_position(scene):
 
 def reaction_layer_mask(scene,w,h):
     """Hide only the already isolated, corner webcam in the reaction feed."""
-    if scene.mode not in ('reaction','reaction_large','group') or len(scene.camera)!=4:
+    if scene.native_camera or scene.mode not in ('reaction','reaction_large','group') or len(scene.camera)!=4:
         return ''
     x,y,bw,bh=scene.camera
     if (not all(math.isfinite(v) for v in scene.camera) or not 0<=x<x+bw<=1.001

@@ -111,6 +111,29 @@ def _similarity(a,b):
     if a is None or b is None:return None
     return float(np.dot(a,b))
 
+def review_native_camera_bounds(layout,frames,rate,plan,cancel_event=None):
+    """Independently inspect visible face bounds in original source frames.
+    A true camera seam is preserved; incomplete input is never reconstructed.
+    """
+    if not any(getattr(sc,'native_camera',False) and sc.camera for sc in plan):return plan
+    import cv2
+    from .framing_ai import MODEL
+    if not MODEL.is_file():return plan
+    detector=cv2.FaceDetectorYN.create(str(MODEL),'',(640,360),.65,.3,40)
+    samples=[]
+    for sc in plan:
+        if not getattr(sc,'native_camera',False) or not sc.camera or sc.end-sc.start<5:continue
+        lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(frames)-1,math.floor((sc.end-.5)*rate))
+        if hi-lo<2:continue
+        for k in np.unique(np.round(np.linspace(lo,hi,min(5,hi-lo+1))).astype(int)):
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            gray=frames[k]
+            rgb=cv2.cvtColor(cv2.resize(gray,(640,360)),cv2.COLOR_GRAY2BGR)
+            _,rows=detector.detect(rgb)
+            faces=tuple(tuple(float(v)/q for v,q in zip(f[:4],(640,360,640,360))) for f in rows if f[-1]>=.82) if rows is not None else ()
+            samples.append((k/rate,faces,gray))
+    return layout.protect_camera_pixels(plan,samples)
+
 def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None):
     """Independent source-to-output correspondence; reject only repeated,
     confident mismatches of an expected visible camera. Unknown stays unknown.
@@ -132,6 +155,16 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     if semantic_plan is None and all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
         from . import center_switch
         semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=src,rate=rate)
+    native_adjusted=False
+    if semantic_plan is None:
+        try:
+            corrected=review_native_camera_bounds(layout,src,rate,plan,cancel_event)
+            if corrected!=plan:
+                semantic_plan=corrected;native_adjusted=True
+        except InterruptedError:raise
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning('Revisão de limites da câmera indisponível: %s',type(exc).__name__)
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
@@ -199,6 +232,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             if i not in bad:bad.append(i)
     stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics,main_scores=main_metrics)
     if semantic_plan:stats['semantic_plan']=semantic_plan
+    if native_adjusted:stats['native_bounds']=True
     return bad,stats
 
 def safer_retry(plan,bad):
