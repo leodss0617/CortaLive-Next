@@ -220,3 +220,20 @@
 #tab-studio .studio-edit-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.38rem;padding:.45rem .54rem 0}
 #tab-studio .studio-edit-actions button{min-height:44px}
 @media(max-width:550px){#tab-studio .studio-workflow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Mobile trim: large handles, common time scale and explicit preview/apply. */
+#tab-studio .studio-quick-trim{margin:.38rem .52rem;padding:.65rem .72rem}
+.studio-quick-trim-range{height:58px;margin:0 22px 4px;border-radius:10px;background:var(--studio-deep);touch-action:none;cursor:crosshair}
+.studio-quick-trim-fill{top:13px;bottom:13px;opacity:.55;pointer-events:none}
+.studio-quick-trim-cursor{top:5px;bottom:5px;z-index:2;pointer-events:none}
+#tab-studio .studio-trim-handle{position:absolute;z-index:3;width:44px;height:44px;min-height:44px;transform:translateX(-50%);touch-action:none;border-radius:11px;border:2px solid var(--studio-deep);background:var(--studio-accent);color:#09201b;font-size:1.25rem;line-height:1;padding:0;cursor:ew-resize}
+#tab-studio .studio-trim-start{top:-3px}
+#tab-studio .studio-trim-end{bottom:-3px}
+#tab-studio .studio-trim-handle[data-active=true]{z-index:4;box-shadow:0 0 0 2px white}
+.studio-trim-times,.studio-trim-nudges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3rem;margin:.3rem 0}
+.studio-trim-nudges{grid-template-columns:repeat(4,minmax(0,1fr))}
+#tab-studio .studio-trim-times button{font-variant-numeric:tabular-nums}
+#tab-studio .studio-trim-times button[aria-pressed=true]{border-color:var(--studio-accent);color:var(--studio-accent)}
+#tab-studio .studio-trim-nudges button{padding:.25rem .14rem;font-size:.76rem}
+#tab-studio .studio-quick-trim-actions button{min-height:44px}
+#tab-studio .studio-quick-trim-actions button:last-child{grid-column:1/-1}
