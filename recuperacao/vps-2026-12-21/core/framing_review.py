@@ -170,7 +170,10 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     src=_decode(source,start,duration,640,360,rate,cancel_event)
     if src is None:
         logging.getLogger(__name__).warning("Revisão de fonte sem amostras válidas")
-        return [],dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
+        safe=layout.validate_camera_panels(plan,[])
+        stats=dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
+        if safe!=plan:stats.update(semantic_plan=safe,unproven_inset=True)
+        return [],stats
     from . import role_guard_new
     occupancy_rows=[]
     try:
@@ -202,16 +205,31 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         except InterruptedError:raise
         except Exception as exc:
             logging.getLogger(__name__).warning('Revisão de limites da câmera indisponível: %s',type(exc).__name__)
+    # Corroborate each actual inset independently, including proposals from
+    # the camera-switch reviewer. Use the original 640x360 sample for its
+    # measured borders; a face in a full scene is not evidence of a panel.
+    camera_samples=[(t,tuple(f[:4] for f in fs),src[min(len(src)-1,round(t*rate))]) for t,_,fs,gray in occupancy_rows]
+    guarded_original=layout.validate_camera_panels(plan,camera_samples)
+    candidate=semantic_plan or plan
+    guarded_candidate=layout.validate_camera_panels(candidate,camera_samples)
+    inset_rejected=(guarded_candidate!=candidate or guarded_original!=plan)
+    if guarded_candidate!=candidate and semantic_plan is not None:
+        # Do not override a verified/whole-source existing layout with a
+        # speculative semantic camera. The original gets its own gate.
+        guarded_candidate=guarded_original
+    semantic_plan=guarded_candidate if guarded_candidate!=plan else None
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
         if vacancy_adjusted:stats['empty_camera']=True
+        if inset_rejected:stats['unproven_inset']=True
         return [],stats
     dst=_decode(output,0,duration,180,320,rate,cancel_event)
     if dst is None:
         stats=dict(samples=0,unknown=len(active),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
         if vacancy_adjusted:stats['empty_camera']=True
+        if inset_rejected:stats['unproven_inset']=True
         return [],stats
     metrics={};bad=[];unknown=0;total=0
     for i,sc,(sr,dr) in active:
@@ -273,6 +291,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     if semantic_plan:stats['semantic_plan']=semantic_plan
     if vacancy_adjusted:stats['empty_camera']=True
     if native_adjusted:stats['native_bounds']=True
+    if inset_rejected:stats['unproven_inset']=True
     return bad,stats
 
 def safer_retry(plan,bad):

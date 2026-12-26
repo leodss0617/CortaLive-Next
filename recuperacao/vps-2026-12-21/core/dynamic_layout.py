@@ -964,7 +964,7 @@ def _analyze_base(source,start,duration,cameras=(),lines=(),preference='auto',ca
                     if not any(abs(f[0]+f[2]/2-g[0]-g[2]/2)<.045 and abs(f[1]+f[3]/2-g[1]-g[3]/2)<.055 for g in faces):faces.append(f)
             faces.sort(key=lambda f:f[0]+f[2]/2)
             if composition_samples is not None:
-                composition_samples.append((t,tuple(faces),cv2.resize(gray,(320,180),interpolation=cv2.INTER_AREA)))
+                composition_samples.append((t,tuple(faces),gray.copy()))
             full_faces=prominent_full_frame_faces(faces,scene_recovered)
             current_inset_visible=(
                 any(_inside(f,c) for f in faces for c in candidates)
@@ -1426,6 +1426,54 @@ def avoid_empty_camera(plan,samples):
         if sc.end>cursor+1e-5:out.append(_retry_slice(sc,cursor,sc.end))
     return out
 
+def validate_camera_panels(plan,samples):
+    """Fail closed: a face in the scene is not a separate camera.
+    Require an actually bounded inset over repeated original source frames.
+    An unverified rectangle must never create a second portrait panel.
+    """
+    import cv2
+    detector=None
+    def inset_face(gray,box):
+        nonlocal detector
+        try:
+            from .framing_ai import MODEL
+            if not MODEL.is_file():return False
+            if detector is None:detector=cv2.FaceDetectorYN.create(str(MODEL),'',(640,360),.65,.3,40)
+            hh,ww=gray.shape;a,b,c,d=box
+            roi=gray[max(0,round(b*hh)):min(hh,round((b+d)*hh)),max(0,round(a*ww)):min(ww,round((a+c)*ww))]
+            if min(roi.shape)<18:return False
+            _,hits=detector.detect(cv2.cvtColor(cv2.resize(roi,(640,360)),cv2.COLOR_GRAY2BGR))
+            return hits is not None and any(f[-1]>=.65 and .045<=f[2]/640<=.88 and .12<=f[3]/360<=.98 for f in hits)
+        except Exception:return False
+    out=[]
+    for sc in plan:
+        if not sc.camera:
+            out.append(sc);continue
+        x,y,w,h=sc.camera
+        edges=(x>.025,y>.025,x+w<.975,y+h<.975)
+        sides=[i for i,z in enumerate(edges) if z]
+        valid_geometry=(all(math.isfinite(v) for v in sc.camera) and .08<=w<=.85 and .08<=h<=.85
+                        and 0<=x<x+w<=1.001 and 0<=y<y+h<=1.001
+                        and any(i%2==0 for i in sides) and any(i%2==1 for i in sides))
+        rows=sorted((t,fs,g) for t,fs,g in samples if sc.start<=t<sc.end and g is not None and getattr(g,'ndim',0)==2)
+        proof=[];faces=0
+        if valid_geometry:
+            for t,fs,g in rows:
+                # All exposed edges must support the proposed rectangle, not
+                # only a piece of wall, tabletop, or one unrelated straight line.
+                found=[_camera_edge_proven(g,sc.camera,i) is True for i in sides]
+                if all(found):
+                    proof.append(t)
+                    faces+=int(any(len(f)>=4 and _inside(f[:4],sc.camera) for f in fs) or (faces<2 and inset_face(g,sc.camera)))
+        # Each scene needs its own samples. A camera verified in an earlier
+        # shot cannot authorize a duplicate in a later full-screen shot.
+        if (valid_geometry and len(rows)>=3 and len(proof)>=max(3,math.ceil(len(rows)*.65))
+                and proof[-1]-proof[0]>=2. and faces>=2):
+            out.append(sc)
+        else:
+            out.append(Scene(sc.start,sc.end,'content',preserve=True))
+    return out
+
 def protect_camera_pixels(plan,samples):
     """Automatic-only: do not lose native webcam pixels or hide its duplicate.
     Expand a measured face only when the same crop edge is crossed repeatedly.
@@ -1470,7 +1518,7 @@ def protect_camera_pixels(plan,samples):
             rect=(l,u,r-l,b-u) if bounds!=[x,y,x+w,y+h] else sc.camera
         else:rect=sc.camera
         out.append(replace(sc,camera=rect,native_camera=True))
-    return out
+    return validate_camera_panels(out,samples)
 
 def safe_upper_camera_crop(scene,w,h,tw,th):
     """Fill with a real crop only when the tracked face retains all margins."""

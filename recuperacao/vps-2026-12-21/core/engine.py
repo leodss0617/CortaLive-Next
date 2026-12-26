@@ -1025,7 +1025,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 unguarded=scene_plan
                 scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                 if sum(s.end-s.start for s in scene_plan if s.camera)<sum(s.end-s.start for s in unguarded if s.camera)-1:
-                    _render_log(jid,'empty_camera','main_scene_selected')
+                    _render_log(jid,'framing_inset_guard','main_scene_selected',reason='câmera separada sem confirmação visual ou vazia')
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
             if lines and not variant:
                 from .speaker import classify
@@ -1187,6 +1187,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 try:
                     bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
                     semantic=stats.get('semantic_plan')
+                    if stats.get('unproven_inset'):_render_log(jid,'framing_inset_guard','unverified_rejected',reason='sem prova da câmera separada')
                     _render_log(jid,'framing_review_output','mismatch' if bad or semantic else ('complete' if stats['samples'] else 'unverified'),
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:

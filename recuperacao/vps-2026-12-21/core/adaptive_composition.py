@@ -113,6 +113,8 @@ def _one(sc,samples):
 def apply(plan,samples,w,h):
     from .dynamic_layout import _retry_slice
     if not samples or w<=h*1.2:return plan
+    import cv2
+    samples=[(t,fs,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA) if g.shape!=(180,320) else g) for t,fs,g in samples]
     out=[]
     for sc in plan:
         if sc.main_first or sc.effect!='none' or sc.mode not in ('content','reaction','reaction_large') or (sc.mode=='content' and not sc.camera and not sc.preserve) or sc.end-sc.start<5:
