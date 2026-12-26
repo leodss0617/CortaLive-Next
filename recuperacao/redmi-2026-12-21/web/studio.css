@@ -246,3 +246,5 @@
 .studio-free-frame-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem}
 #studioScreen .studio-free-frame-surface{position:absolute;inset:0;z-index:500;touch-action:none;user-select:none;cursor:grab;outline:2px dashed var(--studio-accent);outline-offset:-3px;background:transparent}
 #studioScreen .studio-free-frame-surface:active{cursor:grabbing}
+
+@media(max-width:760px){#studioScreen:has(.studio-free-frame-surface){--studio-limit:clamp(220px,47dvh,430px)}}
