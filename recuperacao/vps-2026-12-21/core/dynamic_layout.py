@@ -786,7 +786,7 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
     result=rank_verified_insets(rank,overlay_score)
     if not result and overlay_score is None and not extra and not _weak_corner and duration>=20:
         return verified_webcams(source,start,duration,(),advice,cancel_event,extra=False,_weak_corner=True)
-    return result
+    return [refine_camera_seams(c,frames) for c in result]
 
 
 def rank_verified_insets(rank,overlay_score=None):
@@ -1292,6 +1292,61 @@ def near_camera(scene):
 def natural_camera_panel(scene,w,h,tw,th):
     return _crop(scene.camera,w,h)+','+_fit(tw,th)
 
+def refine_camera_seams(rect,frames):
+    """Snap an already verified webcam to corroborated, localized source seams.
+    Never create a camera or infer an unobserved edge from a face. A screen
+    boundary is retained when no separate physical edge is measured.
+    """
+    import numpy as np
+    if len(rect)!=4 or not all(math.isfinite(v) for v in rect):return rect
+    x,y,w,h=rect
+    if not (.07<=w<=.55 and .07<=h<=.60 and w*h<=.30):return rect
+    images=[q for q in frames if q is not None and getattr(q,'ndim',0)==2]
+    if len(images)<3:return rect
+    # Bounded temporal consensus; images may be from widely separated shots.
+    images=[images[i] for i in np.unique(np.round(np.linspace(0,len(images)-1,min(9,len(images)))).astype(int))]
+    H,W=images[0].shape
+    if W<300 or H<160 or any(q.shape!=(H,W) for q in images):return rect
+    a=np.stack(images).astype('float32')
+    l,t,r,b=x*W,y*H,(x+w)*W,(y+h)*H
+    orig=(l,t,r,b);result=list(orig);proven=[]
+    for edge,old in enumerate(orig):
+        vert=edge in (0,2);axis=2 if vert else 1;size=W if vert else H
+        # Use the central 70% of the proposed perpendicular edge, excluding
+        # rounded corners and most border/overlay intersections.
+        if vert:
+            lo=max(0,round(t+(b-t)*.15));hi=min(H,round(b-(b-t)*.15))
+            if hi-lo<14:continue
+            q=np.abs(np.diff(a[:,lo:hi,:],axis=2))
+        else:
+            lo=max(0,round(l+(r-l)*.15));hi=min(W,round(r-(r-l)*.15))
+            if hi-lo<14:continue
+            q=np.abs(np.diff(a[:,:,lo:hi],axis=1)).transpose(0,2,1)
+        radius=max(4,round(size*(.035 if vert else .045)))
+        low=max(1,int(round(old))-radius);high=min(size-1,int(round(old))+radius)
+        if high-low<3:continue
+        z=q[:,:,low-1:high]
+        means=z.mean(1);coverage=(z>=10).mean(1)
+        base=np.median(means,axis=1)
+        votes=(means>=14.) & (coverage>=.58) & (means>=1.65*np.maximum(1.,base[:,None]))
+        count=votes.sum(0);strength=np.median(means,axis=0)
+        # A strong separating edge must recur at a common source coordinate.
+        k=int(np.argmax(np.where(count>=max(3,math.ceil(len(images)*.60)),strength,-1.)))
+        if count[k]<max(3,math.ceil(len(images)*.60)):continue
+        alternatives=[strength[i] for i in range(len(strength)) if abs(i-k)>2 and count[i]>=max(3,math.ceil(len(images)*.60))]
+        if alternatives and strength[k]<1.12*max(alternatives):continue
+        # A 320px review must not round away already measured 640px bounds.
+        new=float(low+k)
+        if W<500 and abs(new-old)<=1.15:new=old
+        result[edge]=new;proven.append(edge)
+    # Need independent perpendicular evidence before adjusting any edge.
+    if not any(i in proven for i in (0,2)) or not any(i in proven for i in (1,3)):return rect
+    ll,tt,rr,bb=result
+    if not (0<=ll<rr<=W and 0<=tt<bb<=H):return rect
+    nw,nh=(rr-ll)/W,(bb-tt)/H
+    if not (.72<=nw/w<=1.30 and .72<=nh/h<=1.30 and .65<=nw*nh/(w*h)<=1.45):return rect
+    return (ll/W,tt/H,nw,nh)
+
 def _camera_edge_proven(gray,rect,edge):
     """A measured straight source seam is not a crop error; no pixels beyond it."""
     if gray is None:return None
@@ -1382,6 +1437,8 @@ def protect_camera_pixels(plan,samples):
     for sc in plan:
         if not sc.camera:
             out.append(sc);continue
+        measured=refine_camera_seams(sc.camera,[gray for t,fs,gray in samples if sc.start<=t<sc.end])
+        if measured!=sc.camera:sc=replace(sc,camera=measured)
         x,y,w,h=sc.camera
         if not all(math.isfinite(v) for v in sc.camera) or w<=0 or h<=0:
             out.append(sc);continue

@@ -167,7 +167,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     if not plan:return [],dict(samples=0,unknown=1,issues=0)
     active=[(i,sc,g) for i,sc in enumerate(plan) if (g:=_geometry(layout,sc,w,h))]
     rate=_review_rate(duration)
-    src=_decode(source,start,duration,320,180,rate,cancel_event)
+    src=_decode(source,start,duration,640,360,rate,cancel_event)
     if src is None:
         logging.getLogger(__name__).warning("Revisão de fonte sem amostras válidas")
         return [],dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
@@ -183,7 +183,9 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         semantic_plan=None
     if semantic_plan is None and all(sc.mode=='content' and not sc.camera and not sc.main_first for sc in plan):
         from . import center_switch
-        semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=src,rate=rate)
+        # This older specialized detector expects 320x180 coordinates.
+        legacy_frames=src[:,::2,::2] if src.shape[1:]==(360,640) else src
+        semantic_plan=center_switch.recover(layout,source,start,duration,plan,cancel_event,frames=legacy_frames,rate=rate)
     vacancy_adjusted=False
     if occupancy_rows:
         base=semantic_plan or plan
