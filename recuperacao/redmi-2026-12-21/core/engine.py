@@ -1332,8 +1332,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not row or media.is_symlink() or not media.is_file():return self.out(404,{'error':'Versão alternativa indisponível'})
             return self.servefile(media,'video/mp4')
         if path=='/api/diagnostics':
-            return self.out(200,system_diagnostics())
+            report=system_diagnostics()
+            if receiver_only():
+                from .vps_control import system_report
+                report=system_report(report)
+            return self.out(200,report)
         if path=='/api/render-diagnostics':
+            if receiver_only():
+                from .vps_control import render_report
+                return self.out(200,render_report())
             from . import render_diagnostics
             try:return self.out(200,render_diagnostics.status(sys.modules[__name__]))
             except (OSError,sqlite3.Error,ValueError,RuntimeError):

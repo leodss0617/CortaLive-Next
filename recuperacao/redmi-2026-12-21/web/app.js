@@ -1845,16 +1845,17 @@ function diagnosticRows(d){
  const p=d.publisher||{},h=d.hybrid||{},s=d.storage||{};
  const label={active:'Ativo',offline:'Parado',paused:'Pausado',unknown:'Não confirmado'};
  return [
- ['Armazenamento do motor',Number.isFinite(s.free)?(s.free/1073741824).toFixed(1)+' GB livres':'Indisponível'],
- ['Renderização',d.render?.active?'Em andamento':'Ociosa'],
+ [d.execution_origin==='vps'?'Armazenamento VPS':'Armazenamento do motor',Number.isFinite(s.free)?(s.free/1073741824).toFixed(1)+' GB livres':'Indisponível'],
+ ...(d.redmi_storage?[['Armazenamento Redmi',Number.isFinite(d.redmi_storage.free)?(d.redmi_storage.free/1073741824).toFixed(1)+' GB livres':'Indisponível']]:[]),
+ ['Renderização',d.render?.engine_online===false?'VPS não confirmada':d.render?.active?'Em andamento':'Ociosa'],
  ['Edições na fila',String(d.render?.queued??'—')],
  ['Analisador',p.available?label[p.context]||'Não confirmado':'Indisponível'],
  ['Serviço de envio',p.available?(p.paused?'Envios pausados':label[p.sender]||'Não confirmado'):'Indisponível'],
  ['Clipes para revisão com arquivo',String(p.review_available??'—')],
  ['Registros sem arquivo (histórico)',String(p.review_missing??'—')],
- ['Análises híbridas pendentes',String(h.pending_analysis??'—')],
- ['Exclusões pendentes',String(h.pending_delete??'—')],
- ['Falhas híbridas atuais',String(h.failed??'—')],
+ [h.legacy?'Análises do motor antigo':'Análises híbridas pendentes',String(h.pending_analysis??'—')],
+ [h.legacy?'Exclusões do motor antigo':'Exclusões pendentes',String(h.pending_delete??'—')],
+ [h.legacy?'Falhas do motor antigo':'Falhas híbridas atuais',String(h.failed??'—')],
  ['Falhas antigas sem arquivo',String(h.historical_unavailable??'—')]
  ];
 }
@@ -2048,7 +2049,7 @@ async function renderDetailsNow(){
    }
    output.append(box);
   }
-  if(!output.children.length)output.append(el('p','Nenhum corte pendente ou falha recente neste motor.','help'));
+  if(!output.children.length)output.append(el('p',data.engine_online===false?'Motor não confirmado. Aguarde a reconexão para verificar os cortes.':Number(data.queued||0)>0?data.queued+' corte(s) na fila da VPS.':'Nenhum corte pendente ou falha recente neste motor.','help'));
   if(!message.textContent||message.dataset.error==='yes')message.textContent='As novas tentativas não publicam nada.';
   message.dataset.error='';
  }catch(error){message.dataset.error='yes';message.textContent=error.message;}

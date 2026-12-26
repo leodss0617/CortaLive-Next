@@ -105,3 +105,60 @@ def active_live_url(job_id):
             if job.get('id')==job_id and job.get('platform')=='kick' and job.get('state') in ('CAPTURING','RECONNECTING') and not job.get('stop'):
                 return job.get('url')
     return None
+
+def _render_snapshot():
+    """Only a recently confirmed VPS snapshot describes rendering on Redmi."""
+    with _lock:
+        remote=dict(_cached);stamp=_stamp
+    online=remote.get('engine_online') is True and time.monotonic()-stamp<=20.
+    return remote,online
+
+def render_report():
+    remote,online=_render_snapshot()
+    if not online:return {'engine_online':False,'execution_origin':'vps','tasks':[],'queued':None}
+    render=remote.get('render') or {};current=render.get('current') or {}
+    tasks=[]
+    from .render_diagnostics import _entry,_phase,_valid
+    jid=current.get('job_id');kind=current.get('kind')
+    if kind in ('auto','manual','edit','variant') and _valid(jid):
+        pct=current.get('progress',0)
+        pct=max(0,min(100,pct)) if type(pct) is int else 0
+        stage,msg=_phase(current.get('note'),pct)
+        note=current.get('note')
+        if isinstance(note,str) and note:msg=note[:180]
+        ident=current.get('task_id')
+        tasks.append(_entry('edit' if kind=='variant' else kind,ident if _valid(ident) else None,jid,stage,msg,pct))
+    # Last failed automatic export belongs to the VPS, not the local queue.
+    last=render.get('last_result') or {}
+    if not tasks and last.get('state')=='failed' and _valid(last.get('job_id')):
+        tasks.append(_entry('auto',last.get('clip_id') if _valid(last.get('clip_id')) else None,last['job_id'],'failed','O último corte da VPS falhou. A nova tentativa depende da gravação original.'))
+    if not tasks:
+        health=(render.get('monitoring_health') or {}).get('jobs') or {}
+        for j in remote.get('jobs') or ():
+            if not _valid(j.get('id')) or j.get('state') not in ('CAPTURING','ANALYZING','RENDERING','RECONNECTING'):continue
+            info=health.get(j['id']) or {}
+            stage=info.get('stage')
+            if stage=='looking_for_candidate':
+                msg='A VPS continua gravando e procurando um trecho com nota suficiente.'
+                peak,minimum=info.get('peak_recent'),info.get('minimum')
+                if type(peak) in (int,float) and type(minimum) in (int,float):msg+=f' Nota recente: {peak:.1f}; mínima: {minimum:.1f}.'
+                tasks.append(_entry('auto',None,j['id'],'waiting',msg))
+    queued=render.get('queued')
+    return {'engine_online':True,'execution_origin':'vps','tasks':tasks[:40],'queued':queued if type(queued) is int and queued>=0 else None}
+
+def system_report(local,fetch=None):
+    remote,online=_render_snapshot()
+    result=dict(local,execution_origin='vps',redmi_storage=dict(local.get('storage') or {}))
+    render=remote.get('render') or {};queued=render.get('queued')
+    result['render']={'active':bool((render.get('current') or {}).get('kind')) if online else None,'queued':queued if online and type(queued) is int and queued>=0 else None,'engine_online':online}
+    result['hybrid']=dict(local.get('hybrid') or {},legacy=True)
+    result['storage']={'total':None,'free':None}
+    if online:
+        try:
+            cfg=client_config() if fetch is None else None
+            data=(json_request(cfg,'/api/storage-preview') if cfg else {}) if fetch is None else fetch()
+            disk=data.get('disk') or {}
+            if data.get('origin')=='vps' and type(disk.get('total_bytes')) is int and type(disk.get('free_bytes')) is int:
+                result['storage']={'total':disk['total_bytes'],'free':disk['free_bytes']}
+        except Exception:pass
+    return result

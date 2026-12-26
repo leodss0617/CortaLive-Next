@@ -324,9 +324,47 @@ def pull_once(root,cfg,fetch_manifest=None,fetch_bytes=None,legacy_only=False,le
         finally:Path(path).unlink(missing_ok=True)
     return False
 
+def cleanup_received_partials(root):
+    """Discard only old, redundant incomplete downloads with durable proof.
+    No final clip, source segment, active transfer or symlink is touched.
+    """
+    import stat
+    root=Path(root);folder=root/'vps-incoming';dbpath=root/'next.sqlite3'
+    if not dbpath.is_file() or dbpath.is_symlink() or folder.is_symlink():return 0,0
+    freed=removed=0
+    try:
+        fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            with sqlite3.connect(dbpath.resolve().as_uri()+'?mode=ro',uri=True,timeout=2) as db:
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        if removed>=32:break
+                        m=re.fullmatch(r'([a-f0-9]{32})-[A-Za-z0-9_]{1,32}\.part',entry.name)
+                        if not m:continue
+                        try:
+                            a=entry.stat(follow_symlinks=False)
+                            if not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or time.time()-a.st_mtime<7200:continue
+                            ident=m[1]
+                            # Require both a completed delivery and a removal
+                            # record: this partial cannot be the only copy of
+                            # a clip still awaiting its first delivery.
+                            if not db.execute('SELECT 1 FROM vps_delivery_receipts WHERE id=?',(ident,)).fetchone():continue
+                            if not db.execute('SELECT 1 FROM cortalive_clip_tombstones WHERE clip_id=?',(ident,)).fetchone():continue
+                            b=os.stat(entry.name,dir_fd=fd,follow_symlinks=False)
+                            if (a.st_ino,a.st_dev,a.st_size,a.st_mtime_ns,a.st_nlink)!=(b.st_ino,b.st_dev,b.st_size,b.st_mtime_ns,b.st_nlink):continue
+                            os.unlink(entry.name,dir_fd=fd);removed+=1;freed+=a.st_size
+                        except (OSError,ValueError):continue
+        finally:os.close(fd)
+    except (OSError,sqlite3.Error):pass
+    return removed,freed
+
 def run(root):
     from .remote_render import client_config
+    last_cleanup=0.
     while (root/'vps-receiver-only.enabled').is_file():
+        if time.monotonic()-last_cleanup>=1800 or not last_cleanup:
+            removed,freed=cleanup_received_partials(root);last_cleanup=time.monotonic()
+            if removed:print('VPS redundant partial cleanup:',removed,freed,flush=True)
         try:
             cfg=client_config()
             if cfg:pull_once(root,cfg)
