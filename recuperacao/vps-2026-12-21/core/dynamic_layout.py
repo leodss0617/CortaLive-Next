@@ -1347,7 +1347,7 @@ def refine_camera_seams(rect,frames):
     if not (.72<=nw/w<=1.30 and .72<=nh/h<=1.30 and .65<=nw*nh/(w*h)<=1.45):return rect
     return (ll/W,tt/H,nw,nh)
 
-def _camera_edge_proven(gray,rect,edge):
+def _camera_edge_proven(gray,rect,edge,*,soft=False):
     """A measured straight source seam is not a crop error; no pixels beyond it."""
     if gray is None:return None
     import numpy as np
@@ -1366,6 +1366,10 @@ def _camera_edge_proven(gray,rect,edge):
     means=q.mean(axis=1);near=means[max(0,k-10):k+11]
     if len(near)<5:return None
     i=k-2+int(np.argmax(means[k-2:k+3]))
+    if soft:
+        # Only corroborates an already strongly established corner seam.
+        # Never sufficient by itself to discover an inset.
+        return bool(means[i]>=12 and (q[i]>=12).mean()>=.35 and means[i]>=1.8*max(1.,float(np.median(near))))
     return bool(means[i]>=16 and (q[i]>=12).mean()>=.62 and means[i]>=2.0*max(1.,float(np.median(near))))
 
 def avoid_empty_camera(plan,samples):
@@ -1443,7 +1447,15 @@ def validate_camera_panels(plan,samples):
             roi=gray[max(0,round(b*hh)):min(hh,round((b+d)*hh)),max(0,round(a*ww)):min(ww,round((a+c)*ww))]
             if min(roi.shape)<18:return False
             _,hits=detector.detect(cv2.cvtColor(cv2.resize(roi,(640,360)),cv2.COLOR_GRAY2BGR))
-            return hits is not None and any(f[-1]>=.65 and .045<=f[2]/640<=.88 and .12<=f[3]/360<=.98 for f in hits)
+            # Native camera may already cut a forehead or cheek at its
+            # own edge. Retain only faces mostly inside that proven inset;
+            # do not expand to pixels from the independent main scene.
+            def visible(f):
+                x,y,w,h=map(float,f[:4])
+                if not (f[-1]>=.65 and .045<=w/640<=.88 and .12<=h/360<=1.10):return False
+                if not (0<=x+w/2<=640 and 0<=y+h/2<=360):return False
+                return max(0,min(640,x+w)-max(0,x))*max(0,min(360,y+h)-max(0,y))>=.75*w*h
+            return hits is not None and any(visible(f) for f in hits)
         except Exception:return False
     out=[]
     for sc in plan:
@@ -1456,7 +1468,14 @@ def validate_camera_panels(plan,samples):
                         and 0<=x<x+w<=1.001 and 0<=y<y+h<=1.001
                         and any(i%2==0 for i in sides) and any(i%2==1 for i in sides))
         rows=sorted((t,fs,g) for t,fs,g in samples if sc.start<=t<sc.end and g is not None and getattr(g,'ndim',0)==2)
-        proof=[];faces=0
+        proof=[];faces=0;soft_proof=[]
+        # Lower, rounded IRL camera edges can nearly disappear when the
+        # independent view passes across similar colors. Admit a soft seam
+        # ONLY after repeated strong rectangular and facial proof in this
+        # same scene. Both perpendicular exposed sides must remain visible.
+        soft_corner=(valid_geometry and len(sides)==2 and 1 in sides and
+                     (0 in sides or 2 in sides) and y+h>=.975 and
+                     .15<=w<=.45 and .18<=h<=.45 and w*h<=.20)
         if valid_geometry:
             for t,fs,g in rows:
                 # All exposed edges must support the proposed rectangle, not
@@ -1465,14 +1484,50 @@ def validate_camera_panels(plan,samples):
                 if all(found):
                     proof.append(t)
                     faces+=int(any(len(f)>=4 and _inside(f[:4],sc.camera) for f in fs) or (faces<2 and inset_face(g,sc.camera)))
+                if soft_corner and (all(found) or all(_camera_edge_proven(g,sc.camera,i,soft=True) is True for i in sides)):
+                    soft_proof.append(t)
         # Each scene needs its own samples. A camera verified in an earlier
         # shot cannot authorize a duplicate in a later full-screen shot.
-        if (valid_geometry and len(rows)>=3 and len(proof)>=max(3,math.ceil(len(rows)*.65))
-                and proof[-1]-proof[0]>=2. and faces>=2):
+        strict=(valid_geometry and len(rows)>=3 and len(proof)>=max(3,math.ceil(len(rows)*.65))
+                and proof[-1]-proof[0]>=2. and faces>=2)
+        corroborated=(soft_corner and len(rows)>=3 and len(proof)>=max(2,math.ceil(len(rows)*.50))
+                      and len(soft_proof)==len(rows) and proof[-1]-proof[0]>=2. and faces>=2)
+        if strict or corroborated:
             out.append(sc)
         else:
             out.append(Scene(sc.start,sc.end,'content',preserve=True))
     return out
+
+def supplement_camera_samples(source,start,plan,samples,cancel_event=None):
+    """Collect missing local evidence for short proposed camera shots.
+    No reuse across camera changes and no new candidate rectangles.
+    """
+    import cv2
+    rows=list(samples);targets=[]
+    for sc in plan:
+        if not sc.camera or sc.end-sc.start<2.5:continue
+        local=[t for t,fs,g in rows if sc.start<=t<sc.end and g is not None]
+        if len(local)>=3:continue
+        for frac in (.12,.36,.64,.88):
+            t=sc.start+(sc.end-sc.start)*frac
+            if all(abs(t-u)>=.25 for u in local):
+                targets.append(t);local.append(t)
+    if not targets:return rows
+    cap=cv2.VideoCapture(str(source))
+    try:
+        for t in sorted(set(targets))[:48]:
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            cap.set(cv2.CAP_PROP_POS_MSEC,(start+t)*1000)
+            ok,frame=cap.read()
+            if not ok:continue
+            # Check the decoded time when supplied by the backend.
+            pos=cap.get(cv2.CAP_PROP_POS_MSEC)/1000
+            if pos>0 and abs(pos-start-t)>.5:continue
+            h,w=frame.shape[:2];scale=min(1.,640/w)
+            gray=cv2.cvtColor(cv2.resize(frame,(max(2,round(w*scale)),max(2,round(h*scale))),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2GRAY)
+            rows.append((t,(),gray))
+    finally:cap.release()
+    return sorted(rows,key=lambda row:row[0])
 
 def protect_camera_pixels(plan,samples):
     """Automatic-only: do not lose native webcam pixels or hide its duplicate.

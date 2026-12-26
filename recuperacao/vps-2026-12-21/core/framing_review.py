@@ -210,6 +210,12 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     # measured borders; a face in a full scene is not evidence of a panel.
     camera_samples=[(t,tuple(f[:4] for f in fs),src[min(len(src)-1,round(t*rate))]) for t,_,fs,gray in occupancy_rows]
     guarded_original=layout.validate_camera_panels(plan,camera_samples)
+    # Bounds review uses only a small subset of source frames. Its camera
+    # removal is not an independent role decision: leave that to the
+    # complete source gate below, especially when a face turns away.
+    if native_adjusted and semantic_plan is not None and len(semantic_plan)==len(plan):
+        semantic_plan=[old if old.camera and not new.camera and checked.camera else new
+                       for old,new,checked in zip(plan,semantic_plan,guarded_original)]
     candidate=semantic_plan or plan
     guarded_candidate=layout.validate_camera_panels(candidate,camera_samples)
     inset_rejected=(guarded_candidate!=candidate or guarded_original!=plan)

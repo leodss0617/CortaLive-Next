@@ -1023,6 +1023,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if review_auto:
                 from . import framing_review
                 unguarded=scene_plan
+                composition_samples=dynamic_layout.supplement_camera_samples(intermediate,start,scene_plan,composition_samples,cancel_event)
                 scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                 if sum(s.end-s.start for s in scene_plan if s.camera)<sum(s.end-s.start for s in unguarded if s.camera)-1:
                     _render_log(jid,'framing_inset_guard','main_scene_selected',reason='câmera separada sem confirmação visual ou vazia')
