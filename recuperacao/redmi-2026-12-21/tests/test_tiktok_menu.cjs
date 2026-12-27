@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const src=fs.readFileSync(require('node:path').join(__dirname,'../web/app.js'),'utf8');
+const snippet=src.slice(src.indexOf('function launchTikTok(){'),src.indexOf('const PUB_STATES='));
+let state=[],opens=0;const notice={textContent:''};const button={dataset:{menuTab:'tiktok'},addEventListener(_,fn){this.click=fn}};const other={dataset:{menuTab:'studio'},addEventListener(_,fn){this.click=fn}};const open={addEventListener(_,fn){this.click=fn}};
+const window={CortaLiveAndroid:{openTikTok(){opens++;return true}}};
+const context={window,by:id=>id==='tiktokNotice'?notice:open,document:{querySelectorAll(){return[button,other]}},tab:n=>state.push(n),closeDrawer:()=>state.push('closed')};
+vm.runInNewContext(snippet,context);
+assert.equal(opens,0);button.click();assert.deepEqual(state,['tiktok','closed']);assert.equal(opens,1);
+other.click();assert.equal(opens,1);assert.deepEqual(state,['tiktok','closed','studio','closed']);
+open.click();assert.equal(opens,2);
+window.CortaLiveAndroid={};open.click();assert.match(notice.textContent,/2\.8\.18/);
+window.CortaLiveAndroid={openTikTok(){throw Error('unavailable')}};open.click();assert.match(notice.textContent,/Tente novamente/);
+console.log('Menu: 7 assertions passed; no automatic opening; existing Studio unaffected.');
