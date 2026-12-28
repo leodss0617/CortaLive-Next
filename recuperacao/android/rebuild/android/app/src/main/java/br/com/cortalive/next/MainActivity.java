@@ -670,15 +670,6 @@ public class MainActivity extends Activity {
     });
     return true;
   }
-  @JavascriptInterface public boolean openTikTok(){
-    runOnUiThread(()->{
-      if(!trustedInlineDashboard()||isFinishing()||isDestroyed())return;
-      Intent i=new Intent(MainActivity.this,TikTokActivity.class);
-      i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-      startActivity(i);
-    });
-    return true;
-  }
   @JavascriptInterface public boolean playStudio(String kind,String id){
     final String url=StudioPlayer.url(kind,id);
     if(url==null)return false;

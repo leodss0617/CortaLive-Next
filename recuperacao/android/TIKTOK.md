@@ -1,5 +1,3 @@
-# TikTok no CortaLive
-Mais → TikTok abre a versão HTTPS do site em tela interna dedicada, com navegação, recarregar, voltar e sessão preservada. WebView separado em processo/diretório próprio, sem ponte JavaScript do painel, sem acesso a arquivos, sem interceptar credenciais e sem downloads automáticos. A autenticação acontece pelo próprio TikTok; se o site não aceitar WebView, oferecer aba segura do Chrome acionada explicitamente. Não alterar motor, captura, publicação ou clipes. Construir sobre APK 2.8.17 com versão 2.8.18.
+# Aba TikTok — removida
 
-## Validação
-APK compilado e assinatura igual à instalada. Navegação HTTPS e isolamento testados; login e uso real no Redmi aguardam atualização e confirmação do usuário. Não guardar credenciais nem modificar publicação automática.
+A pedido do usuário em 27/12/2026, a navegação embutida foi retirada do menu e do APK 2.8.19. A publicação e o compartilhamento de clipes existentes não foram alterados. A versão 2.8.18 permanece apenas como recuperação histórica.

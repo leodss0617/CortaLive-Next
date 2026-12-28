@@ -135,7 +135,7 @@ async function api(path,method='GET',data,timeoutMs=method==='GET'?12000:30000){
 }
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
-const TAB_NAMES=['monitor','live','clips','studio','machine','channels','tiktok','pokeidle','cloud','sent','settings'];
+const TAB_NAMES=['monitor','live','clips','studio','machine','channels','pokeidle','cloud','sent','settings'];
 const kickFavKey='cortalive.kick.favorites.v1';
 function kickSlug(v){
  let t=String(v||'').trim().toLowerCase();
@@ -281,15 +281,7 @@ let drawerOpener=null;
 function openDrawer(trigger=by('menuButton')){drawerOpener=trigger;if(st.drawerOpen)return;const drawer=by('sideDrawer'),backdrop=by('menuBackdrop');st.drawerOpen=true;drawer.classList.remove('hidden');backdrop.classList.remove('hidden');drawer.setAttribute('aria-hidden','false');backdrop.setAttribute('aria-hidden','false');by('menuButton').setAttribute('aria-expanded','true');by('shellMore')?.setAttribute('aria-expanded','true');document.body.classList.add('drawer-open');if(!st.drawerHistory){history.pushState({cortaLiveDrawer:true},'','#menu');st.drawerHistory=true}by('menuClose').focus({preventScroll:true})}
 function closeDrawer(fromHistory=false){if(!st.drawerOpen)return;st.drawerOpen=false;by('sideDrawer').classList.add('hidden');by('menuBackdrop').classList.add('hidden');by('sideDrawer').setAttribute('aria-hidden','true');by('menuBackdrop').setAttribute('aria-hidden','true');by('menuButton').setAttribute('aria-expanded','false');by('shellMore')?.setAttribute('aria-expanded','false');document.body.classList.remove('drawer-open');(drawerOpener||by('menuButton')).focus({preventScroll:true});drawerOpener=null;if(st.drawerHistory&&!fromHistory){st.drawerHistory=false;history.back()}else st.drawerHistory=false}
 by('menuButton').addEventListener('click',()=>st.drawerOpen?closeDrawer():openDrawer());by('shellMore')?.addEventListener('click',e=>st.drawerOpen?closeDrawer():openDrawer(e.currentTarget));by('menuClose').addEventListener('click',()=>closeDrawer());by('menuBackdrop').addEventListener('click',e=>{if(e.target===by('menuBackdrop'))closeDrawer()});
-function launchTikTok(){
- const notice=by('tiktokNotice');
- const bridge=window.CortaLiveAndroid;
- if(typeof bridge?.openTikTok!=='function'){if(notice)notice.textContent='Atualize o aplicativo para a versão 2.8.18 em Downloads, sem desinstalar.';return;}
- try{if(bridge.openTikTok()===false){if(notice)notice.textContent='Não foi possível abrir agora.';}else if(notice)notice.textContent='';}
- catch(_){if(notice)notice.textContent='Não foi possível abrir o TikTok. Tente novamente.';}
-}
-by('openTikTok')?.addEventListener('click',launchTikTok);
-document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer();if(button.dataset.menuTab==='tiktok')launchTikTok()}));
+document.querySelectorAll('[data-menu-tab]').forEach(button=>button.addEventListener('click',()=>{tab(button.dataset.menuTab);closeDrawer()}));
 
 const PUB_STATES={REVIEW:'Aguardando revisão',READY:'Aguardando autorização',QUEUED:'Agendado na fila',HOLD:'Conferir envio',SUBMITTED:'Enviado ao Zernio',PUBLISHED:'Publicado',FAILED:'Falhou',DRAFT:'Rascunho entregue · finalize no TikTok',INVALID:'Revisar novamente',EXPIRED:'Aprovação expirada'};
 const PUB_ANALYSIS={PENDING:'Na fila de análise do áudio',RUNNING:'Analisando áudio…',DEFERRED:'Análise local adiada · aguardando recursos disponíveis',RETRY:'Nova tentativa de análise pendente',FAILED:'Falha na análise · revisão manual',MANUAL:'Sem contexto suficiente · revise o áudio',READY:'Contexto disponível'};
