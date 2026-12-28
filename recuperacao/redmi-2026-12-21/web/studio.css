@@ -253,3 +253,13 @@
 .studio-export-result{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem;padding:.35rem;border:1px solid var(--studio-green);border-radius:10px;background:var(--studio-deep)}
 #tab-studio #studioShareExport{width:100%;min-height:48px;background:var(--studio-green);color:var(--cl-ink,#071d17);font-size:1rem;font-weight:800;border:0}
 #tab-studio #studioDownload{text-align:center;text-decoration:none;min-height:44px;display:grid;place-items:center}
+
+/* Compact, visual effects selector — no extra API or network request. */
+.studio-look-gallery{grid-column:1/-1;min-width:0;display:grid;gap:8px}
+.studio-look-heading{font-size:.85rem;color:var(--studio-text)}
+.studio-look-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#tab-studio .studio-look-card{display:grid;gap:6px;min-width:0;min-height:62px;padding:7px;border:1px solid var(--studio-line);border-radius:10px;background:var(--studio-deep);color:var(--studio-text);text-align:left;font-size:.7rem;white-space:normal;overflow-wrap:anywhere}
+#tab-studio .studio-look-card[aria-pressed=true]{border:2px solid var(--studio-green);padding:6px;background:var(--cl-accent-soft);color:var(--studio-green)}
+.studio-look-sample{display:block;height:24px;min-width:0;border-radius:5px;background:linear-gradient(115deg,#d09a60 0%,#ad737d 34%,#4f989c 62%,#233646 100%)}
+.studio-look-name{line-height:1.2}
+@media(max-width:340px){.studio-look-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

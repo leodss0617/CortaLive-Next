@@ -19,7 +19,7 @@
  const length=r=>(r.end-r.start)/speed(r),total=()=>p.timeline.reduce((a,b)=>a+length(b),0);
  const speeds={0.5:'0,5× · Lenta',1:'1× · Normal',1.5:'1,5× · Rápida',2:'2× · Dupla'};
  const pretty=n=>Number(n.toFixed(2))+'s';
- const looks={original:['Original','none'],soft:['Suave','contrast(.88) saturate(.82)'],contrast:['Contraste','contrast(1.14) saturate(1.14)'],mono:['Preto e branco','grayscale(1)'],warm:['Quente','sepia(.55)'],vivid:['Cores vivas','contrast(1.08) saturate(1.5)'],retro:['Retrô suave','contrast(.78) saturate(.55) brightness(1.15)'],cold:['Frio','sepia(.25) saturate(1.15) hue-rotate(175deg)'],dream:['Sonho','blur(1px) brightness(1.11) saturate(1.22)']};
+ const looks={original:['Original','none'],soft:['Suave','contrast(.88) saturate(.82)'],contrast:['Contraste','contrast(1.14) saturate(1.14)'],mono:['Preto e branco','grayscale(1)'],warm:['Quente','sepia(.55)'],vivid:['Cores vivas','contrast(1.08) saturate(1.5)'],retro:['Retrô suave','contrast(.78) saturate(.55) brightness(1.15)'],cold:['Frio','sepia(.25) saturate(1.15) hue-rotate(175deg)'],dream:['Sonho','blur(1px) brightness(1.11) saturate(1.22)'],cinema:['Cinema','contrast(1.08) saturate(.76) brightness(.95)'],noir:['Noir','grayscale(1) contrast(1.32) brightness(.95)'],pastel:['Pastel','contrast(.85) saturate(.73) brightness(1.13)'],detail:['Detalhes','contrast(1.18) saturate(1.02) brightness(1.05)'],camcorder:['Camcorder','contrast(.90) saturate(.66) brightness(1.07)']};
  const sceneFrames={fit:'Sem cortar',center:'Preencher · centro',left:'Preencher · esquerda',right:'Preencher · direita',top:'Preencher · topo',bottom:'Preencher · base',close:'Close extra'};
  const framePositions={left:'left center',right:'right center',top:'center top',bottom:'center bottom'};
  let sceneTuningOpen=false;
@@ -62,8 +62,9 @@
    base.style.right=g?'auto':'';base.style.bottom=g?'auto':'';
    base.style.transform=!crop&&mode==='close'?'scale(1.16)':'';
  }
- const transitions={cut:'Corte seco',black:'Escurecer',white:'Clarear',blue:'Passagem azul',rose:'Passagem rosa',amber:'Passagem dourada'};
- const dipColors={black:'#000000',white:'#ffffff',blue:'#173661',rose:'#b42352',amber:'#ff9429'};
+ const transitions={cut:'Corte seco',black:'Escurecer',white:'Clarear',blue:'Passagem azul',rose:'Passagem rosa',amber:'Passagem dourada',cinematic:'Cinema · suave',flash_soft:'Luz suave · rápida',mint:'Passagem verde'};
+ const dipColors={black:'#000000',white:'#ffffff',blue:'#173661',rose:'#b42352',amber:'#ff9429',cinematic:'#000000',flash_soft:'#ffffff',mint:'#247c6d'};
+ const transitionHalf={cinematic:.50,flash_soft:.12,mint:.32};
  function state(){return structuredClone({timeline:p.timeline,layers:p.layers,music:p.music,voice:p.voice,format:p.format||"9:16",resolution:p.resolution||720})}
  function edit(fn){
    stopPlayback();
@@ -376,7 +377,7 @@
    const old=p.timeline[scene.i-1], next=p.timeline[scene.i+1];
    const dip=(row,kind,distance)=>{
      if(!row||!Object.hasOwn(dipColors,kind))return null;
-     const half=Math.min(.25,span/4,length(row)/4);
+     const half=Math.min(transitionHalf[kind]??.25,span/4,length(row)/4);
      return distance<half&&half>0?{kind,amount:cap(1-distance/half,0,1)}:null;
    };
    const incoming=dip(old,scene.row.transition,local);
@@ -854,7 +855,23 @@
        if(rate===1)delete row.speed;else row.speed=rate;
      }));
      rateLabel.append(rateMenu);controls.append(rateLabel);
-     field('Efeito na imagem',looks,'effect','original');
+     const lookGroup=node('div',null,'studio-look-gallery');
+     lookGroup.setAttribute('role','group');lookGroup.setAttribute('aria-label','Efeito na imagem');
+     lookGroup.append(node('strong','Cor e acabamento','studio-look-heading'));
+     const tiles=node('div',null,'studio-look-grid');
+     const featured=['original','cinema','noir','pastel','detail','camcorder'];
+     const order=[...featured,...Object.keys(looks).filter(k=>!featured.includes(k))];
+     for(const key of order){
+       const model=looks[key],current=(r.effect||'original')===key;
+       const tile=btn('',()=>edit(d=>{if(key==='original')delete d.timeline[i].effect;else d.timeline[i].effect=key}),'studio-look-card');
+       tile.setAttribute('aria-label',model[0]);tile.setAttribute('aria-pressed',String(current));
+       const sample=node('span',null,'studio-look-sample');
+       sample.setAttribute('aria-hidden','true');sample.style.filter=model[1];
+       tile.append(sample,node('span',model[0],'studio-look-name'));
+       tiles.append(tile);
+     }
+     lookGroup.append(tiles,node('small','Toque em um efeito para aplicar nesta cena. Original restaura as cores.'));
+     controls.append(lookGroup);
      if(i>0)field('Transição entre cenas',transitions,'transition','cut');
      else controls.append(node('small','Adicione e selecione a segunda cena para escolher a transição entre as duas.'));
      controls.append(node('small','Na faixa Cenas. A transição mantém a duração e o áudio. As cores da prévia rápida são aproximadas.'));

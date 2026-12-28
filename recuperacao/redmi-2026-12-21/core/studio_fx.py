@@ -6,6 +6,11 @@ from unicodedata import category, normalize
 
 EFFECTS = {
     'original': '',
+    'cinema': 'eq=contrast=1.08:saturation=.76:brightness=-.025',
+    'noir': 'eq=contrast=1.32:saturation=0:brightness=-.025',
+    'pastel': 'eq=contrast=.85:saturation=.73:brightness=.065',
+    'detail': 'eq=contrast=1.18:saturation=1.02:brightness=.025',
+    'camcorder': 'eq=contrast=.90:saturation=.66:brightness=.035',
     'soft': 'eq=contrast=.88:saturation=.82',
     'contrast': 'eq=contrast=1.14:saturation=1.14',
     'vivid': 'eq=contrast=1.08:saturation=1.50',
@@ -16,7 +21,8 @@ EFFECTS = {
     'warm': ('format=rgb24,colorchannelmixer=rr=.66615:rg=.42295:rb=.10395'
              ':gr=.19195:gg=.8274:gb=.0924:br=.1496:bg=.2937:bb=.52205,format=yuv420p'),
 }
-TRANSITIONS = {'cut': None, 'black': 'black', 'white': 'white', 'blue': '0x173661', 'rose': '0xb42352', 'amber': '0xff9429'}
+TRANSITIONS = {'cut': None, 'black': 'black', 'white': 'white', 'blue': '0x173661', 'rose': '0xb42352', 'amber': '0xff9429', 'cinematic': 'black', 'flash_soft': 'white', 'mint': '0x247c6d'}
+TRANSITION_HALF = {'cinematic': .50, 'flash_soft': .12, 'mint': .32}
 
 def music_fades(row):
     # Normalize optional fades without adding fields to legacy projects.
@@ -93,7 +99,7 @@ def filters(rows, i):
     ):
         color = TRANSITIONS.get(incoming)
         if color and 0 <= neighbor < len(rows):
-            half = min(.25, current/4, scene_length(rows[neighbor])/4)
+            half = min(TRANSITION_HALF.get(incoming, .25), current/4, scene_length(rows[neighbor])/4)
             start = 0 if direction == 'in' else current-half
             result.append(f'fade=t={direction}:st={start:.6f}:d={half:.6f}:color={color}')
     return ',' + ','.join(result) if result else ''
