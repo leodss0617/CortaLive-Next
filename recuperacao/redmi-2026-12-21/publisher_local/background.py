@@ -8,7 +8,7 @@ import re
 import os
 import time
 from urllib.parse import quote,urlsplit
-from publisher_local.queue_local import Queue, HOME, clip_path, digest, connect_source
+from publisher_local.queue_local import Queue, HOME, clip_path, digest, connect_source, score_publishable, MIN_PUBLISH_SCORE
 from publisher_local.zernio_send import creator, get_key, init_submissions, request, upload
 
 POLL=60
@@ -78,17 +78,22 @@ def sync(q,key,now=None):
 def process(q,key,now=None):
     now=time.time() if now is None else now
     if (q.home/'pause').exists():return
+    # New instruction supersedes older authorizations for low-scoring cuts, without deleting media/history.
+    with q.db:
+        q.db.execute("UPDATE zernio_submissions SET state='INVALID',note='Nota de 85 pontos ou menos; excluído somente do envio' WHERE state='QUEUED' AND EXISTS (SELECT 1 FROM clips c WHERE c.id=zernio_submissions.clip_id AND coalesce(c.score,0)<=?)",(MIN_PUBLISH_SCORE,))
     count,last=q.db.execute('SELECT COUNT(*),MAX(attempted_at) FROM zernio_submissions WHERE attempted_at>=?',(now-DAY,)).fetchone()
     if count>=DAILY_LIMIT or (last and now-last<INTERVAL):return
     if q.db.execute("SELECT 1 FROM zernio_submissions WHERE state='HOLD' LIMIT 1").fetchone():return
-    row=q.db.execute("""SELECT s.*,c.filename,c.duration FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
-      WHERE s.state='QUEUED' AND c.state<>'DELETED' ORDER BY c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""").fetchone()
+    row=q.db.execute("""SELECT s.*,c.filename,c.duration,c.score FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
+      WHERE s.state='QUEUED' AND c.state<>'DELETED' AND c.score>? ORDER BY c.score DESC,c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""",(MIN_PUBLISH_SCORE,)).fetchone()
     if not row:return
     ident=row['clip_id']
     with contextlib.closing(connect_source(q.source)) as source:
-        exists=source.execute('SELECT 1 FROM clips WHERE id=? AND filename=?',(ident,row['filename'])).fetchone()
+        exists=source.execute('SELECT score FROM clips WHERE id=? AND filename=?',(ident,row['filename'])).fetchone()
     if not exists:
         update(q,ident,'INVALID','Clipe excluído do motor local');return
+    if not score_publishable(row['score']) or not score_publishable(exists['score']):
+        update(q,ident,'INVALID','Nota atual de 85 pontos ou menos; arquivo preservado');return
     if not row['approved_at']:
         update(q,ident,'EXPIRED','A aprovação expirou; revisar novamente');return
     try:
@@ -157,7 +162,7 @@ def tick(q):
 def show(q):
     init_submissions(q.db)
     print('Publicador:', 'PAUSADO' if (q.home/'pause').exists() else 'HABILITADO (apenas vídeos aprovados)')
-    print('Intervalo mínimo: 20 minutos | teto local: 15 tentativas por 24h | ordem de criação')
+    print('Intervalo mínimo: 20 minutos | teto local: 15 tentativas por 24h | nota acima de 85, maiores notas primeiro')
     for row in q.db.execute("""SELECT c.id,c.score,c.caption,coalesce(s.state,c.state) AS state,s.remote_id,s.post_url,s.note
        FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id ORDER BY c.created DESC"""):
         print(row['id'],row['state'],row['score'],row['caption'])

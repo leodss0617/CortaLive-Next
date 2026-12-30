@@ -7,7 +7,7 @@ import os
 import re
 import time
 from pathlib import Path
-from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source,audio_render_busy
+from publisher_local.queue_local import Queue,HOME,SOURCE,clip_path,digest,connect_source,audio_render_busy,score_publishable
 from publisher_local.zernio_send import creator,get_key,init_submissions
 from publisher_local.metadata import context_map,clean,normalized
 from publisher_local.safe_caption import conservative_caption
@@ -381,6 +381,7 @@ def listing():
             source_columns={x[1] for x in source.execute('PRAGMA table_info(clips)')}
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
             live_ids={r['id']:str(r['job_id'] or '') for r in source.execute('SELECT id,job_id FROM clips')} if 'job_id' in source_columns else {}
+            source_scores={r['id']:r['score'] for r in source.execute('SELECT id,score FROM clips')}
             from core.clip_series import read_history,title_map,caption_for_series
             init_sequence_links(q.db)
             series_titles=title_map(read_history(source,accepted_sequence_links()))
@@ -394,6 +395,7 @@ def listing():
         for row in visible:
             live=live_ids.get(row['id'],'')
             row['live_id']=live if re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) else ''
+            row['publication_eligible']=score_publishable(row.get('score')) and score_publishable(source_scores.get(row['id']))
             raw=row.pop('payload',None)
             try:payload=json.loads(raw or '{}')
             except (ValueError,TypeError):payload={}
@@ -554,7 +556,10 @@ def listing():
                     r['fallback_caption']=caption_for_series(title,r['fallback_caption'])
             for field in ('caption','fallback_caption'):
                 if r.get(field):r[field]=ensure_streamer_hashtag(r[field],r.get('source_name',''))
-        return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
+        eligible_counts=dict(counts)
+        for kind in ('REVIEW','READY'):
+            eligible_counts[kind]=sum(r['state']==kind and r['publication_eligible'] for r in visible)
+        return {'clips':clips,'counts':counts,'eligible_counts':eligible_counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
 def options():
@@ -596,10 +601,13 @@ def enqueue(ident,b):
             init_submissions(q.db)
             with contextlib.closing(connect_source(q.source)) as source:
                 columns={x[1] for x in source.execute('PRAGMA table_info(clips)')}
+                current_score=source.execute('SELECT score FROM clips WHERE id=?',(ident,)).fetchone()
+                if not current_score or not score_publishable(current_score['score']):raise ValueError('Somente cortes acima de 85 pontos podem ser publicados.')
                 if 'source_platform' in columns and source.execute("SELECT 1 FROM clips WHERE id=? AND source_platform='hybrid'",(ident,)).fetchone():
                     raise ValueError('Candidato híbrido é analisado pela VPS e não pode ser publicado por este motor.')
             r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
             if not r:raise ValueError('Clipe não encontrado.')
+            if not score_publishable(r['score']):raise ValueError('Somente cortes acima de 85 pontos podem ser publicados.')
             if not audio_ready(q,ident,r['digest']):
                 raise ValueError('Aguarde a conclusão da análise do áudio antes de agendar.')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,r['digest'])).fetchone():
@@ -660,12 +668,13 @@ def enqueue_batch(b):
                 approval_expires_at=approved_at+8*86400
                 for item in items:
                     ident=item['id']
-                    src=source.execute("SELECT filename,job_id"+(",source_platform" if 'source_platform' in cols else "")+" FROM clips WHERE id=?",(ident,)).fetchone()
+                    src=source.execute("SELECT filename,job_id,score"+(",source_platform" if 'source_platform' in cols else "")+" FROM clips WHERE id=?",(ident,)).fetchone()
                     if not src or src['job_id']!=live or ('source_platform' in cols and src['source_platform']=='hybrid'):
                         raise ValueError('Um corte não pertence mais à live selecionada.')
                     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
                     if not row or row['filename']!=src['filename'] or row['digest']!=item['review_digest']:
                         raise ValueError('Um corte mudou ou não está mais disponível. Reabra a revisão.')
+                    if not score_publishable(row['score']) or not score_publishable(src['score']):raise ValueError('O lote inclui um corte com 85 pontos ou menos. Atualize a revisão.')
                     if not audio_ready(q,ident,row['digest']):raise ValueError('Um corte ainda está em análise.')
                     if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,row['digest'])).fetchone():
                         raise ValueError('Um corte já foi autorizado. Atualize o lote.')

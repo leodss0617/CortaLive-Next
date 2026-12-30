@@ -345,7 +345,8 @@ async function pubCopyCaption(value){
  else {await appDialog({title:'Descrição e hashtags',message:'Selecione o texto abaixo e copie para colar no TikTok.',kind:'copy',value:text,icon:'copy'});}
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
-function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true}
+function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.score)>85}
+function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true&&pubScoreEligible(row)}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
   (filter==='all'||(filter==='review'&&pubCanSchedule(r))||
@@ -425,7 +426,10 @@ function pubRenderRows(){
  const sent=st.tab==='sent';
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
  const pool=pubRows.filter(r=>sent?['PUBLISHED','DRAFT'].includes(r.state):!['PUBLISHED','DRAFT'].includes(r.state));
- const rows=pubFilterRows(pool,filter,streamer);
+ const excluded=sent?0:pool.filter(r=>pubPending(r)&&!pubScoreEligible(r)).length;
+ const relevant=sent?pool:pool.filter(r=>!pubPending(r)||pubScoreEligible(r));
+ const rows=pubFilterRows(relevant,filter,streamer);
+ if(!sent)rows.sort((a,b)=>Number(b.score)-Number(a.score)||Number(a.created)-Number(b.created));
  const signature=JSON.stringify([sent,filter,streamer,pubPaused,rows]);
  if(signature===pubSignature)return;
  pubSignature=signature;
@@ -441,7 +445,7 @@ function pubRenderRows(){
   },{rootMargin:'0px',threshold:0.15});
  }
  list.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px';list.replaceChildren();
- by(sent?'sentVisibleCount':'publisherVisibleCount').textContent=rows.length+' de '+pool.length+' clipes carregados';
+ by(sent?'sentVisibleCount':'publisherVisibleCount').textContent=rows.length+' de '+relevant.length+' clipes carregados'+(excluded?' · '+excluded+' com nota de 85 ou menos, preservados na Biblioteca':'');
  if(!sent){
   for(const group of pubLiveGroups(rows)){
    const panel=el('article',null,'cloud-panel');panel.style.cssText='padding:12px;display:flex;flex-direction:column;gap:8px;border:1px solid #1c9d82';
@@ -520,7 +524,7 @@ async function loadPublisher(){
  try{
   const d=await pubApi('/api/publisher/status');
   pubPaused=d.paused;by('publisherNotice').textContent=(pubPaused?'Envios pausados':'Envios habilitados')+' · '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
-  const c=d.counts||{};
+  const c=d.eligible_counts||d.counts||{};
   publisherMetrics(c);
   actionLabel(by('publisherPause'),pubPaused?'play':'pause',pubPaused?'Retomar envios aprovados':'Pausar envios');by('publisherPause').disabled=false;
   pubRows=Array.isArray(d.clips)?d.clips:[];pubUpdateStreamers();pubRenderRows();
@@ -557,7 +561,7 @@ async function openPublisherBatch(liveId, candidates){
    const input=el('input');input.type='checkbox';input.disabled=opts.interactions?.[key]!==true;
    const wrapper=el('label');wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);interactions[key]=input;
   }
-  root.append(el('p','Os vídeos selecionados serão enviados para publicação pública pelo Zernio, com intervalo mínimo de 20 minutos e até 15 envios por dia. Um lote grande pode levar vários dias. Esta autorização vale por até 8 dias somente para os vídeos selecionados; o arquivo pode permanecer hospedado no serviço.','help'));
+  root.append(el('p','Os vídeos selecionados serão enviados para publicação pública pelo Zernio, com intervalo mínimo de 20 minutos e até 15 envios por dia, em ordem decrescente de nota (somente acima de 85). Um lote grande pode levar vários dias. Esta autorização vale por até 8 dias somente para os vídeos selecionados; o arquivo pode permanecer hospedado no serviço.','help'));
   const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
   const declaration=el('small','Ao autorizar, confirmo que revisei cada vídeo selecionado, tenho os direitos de imagem, áudio e conteúdo, nenhum contém publicidade ou promoção comercial, aceito a política musical do TikTok e consinto expressamente no envio público de cada vídeo selecionado, durante os próximos 8 dias.','help');root.append(declaration);
   const submit=btn('Autorizar cortes como Público','primary',async()=>{
@@ -577,6 +581,7 @@ async function openPublisherBatch(liveId, candidates){
  }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
 }
 async function openPublisherReview(row){
+ if(!pubScoreEligible(row)){notify('Somente cortes acima de 85 pontos podem ser publicados.',true);return;}
  if(!pubCanSchedule(row)){notify('Aguarde a análise do áudio terminar.',true);return;}
  closePublisherReview();const version=pubReviewVersion,root=by('publisherReview');
  root.classList.remove('hidden');root.append(el('p','Consultando as permissões do TikTok…'));

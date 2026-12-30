@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 from urllib.parse import urlsplit
@@ -16,6 +17,11 @@ from core.clip_source import resolve_clip_source
 
 SOURCE=Path(os.environ.get('CORTALIVE_DATA',str(Path.home()/'.cortalive-termux')))
 HOME=Path(os.environ.get('CORTALIVE_PUBLISHER_HOME',str(Path.home()/'.cortalive-publisher-local')))
+
+MIN_PUBLISH_SCORE=85.0
+
+def score_publishable(value):
+    return type(value) in (int,float) and math.isfinite(value) and MIN_PUBLISH_SCORE < value <= 100
 
 def connect_source(source):
     db=sqlite3.connect((source/'next.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
