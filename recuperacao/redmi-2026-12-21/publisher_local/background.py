@@ -11,9 +11,10 @@ from urllib.parse import quote,urlsplit
 from publisher_local.queue_local import Queue, HOME, clip_path, digest, connect_source
 from publisher_local.zernio_send import creator, get_key, init_submissions, request, upload
 
-POLL=300
+POLL=60
+STATUS_POLL=300
 DAY=86400
-INTERVAL=3600
+INTERVAL=1200
 DAILY_LIMIT=15  # Local ceiling; creator preflight and provider quotas still apply.
 
 def update(q,ident,state,note='',**fields):
@@ -61,7 +62,7 @@ def sync(q,key,now=None):
     now=time.time() if now is None else now
     rows=q.db.execute("""SELECT * FROM zernio_submissions
       WHERE remote_id IS NOT NULL AND (state='SUBMITTED' OR state='DRAFT' OR (state='PUBLISHED' AND post_url IS NULL))
-      AND coalesce(checked_at,0)<=? ORDER BY coalesce(checked_at,0) LIMIT 3""",(now-POLL,)).fetchall()
+      AND coalesce(checked_at,0)<=? ORDER BY coalesce(checked_at,0) LIMIT 3""",(now-STATUS_POLL,)).fetchall()
     for row in rows:
         try:
             post=request(key,'/posts/'+quote(row['remote_id'],safe=''))['post']
@@ -156,7 +157,7 @@ def tick(q):
 def show(q):
     init_submissions(q.db)
     print('Publicador:', 'PAUSADO' if (q.home/'pause').exists() else 'HABILITADO (apenas vídeos aprovados)')
-    print('Intervalo mínimo: 60 minutos | teto local: 15 tentativas por 24h | ordem de criação')
+    print('Intervalo mínimo: 20 minutos | teto local: 15 tentativas por 24h | ordem de criação')
     for row in q.db.execute("""SELECT c.id,c.score,c.caption,coalesce(s.state,c.state) AS state,s.remote_id,s.post_url,s.note
        FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id ORDER BY c.created DESC"""):
         print(row['id'],row['state'],row['score'],row['caption'])
