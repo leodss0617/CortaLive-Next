@@ -35,6 +35,10 @@ def creator(key):
     ident=matches[0].get('_id') or matches[0].get('id')
     if not ident:raise ValueError('Conta sem ID')
     info=request(key,'/accounts/'+quote(str(ident),safe='')+'/tiktok/creator-info?mediaType=video')
+    # Business connection posts videos publicly only; confirm both lane and exact allowed value.
+    metadata=matches[0].get("metadata")
+    privacy=[x.get("value") for x in info.get("privacyLevels",[]) if isinstance(x,dict) and x.get("value")]
+    info["public_only_direct"]=isinstance(metadata,dict) and metadata.get("apiFlavor")=="business" and privacy==["PUBLIC_TO_EVERYONE"]
     return ident,info
 
 def ask(prompt):

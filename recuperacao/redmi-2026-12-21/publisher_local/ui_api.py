@@ -543,6 +543,7 @@ def options():
     return {'account':str(account),'username':'clipesd.s.s',
         'can_post':info.get('creator',{}).get('canPostMore') is True,
         'privacy':[x['value'] for x in info.get('privacyLevels',[]) if isinstance(x,dict) and x.get('value')],
+        'public_only_direct':info.get('public_only_direct') is True,
         'duration_max':limits.get('maxVideoDurationSec'),
         'interactions':{k:limits.get('interactionSettings',{}).get(k,{}).get('enabled') is True
                         for k in ('allow_comment','allow_duet','allow_stitch')},
@@ -561,6 +562,8 @@ def enqueue(ident,b):
     if b.get('account')!=opts['account']:raise ValueError('Conta mudou. Reabra a revisão.')
     mode=b.get('delivery_mode','direct')
     if mode not in ('direct','draft'):raise ValueError('Modo de envio inválido.')
+    if b.get('public_only_direct') is True and (mode!='direct' or not opts.get('public_only_direct') or b['privacy']!='PUBLIC_TO_EVERYONE'):
+        raise ValueError('A publicação pública exclusiva mudou. Reabra a revisão.')
     settings={'privacy_level':b['privacy']}
     if mode=='draft':settings['draft']=True
     for k,v in opts['interactions'].items():

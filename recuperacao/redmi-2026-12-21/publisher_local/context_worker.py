@@ -189,26 +189,36 @@ def hybrid_owned_ids(q):
 def tick(q,now=None):
     now=time.time() if now is None else now
     if stopped(q):return 'PAUSADO'
-    try:
-        from publisher_local.performance import collect
-        n=collect(q,now)
-        if n:print('TIKTOK_METRICS',n,flush=True)
-    except Exception as exc:print('TIKTOK_METRICS_RETRY',type(exc).__name__,flush=True)
+    local_only=(q.home/'local-preparation-only').exists()
+    if not local_only:
+        try:
+            from publisher_local.performance import collect
+            n=collect(q,now)
+            if n:print('TIKTOK_METRICS',n,flush=True)
+        except Exception as exc:print('TIKTOK_METRICS_RETRY',type(exc).__name__,flush=True)
     q.scan()
     migrate_visual(q)
     retry_old_empty_results(q)
-    try:
-        from publisher_local.hybrid_sync_worker import sync_once as hybrid_tick
-        hybrid=hybrid_tick(q,now=now)
-    except (OSError,sqlite3.Error,ValueError):
-        hybrid='HYBRID_RETRY_QUEUED'
-    from publisher_local.gemini_worker import tick as gemini_tick
-    gemini=gemini_tick(q,now)
+    gemini=None
+    if local_only:
+        try:
+            from publisher_local.vps_transcript import tick as vps_transcript_tick
+            reused=vps_transcript_tick(q,now)
+            if reused:print('VPS_TRANSCRIPTS_REUSED',reused,flush=True)
+        except (OSError,ValueError,TypeError,sqlite3.Error):pass
+    if not local_only:
+        try:
+            from publisher_local.hybrid_sync_worker import sync_once as hybrid_tick
+            hybrid=hybrid_tick(q,now=now)
+        except (OSError,sqlite3.Error,ValueError):
+            hybrid='HYBRID_RETRY_QUEUED'
+        from publisher_local.gemini_worker import tick as gemini_tick
+        gemini=gemini_tick(q,now)
     if gemini in ('GEMINI_VIDEO_ENVIADO','GEMINI_VIDEO_RECUPERADO','GEMINI_VIDEO_PRONTO',
                   'GEMINI_ANALISE_PRONTA','GEMINI_LIMPEZA','GEMINI_REVISAO_COMPLEMENTAR','GEMINI_REVISAO_ENCERRADA'):
         return gemini
     if not audio_slot_available(q):return gemini or 'AGUARDANDO_RENDERIZACAO'
-    visible_ids=source_ids(q)-hybrid_owned_ids(q)
+    visible_ids=source_ids(q) if local_only else source_ids(q)-hybrid_owned_ids(q)
     row=select(q,now,visible_ids)
     if not row:
         if (q.home/'visual.full.auto').is_file():

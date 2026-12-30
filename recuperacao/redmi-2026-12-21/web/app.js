@@ -557,6 +557,8 @@ async function openPublisherReview(row){
   const privacy=el('select');const placeholder=el('option','Selecione a privacidade');placeholder.value='';privacy.append(placeholder);
   for(const level of opts.privacy){const option=el('option',({PUBLIC_TO_EVERYONE:'Público',MUTUAL_FOLLOW_FRIENDS:'Amigos',FOLLOWER_OF_CREATOR:'Seguidores',SELF_ONLY:'Somente eu'})[level]||level);option.value=level;privacy.append(option)}
   const privacyLabel=el('label','Visibilidade');privacyLabel.style.display='block';privacy.style.cssText='display:block;width:100%;font:inherit;padding:10px;margin-top:4px;border-radius:10px';privacyLabel.append(privacy);root.append(privacyLabel);
+  const fixedPublicNotice=el('p','Visibilidade: Público · única opção disponível nesta conexão do TikTok.','help');root.append(fixedPublicNotice);
+  const fixedPublic=()=>mode.value==='direct'&&opts.public_only_direct===true&&opts.privacy.length===1&&opts.privacy[0]==='PUBLIC_TO_EVERYONE';
   function check(label,enabled=true){const input=el('input');input.type='checkbox';input.disabled=!enabled;const wrapper=el('label');wrapper.style.display='block';wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);return input}
   const interactions={};
   for(const [key,label] of [['allow_comment','Permitir comentários'],['allow_duet','Permitir duetos'],['allow_stitch','Permitir costuras']])interactions[key]=check(label,opts.interactions[key]===true);
@@ -572,16 +574,18 @@ async function openPublisherReview(row){
   root.append(declaration);
   const submit=btn('Autorizar e agendar','primary',async()=>{
    if(!caption.value.trim()){notify('Escreva a descrição do vídeo.',true);caption.focus();return}
-   if(!privacy.value){notify('Escolha a visibilidade.',true);privacy.focus();return}
+   const isFixedPublic=fixedPublic(), selectedPrivacy=isFixedPublic?'PUBLIC_TO_EVERYONE':privacy.value;
+   if(!selectedPrivacy){notify('Escolha a visibilidade.',true);privacy.focus();return}
    submit.disabled=true;
    try{
     // The explicitly labelled publish button is the user's per-video confirmation.
     const confirmed=true;
-    await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,delivery_mode:mode.value,privacy:privacy.value,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
+    await pubApi('/api/publisher/'+encodeURIComponent(row.id)+'/enqueue','POST',{account:opts.account,caption:caption.value,delivery_mode:mode.value,privacy:selectedPrivacy,public_only_direct:isFixedPublic,reviewed:confirmed,rights:confirmed,noncommercial:confirmed,music_confirmed:confirmed,consent:confirmed,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
     const draft=mode.value==='draft';closePublisherReview();notify(draft?'Rascunho autorizado e colocado na fila. A descrição fica disponível para copiar.':'Vídeo autorizado. Envio em fila, com intervalo mínimo de 60 minutos.');await loadPublisher()
    }catch(e){notify(e.message,true);submit.disabled=false}
   });
-  mode.addEventListener('change',()=>{const draft=mode.value==='draft';submit.textContent=draft?'Autorizar envio do rascunho':'Autorizar e agendar';modeHelp.textContent=draft?'O vídeo será enviado à caixa de entrada. Copie a descrição pronta e escolha a visibilidade e interações finais no TikTok.':'O vídeo será publicado pelo Zernio quando chegar a vez na fila.';declaration.textContent=(draft?'Ao tocar em Autorizar envio do rascunho':'Ao tocar em Autorizar e agendar')+', confirmo que revisei o vídeo inteiro, possuo os direitos de imagem, áudio e conteúdo, que não é publicidade nem promoção comercial, aceito a política musical e autorizo este envio pelo Zernio.';});
+  function updatePublicationMode(){const draft=mode.value==='draft',fixed=fixedPublic();privacyLabel.style.display=fixed?'none':'block';fixedPublicNotice.style.display=fixed?'block':'none';privacy.value='';submit.textContent=draft?'Autorizar envio do rascunho':fixed?'Autorizar e agendar como Público':'Autorizar e agendar';modeHelp.textContent=draft?'O vídeo será enviado à caixa de entrada. Copie a descrição pronta e escolha a visibilidade e interações finais no TikTok.':fixed?'O vídeo será publicado como Público pelo Zernio quando chegar a vez na fila.':'O vídeo será publicado pelo Zernio quando chegar a vez na fila.';declaration.textContent='Ao tocar em '+submit.textContent+', confirmo que revisei o vídeo inteiro, possuo os direitos de imagem, áudio e conteúdo, que não é publicidade nem promoção comercial, aceito a política musical e autorizo este envio pelo Zernio.';}
+  mode.addEventListener('change',updatePublicationMode);updatePublicationMode();
   root.append(submit,btn('Cancelar','btn',closePublisherReview));root.scrollIntoView({block:'start'});
  }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
 }

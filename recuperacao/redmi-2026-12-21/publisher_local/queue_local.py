@@ -114,7 +114,7 @@ class Queue:
         with contextlib.closing(connect_source(self.source)) as src:
             columns={r[1] for r in src.execute('PRAGMA table_info(clips)')}
             admission='(score>=85 OR capture_accepted=1)' if 'capture_accepted' in columns else 'score>=85'
-            durations='(duration BETWEEN 89 AND 301 OR (capture_accepted=1 AND duration BETWEEN 5 AND 301))' if 'capture_accepted' in columns else 'duration BETWEEN 89 AND 301'
+            durations='(duration BETWEEN 89 AND 481 OR (capture_accepted=1 AND duration BETWEEN 5 AND 481))' if 'capture_accepted' in columns else 'duration BETWEEN 89 AND 481'
             rows=[dict(r) for r in src.execute('SELECT * FROM clips WHERE created>=? AND '+admission+' AND score BETWEEN 0 AND 100 AND '+durations+' ORDER BY created ASC,id ASC',(since,))]
             present={row['id'] for row in rows}
             existing=self.db.execute("SELECT id FROM clips WHERE state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada') OR trim(source_platform)='')").fetchall()
@@ -148,7 +148,7 @@ class Queue:
         try:
             from publisher_local.hybrid_client import load_config
             from publisher_local.hybrid_sync import HybridOutbox
-            if load_config(self.home).get('enabled') is True and load_config(self.home).get('media_consent') is True:
+            if not (self.home/'local-preparation-only').exists() and load_config(self.home).get('enabled') is True and load_config(self.home).get('media_consent') is True:
                 by_id={row['id']:row for row in rows}
                 outbox=HybridOutbox(self.home/'queue.sqlite3')
                 try:
