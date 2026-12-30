@@ -395,6 +395,7 @@ def listing():
             except sqlite3.Error:hybrid_ids=set()
         visible=[dict(r) for r in rows if r['id'] not in hybrid_ids and (r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT'))]
         grades=editorial.details(q)
+        minimum_score=editorial.minimum(q)
         for row in visible:
             live=live_ids.get(row['id'],'')
             row['live_id']=live if re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) else ''
@@ -406,7 +407,8 @@ def listing():
                 row['publication_score']=grade.get('editorial_score') if valid else None
                 row['editorial_reason']=grade.get('editorial_reason','') if valid else ''
                 row['editorial_activity']=grade.get('editorial_activity') if valid else None
-                row['publication_eligible']=valid and row['editorial_state']=='REVIEWED' and score_publishable(row['publication_score'])
+                row['publication_min_score']=minimum_score
+                row['publication_eligible']=valid and row['editorial_state']=='REVIEWED' and editorial.meets_minimum(row['publication_score'],minimum_score)
             raw=row.pop('payload',None)
             try:payload=json.loads(raw or '{}')
             except (ValueError,TypeError):payload={}
@@ -570,7 +572,7 @@ def listing():
         eligible_counts=dict(counts)
         for kind in ('REVIEW','READY'):
             eligible_counts[kind]=sum(r['state']==kind and r['publication_eligible'] for r in visible)
-        return {'clips':clips,'counts':counts,'eligible_counts':eligible_counts,'paused':(HOME/'pause').exists(),'context_service':service}
+        return {'clips':clips,'counts':counts,'eligible_counts':eligible_counts,'paused':(HOME/'pause').exists(),'context_service':service,'minimum_score':minimum_score,'editable_minimum_score':editorial.required(q)}
     finally:q.db.close()
 
 def options():
@@ -618,7 +620,7 @@ def enqueue(ident,b):
                     raise ValueError('Candidato híbrido é analisado pela VPS e não pode ser publicado por este motor.')
             r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
             if not r:raise ValueError('Clipe não encontrado.')
-            if editorial.score(q,ident,r['digest'],r['score']) is None:raise ValueError('Somente cortes com qualidade editorial confirmada acima de 85 podem ser publicados.')
+            if editorial.score(q,ident,r['digest'],r['score']) is None:raise ValueError(f'Somente cortes com qualidade editorial confirmada acima de {editorial.minimum(q)} podem ser publicados.')
             if not audio_ready(q,ident,r['digest']):
                 raise ValueError('Aguarde a conclusão da análise do áudio antes de agendar.')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,r['digest'])).fetchone():
@@ -685,7 +687,7 @@ def enqueue_batch(b):
                     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
                     if not row or row['filename']!=src['filename'] or row['digest']!=item['review_digest']:
                         raise ValueError('Um corte mudou ou não está mais disponível. Reabra a revisão.')
-                    if editorial.score(q,ident,row['digest'],row['score']) is None or (not editorial.required(q) and not score_publishable(src['score'])):raise ValueError('O lote inclui um corte com 85 pontos ou menos. Atualize a revisão.')
+                    if editorial.score(q,ident,row['digest'],row['score']) is None or (not editorial.required(q) and not score_publishable(src['score'])):raise ValueError(f'O lote inclui corte não liberado pela nota mínima de {editorial.minimum(q)}. Atualize a revisão.')
                     if not audio_ready(q,ident,row['digest']):raise ValueError('Um corte ainda está em análise.')
                     if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,row['digest'])).fetchone():
                         raise ValueError('Um corte já foi autorizado. Atualize o lote.')
@@ -698,6 +700,14 @@ def enqueue_batch(b):
             return {'state':'QUEUED','queued':len(prepared)}
         finally:q.db.close()
 
+
+def set_minimum_score(value):
+    with (HOME/'submit.lock').open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError('Publicador ocupado; tente novamente em instantes.')
+        q=Queue()
+        try:return {'minimum_score':editorial.set_minimum(q,value)}
+        finally:q.db.close()
 
 def set_pause(paused):
     if paused is True:(HOME/'pause').touch()

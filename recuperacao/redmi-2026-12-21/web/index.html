@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=publisher-controls-1">
+  <link rel="stylesheet" href="/style.css?v=publisher-minimum-1">
   <link rel="stylesheet" href="/clip-filters.css?v=2.8.1-management1">
 <link rel="stylesheet" href="/studio.css?v=studio-effects-gallery1"><style id="studioTrendsCss">
 #studioTrends{margin:0 0 1rem;min-width:0}
@@ -234,14 +234,14 @@
     <section id="tab-publisher" data-section="DISTRIBUIÇÃO" class="tabpage hidden">
       <div class="section-title"><div><h2>Publicações</h2><p>TikTok · @clipesd.s.s</p></div><button type="button" id="publisherRefresh" class="btn">Atualizar</button></div>
       <div id="publisherControl"><p id="publisherNotice" role="status">Consultando…</p><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button></div>
-      <article class="cloud-panel publisher-dashboard"><div class="studio-label-row"><strong>Fila de publicações</strong><details class="studio-help"><summary aria-label="Como funciona a fila" title="Como funciona a fila">?</summary><div class="studio-help-body">Somente os vídeos revisados e explicitamente autorizados serão enviados. Intervalo mínimo de 20 minutos. Até 15 envios por dia, apenas qualidade editorial confirmada acima de 85 pontos e maiores notas primeiro. Limites do serviço também se aplicam. Pausar não cancela um envio já iniciado.</div></details></div><div id="publisherCounts" class="publisher-metrics" aria-label="Resumo das publicações"></div><p id="publisherQuality" role="status">Consultando avaliações…</p></article>
+      <article class="cloud-panel publisher-dashboard"><div class="studio-label-row"><strong>Fila de publicações</strong><details class="studio-help"><summary aria-label="Como funciona a fila" title="Como funciona a fila">?</summary><div class="studio-help-body">Somente os vídeos revisados e explicitamente autorizados serão enviados. Intervalo mínimo de 20 minutos. Até 15 envios por dia, apenas qualidade editorial confirmada acima da sua nota mínima e maiores notas primeiro. Limites do serviço também se aplicam. Pausar não cancela um envio já iniciado.</div></details></div><div id="publisherCounts" class="publisher-metrics" aria-label="Resumo das publicações"></div><p id="publisherQuality" role="status">Consultando avaliações…</p><div id="publisherMinControl"><label for="publisherMinScore">Publicar cortes com nota acima de</label><div class="publisher-min-row"><input id="publisherMinScore" type="number" min="0" max="100" step="1" inputmode="numeric" value="85" disabled><button id="publisherMinSave" type="button" class="btn" disabled>Salvar nota</button></div><small id="publisherMinStatus">Aguardando configuração…</small></div></article>
       <div id="publisherReview" class="cloud-panel hidden"></div>
       <div class="cloud-panel publisher-filters">
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
           <label style="min-width:0;font-size:.85em">Situação
             <select id="publisherFilter" style="display:block;width:100%;min-width:0;font:inherit;padding:8px;border-radius:8px">
               <option value="all">Todos</option><option value="review">Para revisar</option>
-              <option value="analysis">Em análise / fila</option><option value="quality_uncertain">Avaliação incerta</option><option value="quality_low">Nota de 85 ou menos</option><option value="context">Com contexto</option>
+              <option value="analysis">Em análise / fila</option><option value="quality_uncertain">Avaliação incerta</option><option value="quality_low">Abaixo da nota exigida</option><option value="context">Com contexto</option>
               <option value="queue">Agendados / enviados</option>
               <option value="attention">Precisam de atenção</option>
             </select>
@@ -377,7 +377,7 @@
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
 <script src="/clip-filters.js?v=editorial-sort-1"></script>
 <script src="/live-play.js?v=live-compact-1"></script>
-<script src="/app.js?v=publisher-controls-1"></script>
+<script src="/app.js?v=publisher-minimum-1"></script>
 <script id="pokeIdleLaunch">
 (()=>{
  const gameTab=document.getElementById('tab-pokeidle');

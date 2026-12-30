@@ -174,7 +174,7 @@ def tick(q):
 def show(q):
     init_submissions(q.db)
     print('Publicador:', 'PAUSADO' if (q.home/'pause').exists() else 'HABILITADO (apenas vídeos aprovados)')
-    print('Intervalo mínimo: 20 minutos | teto local: 15 tentativas por 24h | nota acima de 85, maiores notas primeiro')
+    print(f'Intervalo mínimo: 20 minutos | teto local: 15 tentativas por 24h | nota acima de {editorial.minimum(q)}, maiores notas primeiro')
     for row in q.db.execute("""SELECT c.id,c.score,c.caption,coalesce(s.state,c.state) AS state,s.remote_id,s.post_url,s.note
        FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id ORDER BY c.created DESC"""):
         print(row['id'],row['state'],row['score'],row['caption'])

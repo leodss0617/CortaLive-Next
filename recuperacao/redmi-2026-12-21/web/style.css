@@ -821,3 +821,10 @@ body.kick-chat-focus #tab-live .kick-reader-docked>summary {min-height:44px;font
 #publisherPause{flex:0 0 auto;min-height:44px;padding:8px 12px;color:var(--green);border-color:var(--green);max-width:58%;white-space:normal}
 #publisherPause[data-paused="true"]{color:#ffd28a;border-color:#d79d4e}
 #publisherQuality{margin:0;font-size:.82rem;color:var(--muted);line-height:1.5}
+
+#publisherMinControl{display:grid;gap:7px;padding-top:10px;border-top:1px solid var(--edge)}
+#publisherMinControl label{font-size:.86rem;font-weight:750;color:var(--white)}
+.publisher-min-row{display:flex;align-items:center;gap:8px}
+#publisherMinScore{width:84px;min-height:44px;padding:8px;border:1px solid var(--edge);border-radius:8px;background:var(--cl-well);color:var(--white);font-size:1.15rem;font-weight:800;text-align:center}
+#publisherMinSave{min-height:44px;color:var(--green);border-color:var(--green)}
+#publisherMinStatus{color:var(--muted);line-height:1.35}

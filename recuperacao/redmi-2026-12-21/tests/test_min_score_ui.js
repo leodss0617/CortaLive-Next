@@ -1,0 +1,11 @@
+const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict'),path=require('node:path');
+const root=process.argv[2]||'web', js=fs.readFileSync(path.join(root,'app.js'),'utf8'),html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+assert.match(html,/id="publisherMinScore"/);assert.match(html,/id="publisherMinSave"/);
+const ctx=vm.createContext({});
+vm.runInContext(js.slice(js.indexOf('function pubPending('),js.indexOf('async function pubThumbnail(')),ctx);
+const reviewed={state:'REVIEW',editorial_state:'REVIEWED',publication_score:75,publication_eligible:true,publication_min_score:70,audio_ready:true};
+assert.equal(ctx.pubCanSchedule(reviewed),true);
+assert.equal(ctx.pubCanSchedule({...reviewed,publication_min_score:75}),false);
+assert.equal(ctx.pubQualityState({...reviewed,publication_eligible:false,publication_min_score:80}),'low');
+assert.equal(ctx.pubCanSchedule({...reviewed,editorial_state:'UNCERTAIN',publication_eligible:false,publication_min_score:0}),false);
+console.log('PASS: adjustable cutoff is strict and server eligibility still required.');

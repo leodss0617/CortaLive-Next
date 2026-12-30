@@ -321,7 +321,7 @@ function pubProgress(row){
  }
  return wrap;
 }
-let pubLoading=false,pubPaused=null,pubPauseBusy=false,pubPauseEpoch=0,pubReviewVersion=0,pubRows=[],pubSignature='';
+let pubLoading=false,pubPaused=null,pubPauseBusy=false,pubPauseEpoch=0,pubMinScore=null,pubMinBusy=false,pubMinEpoch=0,pubReviewVersion=0,pubRows=[],pubSignature='';
 const pubThumbs=new Map();
 let pubPreviewBusy=false,pubThumbObserver=null,pubThumbQueue=Promise.resolve();
 const pubThumbPending=new Map();
@@ -345,12 +345,12 @@ async function pubCopyCaption(value){
  else {await appDialog({title:'Descrição e hashtags',message:'Selecione o texto abaixo e copie para colar no TikTok.',kind:'copy',value:text,icon:'copy'});}
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
-function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.publication_score??row.score)>85}
+function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.publication_score??row.score)>Number(row.publication_min_score??85)}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true&&pubScoreEligible(row)}
 function pubQualityState(row){
  if(row.editorial_state==='UNCERTAIN')return 'uncertain';
  if(pubScoreEligible(row))return 'eligible';
- if(row.editorial_state==='REVIEWED'&&row.publication_score!=null&&Number(row.publication_score)<=85)return 'low';
+ if(row.editorial_state==='REVIEWED'&&row.publication_score!=null&&Number(row.publication_score)<=Number(row.publication_min_score??85))return 'low';
  return 'pending';
 }
 function pubQualityCounts(rows){
@@ -546,20 +546,31 @@ function pubSetPauseState(paused){
  control.disabled=pubPauseBusy||pubPaused===null;
  by('publisherNotice').textContent=pubPaused===null?'Estado dos envios indisponível':pubPaused?'Envios pausados':'Envios habilitados';
 }
+function pubSetMinimum(value,editable=true){
+ const input=by('publisherMinScore'),button=by('publisherMinSave');
+ const next=Number.isInteger(value)&&value>=0&&value<=100?value:null;
+ if(pubMinScore!==next||input.value==='')input.value=next===null?'':String(next);
+ pubMinScore=next;input.disabled=!editable||next===null||pubMinBusy;
+ button.disabled=input.disabled||Number(input.value)===next;
+ by('publisherMinStatus').textContent=next===null?'Nota mínima indisponível.':'Atual: acima de '+next+' pontos. Avaliações incertas continuam bloqueadas.';
+}
 async function loadPublisher(){
  if(pubLoading)return;pubLoading=true;
- const epoch=pubPauseEpoch;
+ const epoch=pubPauseEpoch,minEpoch=pubMinEpoch;
  try{
   const d=await pubApi('/api/publisher/status');
+  if(minEpoch!==pubMinEpoch)return;
+  if(!pubMinBusy)pubSetMinimum(d.minimum_score,d.editable_minimum_score===true);
   if(epoch===pubPauseEpoch&&!pubPauseBusy)pubSetPauseState(d.paused);
   const c=d.eligible_counts||d.counts||{};
   publisherMetrics(c);
   pubRows=Array.isArray(d.clips)?d.clips:[];
   const quality=pubQualityCounts(pubRows);
   const checked=quality.eligible+quality.low+quality.uncertain,total=checked+quality.pending;
-  by('publisherQuality').textContent=checked+' de '+total+' avaliados · '+quality.pending+' aguardando nota · '+quality.eligible+' acima de 85 · '+quality.low+' abaixo ou igual a 85 · '+quality.uncertain+' avaliações incertas. '+(quality.eligible===0?'Nenhum corte liberado ainda. ':'')+'Atualizado '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'. '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
+  by('publisherQuality').textContent=checked+' de '+total+' avaliados · '+quality.pending+' aguardando nota · '+quality.eligible+' acima de '+(pubMinScore??85)+' · '+quality.low+' abaixo ou igual a '+(pubMinScore??85)+' · '+quality.uncertain+' avaliações incertas. '+(quality.eligible===0?'Nenhum corte liberado ainda. ':'')+'Atualizado '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'. '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
   pubUpdateStreamers();pubRenderRows();
  }catch(e){
+  if(!pubMinBusy)pubSetMinimum(null,false);
   if(epoch===pubPauseEpoch&&!pubPauseBusy){pubSetPauseState(null);by('publisherNotice').textContent='Falha na atualização · tentar novamente';}
   if(!by('publisherQuality').textContent.endsWith(' · Aguardando nova consulta.'))by('publisherQuality').textContent+=' · Aguardando nova consulta.';
  }
@@ -595,7 +606,7 @@ async function openPublisherBatch(liveId, candidates){
    const input=el('input');input.type='checkbox';input.disabled=opts.interactions?.[key]!==true;
    const wrapper=el('label');wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);interactions[key]=input;
   }
-  root.append(el('p','Os vídeos selecionados serão enviados para publicação pública pelo Zernio, com intervalo mínimo de 20 minutos e até 15 envios por dia, em ordem decrescente de nota (somente acima de 85). Um lote grande pode levar vários dias. Esta autorização vale por até 8 dias somente para os vídeos selecionados; o arquivo pode permanecer hospedado no serviço.','help'));
+  root.append(el('p','Os vídeos selecionados serão enviados para publicação pública pelo Zernio, com intervalo mínimo de 20 minutos e até 15 envios por dia, em ordem decrescente de nota (somente acima da nota mínima configurada). Um lote grande pode levar vários dias. Esta autorização vale por até 8 dias somente para os vídeos selecionados; o arquivo pode permanecer hospedado no serviço.','help'));
   const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
   const declaration=el('small','Ao autorizar, confirmo que revisei cada vídeo selecionado, tenho os direitos de imagem, áudio e conteúdo, nenhum contém publicidade ou promoção comercial, aceito a política musical do TikTok e consinto expressamente no envio público de cada vídeo selecionado, durante os próximos 8 dias.','help');root.append(declaration);
   const submit=btn('Autorizar cortes como Público','primary',async()=>{
@@ -615,7 +626,7 @@ async function openPublisherBatch(liveId, candidates){
  }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
 }
 async function openPublisherReview(row){
- if(!pubScoreEligible(row)){notify('Somente cortes acima de 85 pontos podem ser publicados.',true);return;}
+ if(!pubScoreEligible(row)){notify('Somente cortes com avaliação confirmada acima da nota mínima podem ser publicados.',true);return;}
  if(!pubCanSchedule(row)){notify('Aguarde a análise do áudio terminar.',true);return;}
  closePublisherReview();const version=pubReviewVersion,root=by('publisherReview');
  root.classList.remove('hidden');root.append(el('p','Consultando as permissões do TikTok…'));
@@ -699,6 +710,22 @@ async function openPublisherReview(row){
 }
 by('publisherFilter').addEventListener('change',pubRenderRows);
 by('publisherStreamer').addEventListener('change',pubRenderRows);
+by('publisherMinScore').addEventListener('input',()=>{
+ const value=by('publisherMinScore').valueAsNumber;
+ by('publisherMinSave').disabled=pubMinBusy||pubMinScore===null||!Number.isInteger(value)||value<0||value>100||value===pubMinScore;
+});
+by('publisherMinSave').addEventListener('click',async()=>{
+ const value=by('publisherMinScore').valueAsNumber;
+ if(pubMinBusy||pubMinScore===null||!Number.isInteger(value)||value<0||value>100||value===pubMinScore)return;
+ pubMinBusy=true;by('publisherMinSave').disabled=true;by('publisherMinScore').disabled=true;
+ try{
+  const result=await pubApi('/api/publisher/minimum-score','POST',{minimum_score:value});
+  if(result.minimum_score!==value)throw new Error('Nota mínima não confirmada.');
+  pubMinEpoch++;pubSetMinimum(value);closePublisherReview();pubRows=[];pubSignature='';pubRenderRows();
+  notify('Nota mínima salva: acima de '+value+' pontos.');
+ }catch(e){notify(e.message,true)}
+ finally{pubMinBusy=false;pubSetMinimum(pubMinScore);void loadPublisher();setTimeout(loadPublisher,1000)}
+});
 by('publisherRefresh').addEventListener('click',loadPublisher);
 by('sentRefresh').addEventListener('click',loadPublisher);
 by('publisherPause').addEventListener('click',async()=>{

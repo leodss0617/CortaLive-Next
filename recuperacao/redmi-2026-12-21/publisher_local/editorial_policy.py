@@ -4,12 +4,26 @@ from publisher_local.queue_local import connect_source,score_publishable,clip_pa
 VERSION='editorial-frames-speech-v1'
 FIELDS={'editorial_score':'REAL','editorial_activity':'REAL','editorial_digest':"TEXT DEFAULT ''",'editorial_state':"TEXT DEFAULT 'PENDING'",'editorial_reason':"TEXT DEFAULT ''",'editorial_version':"TEXT DEFAULT ''",'editorial_reviewed_at':'REAL DEFAULT 0','editorial_proof':"TEXT DEFAULT ''"}
 def required(q):return (q.source/'editorial-score-required.enabled').is_file()
+def minimum(q):
+    if not required(q):return 85
+    row=q.db.execute("SELECT value FROM settings WHERE key='editorial_minimum_score'").fetchone()
+    try:
+        val=int(row[0]) if row else 85
+        return val if 0<=val<=100 else 85
+    except (ValueError,TypeError):return 85
+def set_minimum(q,value):
+    if not required(q):raise ValueError('Avaliação editorial não configurada.')
+    if type(value) is not int or not 0<=value<=100:raise ValueError('Informe uma nota inteira de 0 a 100.')
+    with q.db:q.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('editorial_minimum_score',?)",(str(value),))
+    return value
+def meets_minimum(value,threshold):
+    return type(value) in (int,float) and math.isfinite(value) and threshold<value<=100
 def score(q,ident,sha,raw):
     if not required(q):return raw if score_publishable(raw) else None
     with contextlib.closing(connect_source(q.source)) as c:
         try:r=c.execute('SELECT editorial_score,editorial_state,editorial_digest,editorial_version FROM clips WHERE id=?',(ident,)).fetchone()
         except sqlite3.OperationalError:return None
-    if r and r['editorial_state']=='REVIEWED' and r['editorial_digest']==sha and r['editorial_version']==VERSION and score_publishable(r['editorial_score']):return r['editorial_score']
+    if r and r['editorial_state']=='REVIEWED' and r['editorial_digest']==sha and r['editorial_version']==VERSION and meets_minimum(r['editorial_score'],minimum(q)):return r['editorial_score']
     return None
 def details(q):
     if not required(q):return {}
