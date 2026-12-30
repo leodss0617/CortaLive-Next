@@ -3,6 +3,8 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
+import re
 import os
 import time
 from urllib.parse import quote,urlsplit
@@ -86,11 +88,22 @@ def process(q,key,now=None):
         exists=source.execute('SELECT 1 FROM clips WHERE id=? AND filename=?',(ident,row['filename'])).fetchone()
     if not exists:
         update(q,ident,'INVALID','Clipe excluído do motor local');return
-    if not row['approved_at'] or now-row['approved_at']>DAY:
+    if not row['approved_at']:
         update(q,ident,'EXPIRED','A aprovação expirou; revisar novamente');return
     try:
         payload=json.loads(row['payload'])
         settings=payload['settings']
+        live=payload.get('approved_live_id')
+        batch_end=payload.get('approval_expires_at')
+        batch=isinstance(live,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live))
+        # Only a reviewed, explicit live batch receives the disclosed eight-day scheduling window.
+        expiry=float(row['approved_at'])+DAY
+        if batch:
+            if type(batch_end) not in (int,float) or not math.isfinite(batch_end) or not float(row['approved_at'])<batch_end<=float(row['approved_at'])+8*DAY:raise ValueError('Prazo de aprovação inválido')
+            expiry=batch_end
+        elif batch_end is not None:raise ValueError('Prazo sem aprovação de lote')
+        if now>expiry:
+            update(q,ident,'EXPIRED','A aprovação expirou; revisar novamente');return
         if settings.get('content_preview_confirmed') is not True or settings.get('express_consent_given') is not True:
             raise ValueError('Consentimento ausente')
         p=clip_path(q.source,row['filename'])
@@ -102,6 +115,8 @@ def process(q,key,now=None):
     except Exception:return
     if str(account)!=payload['account']:
         update(q,ident,'INVALID','Conta mudou; revisar novamente');return
+    if batch and info.get('public_only_direct') is not True:
+        update(q,ident,'INVALID','A publicação pública exclusiva mudou; revisar novamente');return
     if info.get('creator',{}).get('canPostMore') is not True:return
     limits=info.get('postingLimits',{})
     levels=[x.get('value') for x in info.get('privacyLevels',[]) if isinstance(x,dict)]

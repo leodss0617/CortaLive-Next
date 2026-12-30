@@ -1542,6 +1542,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/gemini/retry',path)
             if match and b is not None:return self.out(202,ui_api.retry_gemini(match.group(1)))
             if path=='/api/publisher/pause' and b is not None:return self.out(200,ui_api.set_pause(b.get('paused')))
+            if path=='/api/publisher/enqueue-batch' and b is not None:return self.out(201,ui_api.enqueue_batch(b))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/enqueue',path)
             if match and b is not None:return self.out(201,ui_api.enqueue(match.group(1),b))
             match=re.fullmatch(r'/api/publisher/([a-f0-9]{32})/sequence',path)

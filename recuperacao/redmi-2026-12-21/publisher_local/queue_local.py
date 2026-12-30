@@ -115,7 +115,15 @@ class Queue:
             columns={r[1] for r in src.execute('PRAGMA table_info(clips)')}
             admission='(score>=85 OR capture_accepted=1)' if 'capture_accepted' in columns else 'score>=85'
             durations='(duration BETWEEN 89 AND 481 OR (capture_accepted=1 AND duration BETWEEN 5 AND 481))' if 'capture_accepted' in columns else 'duration BETWEEN 89 AND 481'
-            rows=[dict(r) for r in src.execute('SELECT * FROM clips WHERE created>=? AND '+admission+' AND score BETWEEN 0 AND 100 AND '+durations+' ORDER BY created ASC,id ASC',(since,))]
+            # A verified, completed receiver delivery is already admitted by the VPS engine.
+            # It enters REVIEW only, even if the legacy phone threshold was higher.
+            receipts={}
+            if 'delivery_origin' in columns and 'source_platform' in columns and src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vps_delivery_receipts'").fetchone():
+                receipts={r['id']:(r['sha256'],r['size']) for r in src.execute('SELECT id,sha256,size FROM vps_delivery_receipts')}
+                accepted="(delivery_origin='vps' AND source_platform IN ('kick','twitch','youtube','tiktok') AND duration BETWEEN 5 AND 481 AND EXISTS (SELECT 1 FROM vps_delivery_receipts r WHERE r.id=clips.id))"
+                eligibility='(('+admission+' AND '+durations+') OR '+accepted+')'
+            else:eligibility='('+admission+' AND '+durations+')'
+            rows=[dict(r) for r in src.execute('SELECT * FROM clips WHERE created>=? AND score BETWEEN 0 AND 100 AND '+eligibility+' ORDER BY created ASC,id ASC',(since,))]
             present={row['id'] for row in rows}
             existing=self.db.execute("SELECT id FROM clips WHERE state IN ('REVIEW','READY') AND (trim(source_name)='' OR lower(source_name) IN ('clipe','origem não identificada') OR trim(source_platform)='')").fetchall()
             for item in existing:
@@ -135,6 +143,7 @@ class Queue:
                 st=p.stat()
                 if st.st_size<=0:continue
                 sha=digest(p)
+                if row.get('delivery_origin')=='vps' and receipts.get(row['id'])!=(sha,st.st_size):continue
                 if (p.stat().st_size,p.stat().st_mtime_ns)!=(st.st_size,st.st_mtime_ns):continue
             except (OSError,ValueError):continue
             title=' '.join(str(row['title'] or 'Destaque da live').split())[:180]

@@ -87,6 +87,20 @@ def fallback_caption(name,evidence=''):
 # User-supplied editorial profile, not automatic recognition of a game.
 STREAMER_PROFILES={'gabepeixe':{'organization':'#loud','current_game':'#gta6'}}
 OTHER_GAME=re.compile(r'\b(?:gta\s*(?:5|v|iv|4)|grand\s+theft\s+auto\s*(?:5|v|iv|4)|minecraft|valorant|fortnite|roblox|counter[\s-]*strike|cs2|free\s*fire|league\s+of\s+legends|red\s+dead|warzone|fifa|ea\s+fc)\b')
+def ensure_streamer_hashtag(caption,name):
+    # Name comes from the verified source, never a guessed video title.
+    if not isinstance(caption,str) or not caption.strip():return caption
+    if normalized(clean(name or '')) in ('origem','origem nao identificada','clipe','streamer','desconhecido'):return caption
+    tag=re.sub(r'[^\w]','',clean(name or ''))[:40]
+    if not tag:return caption
+    proposed='#'+tag
+    if any(x.casefold()==proposed.casefold() for x in re.findall(r'#[\w]+',caption)):return caption
+    lines=caption.rstrip().splitlines()
+    other=[]
+    if lines and re.fullmatch(r'(?:#[\w]+\s*)+',lines[-1]):other=lines.pop().split()
+    return '\n'.join(lines+[' '.join([proposed]+other[:4])])
+
+
 def profile_caption(caption,name,evidence=''):
     key=normalized(clean(name)).lstrip('@')
     profile=STREAMER_PROFILES.get(key)
@@ -357,14 +371,16 @@ def listing():
     q=Queue()
     try:
         init_submissions(q.db)
-        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.capture_accepted,c.caption,c.source_name,c.source_platform,
+        rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.capture_accepted,c.caption,c.source_name,c.source_platform,c.digest AS review_digest,c.created,
           coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
           FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
           WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
         # Reconcile older deletions made before the synchronized endpoint.
         # A failed source read is an error, not evidence of deleted clips.
         with contextlib.closing(connect_source(q.source)) as source:
+            source_columns={x[1] for x in source.execute('PRAGMA table_info(clips)')}
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
+            live_ids={r['id']:str(r['job_id'] or '') for r in source.execute('SELECT id,job_id FROM clips')} if 'job_id' in source_columns else {}
             from core.clip_series import read_history,title_map,caption_for_series
             init_sequence_links(q.db)
             series_titles=title_map(read_history(source,accepted_sequence_links()))
@@ -376,6 +392,8 @@ def listing():
             except sqlite3.Error:hybrid_ids=set()
         visible=[dict(r) for r in rows if r['id'] not in hybrid_ids and (r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT'))]
         for row in visible:
+            live=live_ids.get(row['id'],'')
+            row['live_id']=live if re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) else ''
             raw=row.pop('payload',None)
             try:payload=json.loads(raw or '{}')
             except (ValueError,TypeError):payload={}
@@ -534,6 +552,8 @@ def listing():
                 r['caption']=caption_for_series(title,r.get('caption') or r.get('fallback_caption'))
                 if r.get('fallback_caption'):
                     r['fallback_caption']=caption_for_series(title,r['fallback_caption'])
+            for field in ('caption','fallback_caption'):
+                if r.get(field):r[field]=ensure_streamer_hashtag(r[field],r.get('source_name',''))
         return {'clips':clips,'counts':counts,'paused':(HOME/'pause').exists(),'context_service':service}
     finally:q.db.close()
 
@@ -594,6 +614,70 @@ def enqueue(ident,b):
             q.db.commit()
             return {'state':'QUEUED'}
         finally:q.db.close()
+
+def enqueue_batch(b):
+    """One explicit authorization for an immutable list of already-previewed clips.
+    Future clips never enter this submission; all proposals are atomic, none sent here.
+    """
+    if not isinstance(b,dict) or any(b.get(k) is not True for k in ('reviewed','rights','consent','noncommercial','music_confirmed')):
+        raise ValueError('Confira todos os vídeos, direitos e termos antes de autorizar.')
+    live=b.get('live_id')
+    items=b.get('items')
+    if not isinstance(live,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) or not isinstance(items,list) or not 1<=len(items)<=100:
+        raise ValueError('Escolha de 1 a 100 cortes desta live.')
+    if b.get('privacy')!='PUBLIC_TO_EVERYONE' or b.get('public_only_direct') is not True:
+        raise ValueError('Confirme a publicação pública dos cortes selecionados.')
+    seen=set()
+    for item in items:
+        if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not re.fullmatch(r'[a-f0-9]{32}',item['id']) or item['id'] in seen:
+            raise ValueError('Lista de clipes inválida ou duplicada.')
+        if not isinstance(item.get('review_digest'),str) or not re.fullmatch(r'[a-f0-9]{64}',item['review_digest']):
+            raise ValueError('Identidade da prévia inválida.')
+        if not isinstance(item.get('caption'),str) or not item['caption'].strip() or len(item['caption'])>2200:
+            raise ValueError('Confira as descrições de todos os clipes.')
+        seen.add(item['id'])
+    opts=options()
+    if not opts.get('can_post') or not opts.get('noncommercial') or not opts.get('public_only_direct') or opts.get('privacy')!=['PUBLIC_TO_EVERYONE'] or b.get('account')!=opts.get('account'):
+        raise ValueError('A conta ou a visibilidade mudou. Abra a revisão novamente.')
+    settings={'privacy_level':'PUBLIC_TO_EVERYONE'}
+    for k,v in opts['interactions'].items():
+        if type(b.get(k)) is not bool or (b[k] and not v):raise ValueError('Interações inválidas.')
+        settings[k]=b[k]
+    settings.update(content_preview_confirmed=True,express_consent_given=True)
+    with (HOME/'submit.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        q=Queue()
+        try:
+            init_submissions(q.db)
+            prepared=[]
+            with contextlib.closing(connect_source(q.source)) as source, q.db:
+                cols={x[1] for x in source.execute('PRAGMA table_info(clips)')}
+                if 'job_id' not in cols:raise ValueError('Identidade da live indisponível.')
+                q.db.execute('BEGIN IMMEDIATE')
+                already_queued=q.db.execute("SELECT count(*) FROM zernio_submissions WHERE state='QUEUED'").fetchone()[0]
+                if already_queued+len(items)>105:raise ValueError('A fila autorizada já está cheia. Escolha menos cortes para este lote.')
+                approved_at=time.time()
+                approval_expires_at=approved_at+8*86400
+                for item in items:
+                    ident=item['id']
+                    src=source.execute("SELECT filename,job_id"+(",source_platform" if 'source_platform' in cols else "")+" FROM clips WHERE id=?",(ident,)).fetchone()
+                    if not src or src['job_id']!=live or ('source_platform' in cols and src['source_platform']=='hybrid'):
+                        raise ValueError('Um corte não pertence mais à live selecionada.')
+                    row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
+                    if not row or row['filename']!=src['filename'] or row['digest']!=item['review_digest']:
+                        raise ValueError('Um corte mudou ou não está mais disponível. Reabra a revisão.')
+                    if not audio_ready(q,ident,row['digest']):raise ValueError('Um corte ainda está em análise.')
+                    if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,row['digest'])).fetchone():
+                        raise ValueError('Um corte já foi autorizado. Atualize o lote.')
+                    if row['duration']>float(opts['duration_max']):raise ValueError('Um corte excede a duração permitida.')
+                    p=clip_path(q.source,row['filename'])
+                    if digest(p)!=row['digest']:raise ValueError('Um arquivo mudou após a revisão.')
+                    payload=json.dumps({'account':opts['account'],'caption':item['caption'].strip(),'settings':settings,'approved_live_id':live,'approval_expires_at':approval_expires_at},ensure_ascii=False)
+                    prepared.append((ident,row['digest'],'QUEUED',payload,approved_at))
+                q.db.executemany('INSERT INTO zernio_submissions(clip_id,digest,state,payload,approved_at) VALUES(?,?,?,?,?)',prepared)
+            return {'state':'QUEUED','queued':len(prepared)}
+        finally:q.db.close()
+
 
 def set_pause(paused):
     if paused is True:(HOME/'pause').touch()

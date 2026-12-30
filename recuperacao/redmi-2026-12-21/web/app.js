@@ -411,6 +411,16 @@ function pubPreviewButton(row){
  }
  return button;
 }
+function pubLiveGroups(rows){
+ const groups=new Map();
+ for(const row of rows){
+  if(!pubCanSchedule(row)||!row.live_id||!(/^[a-f0-9]{64}$/).test(row.review_digest||''))continue;
+  let group=groups.get(row.live_id);
+  if(!group){group={live_id:row.live_id,name:row.source_name||'Live',rows:[]};groups.set(row.live_id,group)}
+  group.rows.push(row);
+ }
+ return [...groups.values()];
+}
 function pubRenderRows(){
  const sent=st.tab==='sent';
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
@@ -432,6 +442,16 @@ function pubRenderRows(){
  }
  list.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px';list.replaceChildren();
  by(sent?'sentVisibleCount':'publisherVisibleCount').textContent=rows.length+' de '+pool.length+' clipes carregados';
+ if(!sent){
+  for(const group of pubLiveGroups(rows)){
+   const panel=el('article',null,'cloud-panel');panel.style.cssText='padding:12px;display:flex;flex-direction:column;gap:8px;border:1px solid #1c9d82';
+   panel.append(el('strong','Live de '+group.name),el('small',group.rows.length+' cortes preparados nesta live','help'));
+   const count=Math.min(group.rows.length,100);
+   panel.append(btn('Revisar '+count+(count===1?' corte':' cortes')+' desta live','primary',()=>openPublisherBatch(group.live_id,group.rows.slice(0,100))));
+   if(group.rows.length>100)panel.append(el('small','Lotes de até 100; os demais continuam na revisão.','help'));
+   list.append(panel);
+  }
+ }
  for(const row of rows){
    const card=el('article',null,'cloud-panel publisher-card');
    card.style.cssText='padding:12px;margin:0;display:flex;flex-direction:column;gap:8px';
@@ -506,6 +526,55 @@ async function loadPublisher(){
   pubRows=Array.isArray(d.clips)?d.clips:[];pubUpdateStreamers();pubRenderRows();
  }catch(e){by('publisherNotice').textContent=e.message;by('publisherPause').disabled=true;by('publisherList').replaceChildren();by('sentList').replaceChildren(el('p',e.message,'empty'));pubRows=[];pubSignature='';by('publisherCounts').textContent='';closePublisherReview()}
  finally{pubLoading=false}
+}
+async function openPublisherBatch(liveId, candidates){
+ // Freeze only the specific previewed rows on entry; later arrivals are never added.
+ const members=candidates.filter(r=>r.live_id===liveId&&pubCanSchedule(r)&&/^[a-f0-9]{64}$/.test(r.review_digest||'')).slice(0,100).map(r=>({...r}));
+ if(!members.length){notify('Nenhum corte pronto para revisar nesta live.',true);return}
+ closePublisherReview();const version=pubReviewVersion,root=by('publisherReview');
+ root.classList.remove('hidden');root.append(el('p','Consultando a conta do TikTok…'));
+ try{
+  const opts=await pubApi('/api/publisher/options');
+  if(version!==pubReviewVersion||st.tab!=='publisher')return;
+  if(!opts.can_post||!opts.noncommercial||opts.public_only_direct!==true||opts.privacy?.length!==1||opts.privacy[0]!=='PUBLIC_TO_EVERYONE')throw new Error('A publicação pública exclusiva não está disponível. Revise os clipes individualmente.');
+  root.replaceChildren(el('h3','Revisar live de '+(members[0].source_name||'Streamer')),el('p','@'+opts.username+' · Público · '+members.length+' cortes disponíveis'));
+  root.append(el('small','Confira a prévia de cada vídeo, ajuste as descrições se precisar e desmarque os cortes que não deseja publicar agora. Novos cortes não entram neste lote.','help'));
+  const entries=[];
+  for(const [index,row] of members.entries()){
+   const card=el('article',null,'cloud-panel publisher-card');card.style.cssText='padding:12px;display:grid;gap:8px';
+   const valid=Number(row.duration)<=Number(opts.duration_max);
+   const include=el('input');include.type='checkbox';include.checked=valid;include.disabled=!valid;
+   const choice=el('label');choice.append(include,document.createTextNode(' Incluir corte '+(index+1)+' · '+Math.round(row.duration)+'s'));card.append(choice);
+   if(!valid)card.append(el('small','Duração indisponível para publicar.','error'));
+   const video=el('video');video.controls=true;video.playsInline=true;video.preload='none';video.style.cssText='width:100%;max-height:48vh;background:#090d12;';video.src='/api/clips/'+encodeURIComponent(row.id)+'/video';if(pubThumbs.has(row.id))video.poster=pubThumbs.get(row.id);card.append(video);
+   const caption=el('textarea');caption.value=row.series_title?row.caption:(['missing','transcript_only'].includes(row.context)?(row.fallback_caption||''):row.caption);caption.value=caption.value||row.fallback_caption||'';caption.maxLength=2200;caption.rows=3;caption.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px';
+   const cap=el('label','Descrição e hashtags');cap.append(caption);card.append(cap);
+   if(row.analysis_state==='MANUAL'||row.context==='transcript_only')card.append(el('small','Sugestão provisória: confira o contexto antes de autorizar.','help'));
+   root.append(card);entries.push({row,include,caption});
+  }
+  const interactions={};
+  for(const [key,label] of [['allow_comment','Permitir comentários'],['allow_duet','Permitir duetos'],['allow_stitch','Permitir costuras']]){
+   const input=el('input');input.type='checkbox';input.disabled=opts.interactions?.[key]!==true;
+   const wrapper=el('label');wrapper.append(input,document.createTextNode(' '+label));root.append(wrapper);interactions[key]=input;
+  }
+  root.append(el('p','Os vídeos selecionados serão enviados para publicação pública pelo Zernio, com intervalo mínimo de 60 minutos e até 15 envios por dia. Um lote grande pode levar vários dias. Esta autorização vale por até 8 dias somente para os vídeos selecionados; o arquivo pode permanecer hospedado no serviço.','help'));
+  const terms=el('a','Política de compartilhamento musical do TikTok');terms.href='https://www.tiktok.com/legal/page/global/music-usage-confirmation/en';terms.target='_blank';terms.rel='noopener noreferrer';root.append(terms);
+  const declaration=el('small','Ao autorizar, confirmo que revisei cada vídeo selecionado, tenho os direitos de imagem, áudio e conteúdo, nenhum contém publicidade ou promoção comercial, aceito a política musical do TikTok e consinto expressamente no envio público de cada vídeo selecionado, durante os próximos 8 dias.','help');root.append(declaration);
+  const submit=btn('Autorizar cortes como Público','primary',async()=>{
+   if(version!==pubReviewVersion)return;
+   const chosen=entries.filter(e=>e.include.checked&&!e.include.disabled);
+   if(!chosen.length){notify('Selecione pelo menos um corte que revisou.',true);return}
+   if(chosen.some(e=>!e.caption.value.trim()||e.caption.value.length>2200)){notify('Confira a descrição de cada corte selecionado.',true);return}
+   submit.disabled=true;
+   try{
+    const result=await pubApi('/api/publisher/enqueue-batch','POST',{account:opts.account,live_id:liveId,items:chosen.map(e=>({id:e.row.id,review_digest:e.row.review_digest,caption:e.caption.value})),privacy:'PUBLIC_TO_EVERYONE',public_only_direct:true,reviewed:true,rights:true,consent:true,noncommercial:true,music_confirmed:true,...Object.fromEntries(Object.entries(interactions).map(([k,v])=>[k,v.checked]))});
+    closePublisherReview();notify(result.queued+' cortes autorizados. O sistema enviará o lote automaticamente.');await loadPublisher();
+   }catch(e){notify(e.message,true);submit.disabled=false}
+  });
+  function updateCount(){const total=entries.filter(e=>e.include.checked&&!e.include.disabled).length;submit.textContent='Autorizar '+total+(total===1?' corte':' cortes')+' como Público';submit.disabled=total===0}
+  for(const e of entries)e.include.addEventListener('change',updateCount);updateCount();
+  root.append(submit,btn('Cancelar','btn',closePublisherReview));root.scrollIntoView({block:'start'});
+ }catch(e){if(version===pubReviewVersion)root.replaceChildren(el('p',e.message),btn('Fechar','btn',closePublisherReview))}
 }
 async function openPublisherReview(row){
  if(!pubCanSchedule(row)){notify('Aguarde a análise do áudio terminar.',true);return;}
