@@ -115,8 +115,25 @@ def apply(plan,samples,w,h):
     if not samples or w<=h*1.2:return plan
     import cv2
     samples=[(t,fs,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA) if g.shape!=(180,320) else g) for t,fs,g in samples]
-    out=[]
+    from .desktop_content import panels
+    # Split long same-role scenes into independently witnessed windows.
+    # Preserve ordinary source analysis for every unsupported interval.
+    expanded=[]
     for sc in plan:
+        if sc.mode!='content' or sc.camera or not sc.preserve or sc.main_first or sc.effect!='none' or sc.content_panels:
+            expanded.append(sc);continue
+        n=max(1,math.ceil((sc.end-sc.start)/32.))
+        pieces=[]
+        for i in range(n):
+            a=sc.start+(sc.end-sc.start)*i/n;b=sc.start+(sc.end-sc.start)*(i+1)/n
+            proof=panels(samples,a,b)
+            part=_retry_slice(sc,a,b)
+            pieces.append(replace(part,content_panels=proof,main_crop=()) if proof else part)
+        expanded.extend(pieces if any(s.content_panels for s in pieces) else [sc])
+    out=[]
+    for sc in expanded:
+        if sc.content_panels:
+            out.append(sc);continue
         if sc.main_first or sc.effect!='none' or sc.mode not in ('content','reaction','reaction_large') or (sc.mode=='content' and not sc.camera and not sc.preserve) or sc.end-sc.start<5:
             out.append(sc);continue
         crop=_one(sc,samples)
@@ -142,4 +159,80 @@ def apply(plan,samples,w,h):
             chunks.append(replace(part,main_crop=r))
         # No local evidence = original scene, no invented crop.
         out.extend(chunks if any(c.main_crop for c in chunks) else [sc])
+    return out
+
+
+def group_region(face_rows,motion_rows):
+    """A stable two-person scene can be close without selecting only one face.
+    Small repeated faces are evidence here, never a separate webcam.
+    """
+    def visible(f):
+        x,y,w,h=f[:4]
+        return .025<=w<=.22 and .055<=h<=.38 and 0<=x<x+w<=1 and 0<=y<y+h<=1
+    rows=[sorted((f[:4] for f in fs if visible(f)),key=lambda f:f[0]+f[2]/2) for fs in face_rows]
+    pairs=[r for r in rows if len(r)==2 and .055<=r[1][0]+r[1][2]/2-r[0][0]-r[0][2]/2<=.36 and abs(r[0][1]+r[0][3]/2-r[1][1]-r[1][3]/2)<=.20]
+    if len(rows)<4 or len(pairs)<max(3,math.ceil(len(rows)*.65)) or any(len(r)>2 for r in rows):return ()
+    centers=[[r[i][0]+r[i][2]/2 for r in pairs] for i in (0,1)]
+    if any(max(c)-min(c)>.17 for c in centers):return ()
+    all_faces=[f for row in rows for f in row]
+    lo=min(max(0.,f[0]-max(.10,f[2]*1.5)) for f in all_faces)
+    hi=max(min(1.,f[0]+f[2]+max(.10,f[2]*1.5)) for f in all_faces)
+    # Persistent action outside the duo widens the crop or vetoes it.
+    if len(motion_rows)>=3:
+        lo=min(lo,min(max(0.,a-.05) for a,b in motion_rows));hi=max(hi,max(min(1.,b+.05) for a,b in motion_rows))
+    width=max(.50,hi-lo+.035)
+    if width>.68:return ()
+    x=max(0.,min(1.-width,(lo+hi-width)/2))
+    if x>lo+.001 or x+width<hi-.001:return ()
+    return (x,0.,width,1.)
+
+
+def refocus_guarded(plan,samples,w,h,cancel_event=None):
+    """The inset gate may turn reaction into a unified frame and drop main_crop.
+    Re-analyze that unified source only, never restore a rejected camera.
+    """
+    from .dynamic_layout import _retry_slice
+    def eligible(s):return s.mode=='content' and s.preserve and not s.camera and not s.main_crop and not s.content_panels and not s.main_first and s.effect=='none' and s.end-s.start>=5
+    if not samples or w<=h*1.2 or not any(eligible(s) for s in plan):return plan
+    import cv2
+    from .framing_ai import MODEL
+    if not MODEL.is_file():return plan
+    detector=cv2.FaceDetectorYN.create(str(MODEL),'',(640,360),.65,.3,40)
+    measured=[]
+    for t,fs,g in samples:
+        if not any(eligible(s) and s.start<=t<s.end for s in plan):continue
+        if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+        if g is None or getattr(g,'ndim',0)!=2:continue
+        image=cv2.cvtColor(cv2.resize(g,(640,360),interpolation=cv2.INTER_AREA),cv2.COLOR_GRAY2BGR)
+        _,hits=detector.detect(image)
+        faces=tuple(tuple(float(v)/q for v,q in zip(f[:4],(640,360,640,360))) for f in (hits if hits is not None else ()) if f[-1]>=.80)
+        measured.append((t,faces,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA)))
+    out=[]
+    for s in plan:
+        if not eligible(s):out.append(s);continue
+        count=max(1,math.ceil((s.end-s.start)/32.));chunks=[]
+        for i in range(count):
+            a=s.start+(s.end-s.start)*i/count;b=s.start+(s.end-s.start)*(i+1)/count;part=_retry_slice(s,a,b)
+            rows=[(t,fs,g) for t,fs,g in measured if a<=t<b]
+            motions=[v for (t,fs,g),(u,qs,hg) in zip(rows,rows[1:]) if u-t<=5.5 and (v:=motion_span(g,hg,()))]
+            r=group_region([fs for t,fs,g in rows],motions)
+            if r:chunks.append(replace(part,main_crop=r));continue
+            # Ordinary safe crop only when it retains every measured face.
+            fallback=apply([part],rows,w,h)
+            for p in fallback:
+                if p.main_crop:
+                    l,_,cw,_=p.main_crop
+                    if any(f[0]<l or f[0]+f[2]>l+cw for t,fs,g in rows if p.start<=t<p.end for f in fs):p=replace(p,main_crop=())
+                chunks.append(p)
+        # Merge near-identical zooms rather than introduce abrupt 32s jumps.
+        merged=[]
+        for p in chunks:
+            if merged and p.main_crop and merged[-1].main_crop and not p.content_panels and not merged[-1].content_panels:
+                q=merged[-1];l=min(p.main_crop[0],q.main_crop[0]);r=max(p.main_crop[0]+p.main_crop[2],q.main_crop[0]+q.main_crop[2])
+                if r-l<=.68 and abs(p.main_crop[0]-q.main_crop[0])<=.09:
+                    merged[-1]=replace(_retry_slice(s,q.start,p.end),main_crop=(l,0.,r-l,1.));continue
+            if merged and not p.main_crop and not merged[-1].main_crop and not p.content_panels and not merged[-1].content_panels:
+                merged[-1]=_retry_slice(s,merged[-1].start,p.end);continue
+            merged.append(p)
+        out.extend(merged if any(p.main_crop or p.content_panels for p in merged) else [s])
     return out

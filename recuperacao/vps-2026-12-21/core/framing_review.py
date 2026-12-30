@@ -117,6 +117,10 @@ def _fit_area(rect,w,h,panel_y,panel_height):
 
 def _geometry(layout,sc,w,h):
     # Return the source and actual expected portrait ROI.
+    if sc.content_panels:
+        top,main=sc.content_panels
+        y=layout.band_position(sc)
+        return main,_fit_area(main,w,h,y+layout.BAND,layout.HEIGHT-layout.BAND-y)
     if not sc.camera:
         if sc.mode=='content' and sc.preserve:
             region=sc.main_crop or (0.,0.,1.,1.)
@@ -273,10 +277,16 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     # lower portrait panel, including the existing known-camera masking.
     main_metrics={}
     for i,sc in enumerate(plan):
-        if not sc.main_crop or not sc.camera or sc.main_first or sc.mode not in ('reaction','reaction_large','content'):continue
-        y=layout.band_position(sc);lower=layout.HEIGHT-layout.BAND-y
-        if lower<=0:continue
-        dr=_fit_area(sc.main_crop,w,h,y+layout.BAND,lower)
+        if sc.content_panels:
+            y=layout.band_position(sc)
+            region=sc.content_panels[0]
+            dr=_fit_area(region,w,h,0,y)
+        else:
+            if not sc.main_crop or not sc.camera or sc.main_first or sc.mode not in ('reaction','reaction_large','content'):continue
+            y=layout.band_position(sc);lower=layout.HEIGHT-layout.BAND-y
+            if lower<=0:continue
+            region=sc.main_crop
+            dr=_fit_area(region,w,h,y+layout.BAND,lower)
         lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(src)-1,len(dst)-1,math.floor((sc.end-.5)*rate))
         if hi<lo:continue
         scores=[]
@@ -288,7 +298,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
                 import cv2
                 l=max(0,round(x*ww));r=min(ww,round((x+bw)*ww));u=max(0,round(y0*hh));b=min(hh,round((y0+bh)*hh))
                 if r>l and b>u:raw[u:b,l:r]=cv2.GaussianBlur(raw[u:b,l:r],(0,0),sigmaX=max(1.,65*ww/w))
-            a=_feature(_crop(raw,sc.main_crop))
+            a=_feature(_crop(raw,region))
             if a is None:continue
             vals=[]
             for j in range(max(lo,k-(1 if rate>=.2 else 0)),min(hi,k+(1 if rate>=.2 else 0))+1):
@@ -296,7 +306,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
                 if f is not None:vals.append(_similarity(a,f))
             scores.append(max(vals) if vals else -1.)
         main_metrics[i]=[round(v,3) for v in scores]
-        if len(scores)>=3 and sum(v<.25 for v in scores)>=max(3,math.ceil(.60*len(scores))):
+        if (sc.content_panels and len(scores)>=3 and sum(v>=.25 for v in scores)<2) or (len(scores)>=3 and sum(v<.25 for v in scores)>=max(3,math.ceil(.60*len(scores)))):
             if i not in bad:bad.append(i)
     stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics,main_scores=main_metrics)
     if semantic_plan:stats['semantic_plan']=semantic_plan

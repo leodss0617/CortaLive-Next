@@ -152,7 +152,7 @@ def correct(layout,frames,rate,plan,duration,cancel_event=None,*,rows=None):
             if len(relevant)>=5 and alternate>=(p.end-p.start)*.55 and sum(any(_inside(f,p.camera) for f in fs) for fs in relevant)<=len(relevant)*.10:
                 p=layout.Scene(p.start,p.end,'content',preserve=True)
         q=layout._retry_slice(p,a,b)
-        if out and q.mode==out[-1].mode and q.camera==out[-1].camera and q.preserve==out[-1].preserve and abs(out[-1].end-q.start)<1e-5:
+        if out and q.mode==out[-1].mode and q.camera==out[-1].camera and q.preserve==out[-1].preserve and q.main_crop==out[-1].main_crop and q.content_panels==out[-1].content_panels and abs(out[-1].end-q.start)<1e-5:
             prev=out[-1];off=q.start-prev.start
             out[-1]=replace(prev,end=q.end,focus=prev.focus+tuple((t+off,x) for t,x in q.focus),tracks=prev.tracks+tuple((t+off,x) for t,x in q.tracks))
         else:out.append(q)

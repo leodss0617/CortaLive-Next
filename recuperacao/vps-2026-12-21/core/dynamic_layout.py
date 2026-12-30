@@ -32,6 +32,7 @@ class Scene:
     main_first: bool=False
     main_crop: tuple=()
     native_camera: bool=False
+    content_panels: tuple=()
 
 def validate_context(raw,duration):
     """Untrusted AI advice: bounded, nonoverlapping intervals; no executable text."""
@@ -1524,6 +1525,8 @@ def validate_camera_panels(plan,samples):
         except Exception:return False
     out=[]
     for index,sc in enumerate(plan):
+        if sc.content_panels:
+            out.append(sc);continue
         if not sc.camera:
             # A short loss of the same dim corner camera is recoverable
             # only from independently measured pixels in this exact span.
@@ -1655,6 +1658,31 @@ def protect_camera_pixels(plan,samples):
         out.append(replace(sc,camera=rect,native_camera=True))
     return validate_camera_panels(out,samples)
 
+def stabilize_native_duo(plan):
+    """Keep a continuous proven native camera stable as face counts fluctuate.
+    Never fuse a real camera move, missing-camera span or editorial change.
+    Call only after source validation has accepted each member independently.
+    """
+    from dataclasses import replace
+    def eligible(sc):
+        return (sc.native_camera and len(sc.camera)==4 and sc.mode in ('group','reaction')
+                and not sc.main_first and sc.effect=='none' and not sc.detail and not sc.content_panels)
+    out=[];i=0
+    while i<len(plan):
+        first=plan[i];j=i+1
+        if eligible(first):
+            while j<len(plan):
+                nxt=plan[j];prev=plan[j-1]
+                if (not eligible(nxt) or nxt.camera!=first.camera or nxt.main_crop!=first.main_crop
+                    or abs(prev.end-nxt.start)>1e-5):break
+                j+=1
+        run=plan[i:j]
+        if len({x.mode for x in run})>1:
+            out.append(replace(first,end=run[-1].end,mode='group',faces=(),tracks=(),focus=(),preserve=True))
+        else:out.extend(run)
+        i=j
+    return out
+
 def safe_upper_camera_crop(scene,w,h,tw,th):
     """Fill with a real crop only when the tracked face retains all margins."""
     if scene.native_camera or not scene.camera or scene.mode=='group' or len(scene.faces)>1:return ()
@@ -1694,6 +1722,7 @@ def add_upper_camera(g,source,out,tag,scene,w,h,tw,th):
 
 
 def band_position(scene):
+    if scene.content_panels:return 440
     if scene.camera and scene.mode in ('reaction','group','reaction_large','content'):
         if scene.main_first or scene.mode=='content' or near_camera(scene) or scene.preserve or scene.camera[2]>=.38:return 440
         return {'reaction':778,'group':818,'reaction_large':818}[scene.mode]
@@ -1723,6 +1752,15 @@ def graph(plan,w,h,subtitles=False,brand=True,*,moldura=False):
     for i,s in enumerate(plan):
         p=f'd{i}_';src=p+'src';out=p+'out';upper=band_position(s)
         g.append(f'[{labels[i]}]trim=start={s.start:.6f}:end={s.end:.6f},setpts=PTS-STARTPTS[{src}]')
+        if s.content_panels:
+            # Two distinct, measured regions of one source: not a webcam.
+            top,main=s.content_panels
+            g.append(f'[{src}]split=2[{p}actor][{p}document]')
+            g.append(f'[{p}actor]'+_crop(top,w,h)+','+_fit(720,upper)+f'[{p}top]')
+            g.append(f'[{p}document]'+_crop(main,w,h)+','+_fit(720,HEIGHT-BAND-upper)+f'[{p}bottom]')
+            g.append(f'[{p}top]pad=720:{upper+BAND}:0:0:color=0x0b1a2b[{p}band]')
+            g.append(f'[{p}band][{p}bottom]vstack=inputs=2[{out}]')
+            continue
         if upper<HEIGHT-BAND:
             g.append(f'[{src}]split=2[{p}cam][{p}game]')
             if s.main_first:
@@ -1977,7 +2015,7 @@ def output_quality(path,plan,duration,*,moldura=False,compression_still_check=Fa
         # Mask branding and subtitles in the bottom edge of each panel.
         view=(quality_pixels(f,max(0,y-1),end) if moldura else
               np.concatenate((f[:max(0,y-1)].ravel(),f[end:124].ravel())))
-        if roi and scene.mode=='content' and scene.preserve and not scene.camera:
+        if roi and scene.mode=='content' and scene.preserve and not scene.camera and not scene.content_panels:
             actual=_preserved_foreground((max(2,round(foreground_source[0]*scene.main_crop[2])),foreground_source[1])) if scene.main_crop else roi
             top,bottom,right=actual or roi
             view=f[top:bottom,1:right].ravel()
@@ -2006,7 +2044,7 @@ def output_quality(path,plan,duration,*,moldura=False,compression_still_check=Fa
         previous=view.copy()
         if frozen>=48:return 'FROZEN_VIDEO'
 
-        if scene.camera and y<118:
+        if (scene.camera or scene.content_panels) and y<118:
             if moldura:
                 upper=quality_pixels(f,0,0,end=max(0,y-1))
                 lower=quality_pixels(f,0,0,start=end)

@@ -1014,7 +1014,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             if mode=='auto' and not edit_parent and not variant:
                 try:
                     scene_plan=adaptive_composition.apply(scene_plan,composition_samples,source_width,source_height)
-                    _render_log(jid,'adaptive_composition','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}')
+                    _render_log(jid,'adaptive_composition','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}, desktop_pairs={sum(bool(s.content_panels) for s in scene_plan)}')
                 except InterruptedError:return None
                 except Exception as exc:
                     _render_log(jid,'adaptive_composition','fallback',reason=type(exc).__name__)
@@ -1025,6 +1025,15 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 unguarded=scene_plan
                 composition_samples=dynamic_layout.supplement_camera_samples(intermediate,start,scene_plan,composition_samples,cancel_event)
                 scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
+                try:
+                    scene_plan=adaptive_composition.refocus_guarded(scene_plan,composition_samples,source_width,source_height,cancel_event)
+                    _render_log(jid,'framing_refocus','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}')
+                except InterruptedError:return None
+                except Exception as exc:_render_log(jid,'framing_refocus','fallback',reason=type(exc).__name__)
+                sections=len(scene_plan)
+                scene_plan=dynamic_layout.stabilize_native_duo(scene_plan)
+                if len(scene_plan)<sections:
+                    _render_log(jid,'framing_stability','merged',reason=f'{sections}->{len(scene_plan)}')
                 if sum(s.end-s.start for s in scene_plan if s.camera)<sum(s.end-s.start for s in unguarded if s.camera)-1:
                     _render_log(jid,'framing_inset_guard','main_scene_selected',reason='câmera separada sem confirmação visual ou vazia')
             _render_log(jid,'framing','complete',time.monotonic()-phase_started)
@@ -1203,6 +1212,14 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                             first_bad=tuple(bad)
                             scene_plan=framing_review.safer_retry(scene_plan,bad)
                         scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
+                        # Preserve first_bad scene indices during the independent retry.
+                        refocused=[]
+                        for sc in scene_plan:
+                            try:fixed=adaptive_composition.refocus_guarded([sc],composition_samples,source_width,source_height,cancel_event) if not sc.camera else [sc]
+                            except InterruptedError:return None
+                            except Exception:fixed=[sc]
+                            refocused.append(fixed[0] if len(fixed)==1 and fixed[0].start==sc.start and fixed[0].end==sc.end else sc)
+                        scene_plan=refocused
                         filters=scene_filters(scene_plan);result=encode(False)
                         if result in ('interrupted','cancelled'):return None
                         if result=='timeout':raise TimeoutError('Tempo limite ao corrigir enquadramento')
