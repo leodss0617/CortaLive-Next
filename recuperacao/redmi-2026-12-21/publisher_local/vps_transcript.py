@@ -74,4 +74,9 @@ def tick(q,now=None):
             cursor=page.get('next')
             if not isinstance(cursor,dict) or set(cursor)!={'before','id'}:return
             path='/api/clip-library-page?'+urlencode(cursor)
+    from publisher_local.editorial_policy import required,sync
+    if required(q):
+        records=list(pages())
+        sync(q,records)
+        return reuse(q,lambda:records,lambda ident:fetch('/api/vps-inbox/'+ident+'/manifest',65536),now=now)
     return reuse(q,pages,lambda ident:fetch('/api/vps-inbox/'+ident+'/manifest',65536),now=now)

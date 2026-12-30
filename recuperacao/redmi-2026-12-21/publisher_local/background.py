@@ -75,24 +75,35 @@ def sync(q,key,now=None):
         except Exception:
             update(q,row['clip_id'],row['state'],'Consulta pendente; nenhuma republicação',checked_at=now)
 
+from publisher_local import editorial_policy as editorial
+
 def process(q,key,now=None):
     now=time.time() if now is None else now
     if (q.home/'pause').exists():return
     # New instruction supersedes older authorizations for low-scoring cuts, without deleting media/history.
-    with q.db:
+    if not editorial.required(q):
+      with q.db:
         q.db.execute("UPDATE zernio_submissions SET state='INVALID',note='Nota de 85 pontos ou menos; excluído somente do envio' WHERE state='QUEUED' AND EXISTS (SELECT 1 FROM clips c WHERE c.id=zernio_submissions.clip_id AND coalesce(c.score,0)<=?)",(MIN_PUBLISH_SCORE,))
     count,last=q.db.execute('SELECT COUNT(*),MAX(attempted_at) FROM zernio_submissions WHERE attempted_at>=?',(now-DAY,)).fetchone()
     if count>=DAILY_LIMIT or (last and now-last<INTERVAL):return
     if q.db.execute("SELECT 1 FROM zernio_submissions WHERE state='HOLD' LIMIT 1").fetchone():return
-    row=q.db.execute("""SELECT s.*,c.filename,c.duration,c.score FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
-      WHERE s.state='QUEUED' AND c.state<>'DELETED' AND c.score>? ORDER BY c.score DESC,c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""",(MIN_PUBLISH_SCORE,)).fetchone()
+    if editorial.required(q):
+        candidates=q.db.execute("SELECT s.*,c.filename,c.duration,c.score,c.created FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id WHERE s.state='QUEUED' AND c.state<>'DELETED'").fetchall()
+        ranked=[]
+        for candidate in candidates:
+            grade=editorial.score(q,candidate['clip_id'],candidate['digest'],candidate['score'])
+            if grade is not None:ranked.append((grade,candidate))
+        row=max(ranked,key=lambda x:(x[0],-x[1]['created']))[1] if ranked else None
+    else:
+        row=q.db.execute("""SELECT s.*,c.filename,c.duration,c.score FROM zernio_submissions s JOIN clips c ON c.id=s.clip_id
+          WHERE s.state='QUEUED' AND c.state<>'DELETED' AND c.score>? ORDER BY c.score DESC,c.created ASC,s.approved_at ASC,c.id ASC LIMIT 1""",(MIN_PUBLISH_SCORE,)).fetchone()
     if not row:return
     ident=row['clip_id']
     with contextlib.closing(connect_source(q.source)) as source:
         exists=source.execute('SELECT score FROM clips WHERE id=? AND filename=?',(ident,row['filename'])).fetchone()
     if not exists:
         update(q,ident,'INVALID','Clipe excluído do motor local');return
-    if not score_publishable(row['score']) or not score_publishable(exists['score']):
+    if not editorial.required(q) and (not score_publishable(row['score']) or not score_publishable(exists['score'])):
         update(q,ident,'INVALID','Nota atual de 85 pontos ou menos; arquivo preservado');return
     if not row['approved_at']:
         update(q,ident,'EXPIRED','A aprovação expirou; revisar novamente');return
@@ -135,6 +146,7 @@ def process(q,key,now=None):
     except (ValueError,TypeError,KeyError):
         update(q,ident,'INVALID','Permissões mudaram; revisar novamente');return
     if (q.home/'pause').exists():return
+    if editorial.score(q,ident,row['digest'],row['score']) is None:return
     # Any uncertain attempt remains HOLD. No retry of POST, even on network loss.
     update(q,ident,'HOLD','Envio iniciado; conferir se interrompido',attempted_at=now)
     try:

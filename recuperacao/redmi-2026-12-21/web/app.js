@@ -345,7 +345,7 @@ async function pubCopyCaption(value){
  else {await appDialog({title:'Descrição e hashtags',message:'Selecione o texto abaixo e copie para colar no TikTok.',kind:'copy',value:text,icon:'copy'});}
 }
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
-function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.score)>85}
+function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.publication_score??row.score)>85}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true&&pubScoreEligible(row)}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
@@ -426,10 +426,10 @@ function pubRenderRows(){
  const sent=st.tab==='sent';
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
  const pool=pubRows.filter(r=>sent?['PUBLISHED','DRAFT'].includes(r.state):!['PUBLISHED','DRAFT'].includes(r.state));
- const excluded=sent?0:pool.filter(r=>pubPending(r)&&!pubScoreEligible(r)).length;
- const relevant=sent?pool:pool.filter(r=>!pubPending(r)||pubScoreEligible(r));
+ const excluded=sent?0:pool.filter(r=>pubPending(r)&&!pubScoreEligible(r)&&r.editorial_state!=='PENDING').length;
+ const relevant=sent?pool:pool.filter(r=>!pubPending(r)||pubScoreEligible(r)||r.editorial_state==='PENDING');
  const rows=pubFilterRows(relevant,filter,streamer);
- if(!sent)rows.sort((a,b)=>Number(b.score)-Number(a.score)||Number(a.created)-Number(b.created));
+ if(!sent)rows.sort((a,b)=>Number(b.publication_score??(b.editorial_state?0:b.score))-Number(a.publication_score??(a.editorial_state?0:a.score))||Number(a.created)-Number(b.created));
  const signature=JSON.stringify([sent,filter,streamer,pubPaused,rows]);
  if(signature===pubSignature)return;
  pubSignature=signature;
@@ -464,12 +464,12 @@ function pubRenderRows(){
    const info=el('div');info.style.cssText='min-width:0;flex:1;display:flex;flex-direction:column;gap:5px';
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
    const seconds=Math.round(Number(row.duration)||0);
-   heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+Number(row.score).toFixed(1)+' pts'));
+   heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+(row.editorial_state?(row.publication_score==null?'Aguardando nota editorial':Number(row.publication_score).toFixed(1)+' pts de qualidade'):Number(row.score).toFixed(1)+' pts de atividade')));
    const platform=clipPlatformName(row);if(platform!=='Plataforma desconhecida')info.append(el('small',platform,'clip-platform'));
    const description=el('p',(!row.series_title&&(row.context==='transcript_only'||row.context==='missing'))?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
    const state=el('small',pubPending(row)?(pubCanSchedule(row)?(row.analysis_state==='MANUAL'?'Descrição requer revisão':'Pronto para revisão'):''):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
-   info.append(heading,description);if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
+   info.append(heading,description);if(row.editorial_reason)info.append(el('small',row.editorial_reason,'help'));if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    const actions=el('div',null,'publisher-actions action-grid');
    if(pubCanSchedule(row))actions.append(actionButton('review','Revisar e agendar','primary',()=>openPublisherReview(row)));
@@ -1757,7 +1757,7 @@ function appendClipCard(root,c,partLabel,storyClips=null){
   const info=el('div',null,'clip-info');if(partLabel)info.append(el('strong',partLabel,'clip-platform'));info.append(el('strong',clipSourceName(c),'clip-streamer'));info.append(el('h3',String(c.series_title||c.suggested_title||c.title||'Corte sem título'),'clip-title'));
   const origin=el('div',null,'clip-origin');origin.append(el('span',clipPlatformName(c),'clip-platform'));origin.append(el('time',clipDate(c),'clip-date'));info.append(origin);
   if(c.delivery_origin==='vps')origin.append(el('span','Via VPS','clip-origin-vps'));
-  const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));const score=el('span',window.CortaLiveClipFilters?.scoreLabel(c)||'Sem nota','clip-score');score.title='A nota estima o potencial do momento. Não mede se o enquadramento ficou bom.';metrics.append(score);const metaBar=el('div',null,'clip-card-meta');metaBar.append(metrics);info.append(metaBar);
+  const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));const score=el('span',c.editorial_state?(c.editorial_score==null?'Avaliação pendente':Number(c.editorial_score).toFixed(1)+' pts de qualidade'):(window.CortaLiveClipFilters?.scoreLabel(c)||'Sem nota'),'clip-score');score.title='Qualidade editorial considera relevância, narrativa e enquadramento; atividade é uma métrica separada.';metrics.append(score);const metaBar=el('div',null,'clip-card-meta');metaBar.append(metrics);info.append(metaBar);
   const studioEdit=actionButton('edit','Editar no Studio','btn clip-edit-studio',()=>window.CortaLiveStudio?.from(c));studioEdit.setAttribute('aria-label','Editar '+(c.title||'clipe')+' no Studio');info.append(studioEdit);
   const act=el('div',null,'actions clip-actions action-grid');const dl=actionLabel(el('a',null,'btn'),'download','Baixar');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
   act.append(actionButton('share','Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));

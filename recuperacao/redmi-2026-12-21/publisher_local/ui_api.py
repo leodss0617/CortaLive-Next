@@ -367,6 +367,8 @@ def accept_sequence(ident,payload):
         return {'accepted':True,'source_id':ident,'candidate_id':candidate_id}
     finally:q.db.close()
 
+from publisher_local import editorial_policy as editorial
+
 def listing():
     q=Queue()
     try:
@@ -392,10 +394,19 @@ def listing():
                     hybrid_ids={r[0] for r in hybrid.execute("SELECT clip_id FROM hybrid_candidates WHERE state<>'DELETED'")}
             except sqlite3.Error:hybrid_ids=set()
         visible=[dict(r) for r in rows if r['id'] not in hybrid_ids and (r['id'] in source_ids or r['state'] in ('PUBLISHED','SUBMITTED','HOLD','DRAFT'))]
+        grades=editorial.details(q)
         for row in visible:
             live=live_ids.get(row['id'],'')
             row['live_id']=live if re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) else ''
             row['publication_eligible']=score_publishable(row.get('score')) and score_publishable(source_scores.get(row['id']))
+            if editorial.required(q):
+                grade=grades.get(row['id'],{})
+                valid=grade.get('editorial_digest')==row['review_digest'] and grade.get('editorial_version')==editorial.VERSION
+                row['editorial_state']=grade.get('editorial_state','PENDING') if valid else 'PENDING'
+                row['publication_score']=grade.get('editorial_score') if valid else None
+                row['editorial_reason']=grade.get('editorial_reason','') if valid else ''
+                row['editorial_activity']=grade.get('editorial_activity') if valid else None
+                row['publication_eligible']=valid and row['editorial_state']=='REVIEWED' and score_publishable(row['publication_score'])
             raw=row.pop('payload',None)
             try:payload=json.loads(raw or '{}')
             except (ValueError,TypeError):payload={}
@@ -602,12 +613,12 @@ def enqueue(ident,b):
             with contextlib.closing(connect_source(q.source)) as source:
                 columns={x[1] for x in source.execute('PRAGMA table_info(clips)')}
                 current_score=source.execute('SELECT score FROM clips WHERE id=?',(ident,)).fetchone()
-                if not current_score or not score_publishable(current_score['score']):raise ValueError('Somente cortes acima de 85 pontos podem ser publicados.')
+                if not current_score or (not editorial.required(q) and not score_publishable(current_score['score'])):raise ValueError('Somente cortes acima de 85 pontos podem ser publicados.')
                 if 'source_platform' in columns and source.execute("SELECT 1 FROM clips WHERE id=? AND source_platform='hybrid'",(ident,)).fetchone():
                     raise ValueError('Candidato híbrido é analisado pela VPS e não pode ser publicado por este motor.')
             r=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
             if not r:raise ValueError('Clipe não encontrado.')
-            if not score_publishable(r['score']):raise ValueError('Somente cortes acima de 85 pontos podem ser publicados.')
+            if editorial.score(q,ident,r['digest'],r['score']) is None:raise ValueError('Somente cortes com qualidade editorial confirmada acima de 85 podem ser publicados.')
             if not audio_ready(q,ident,r['digest']):
                 raise ValueError('Aguarde a conclusão da análise do áudio antes de agendar.')
             if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,r['digest'])).fetchone():
@@ -674,7 +685,7 @@ def enqueue_batch(b):
                     row=q.db.execute("SELECT * FROM clips WHERE id=? AND state IN ('REVIEW','READY')",(ident,)).fetchone()
                     if not row or row['filename']!=src['filename'] or row['digest']!=item['review_digest']:
                         raise ValueError('Um corte mudou ou não está mais disponível. Reabra a revisão.')
-                    if not score_publishable(row['score']) or not score_publishable(src['score']):raise ValueError('O lote inclui um corte com 85 pontos ou menos. Atualize a revisão.')
+                    if editorial.score(q,ident,row['digest'],row['score']) is None or (not editorial.required(q) and not score_publishable(src['score'])):raise ValueError('O lote inclui um corte com 85 pontos ou menos. Atualize a revisão.')
                     if not audio_ready(q,ident,row['digest']):raise ValueError('Um corte ainda está em análise.')
                     if q.db.execute('SELECT 1 FROM zernio_submissions WHERE clip_id=? OR digest=?',(ident,row['digest'])).fetchone():
                         raise ValueError('Um corte já foi autorizado. Atualize o lote.')
