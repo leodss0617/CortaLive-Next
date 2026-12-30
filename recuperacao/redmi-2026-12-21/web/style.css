@@ -815,3 +815,9 @@ body.kick-chat-focus #tab-live .kick-reader-docked>summary {min-height:44px;font
 
 #tab-clips .clip-edit-studio{margin-top:5px;width:100%;min-height:34px;color:var(--green);border-color:var(--edge);font-size:12px;justify-content:center}
 #studioChooseClip{margin-top:8px;width:100%}
+
+#publisherControl {position:sticky;top:0;z-index:9;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px;padding:8px 10px;background:var(--card);border:1px solid var(--edge);border-radius:10px;box-shadow:0 4px 10px #0005;}
+#publisherNotice{margin:0;min-width:0;font-size:.8rem;line-height:1.3;color:var(--muted)}
+#publisherPause{flex:0 0 auto;min-height:44px;padding:8px 12px;color:var(--green);border-color:var(--green);max-width:58%;white-space:normal}
+#publisherPause[data-paused="true"]{color:#ffd28a;border-color:#d79d4e}
+#publisherQuality{margin:0;font-size:.82rem;color:var(--muted);line-height:1.5}

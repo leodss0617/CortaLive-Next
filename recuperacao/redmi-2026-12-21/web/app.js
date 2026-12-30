@@ -321,7 +321,7 @@ function pubProgress(row){
  }
  return wrap;
 }
-let pubLoading=false,pubPaused=null,pubReviewVersion=0,pubRows=[],pubSignature='';
+let pubLoading=false,pubPaused=null,pubPauseBusy=false,pubPauseEpoch=0,pubReviewVersion=0,pubRows=[],pubSignature='';
 const pubThumbs=new Map();
 let pubPreviewBusy=false,pubThumbObserver=null,pubThumbQueue=Promise.resolve();
 const pubThumbPending=new Map();
@@ -347,10 +347,29 @@ async function pubCopyCaption(value){
 function pubPending(row){return ['REVIEW','READY'].includes(row.state)}
 function pubScoreEligible(row){return row.publication_eligible===true&&Number(row.publication_score??row.score)>85}
 function pubCanSchedule(row){return pubPending(row)&&row.audio_ready===true&&pubScoreEligible(row)}
+function pubQualityState(row){
+ if(row.editorial_state==='UNCERTAIN')return 'uncertain';
+ if(pubScoreEligible(row))return 'eligible';
+ if(row.editorial_state==='REVIEWED'&&row.publication_score!=null&&Number(row.publication_score)<=85)return 'low';
+ return 'pending';
+}
+function pubQualityCounts(rows){
+ const counts={pending:0,uncertain:0,low:0,eligible:0};
+ for(const row of rows)if(pubPending(row))counts[pubQualityState(row)]++;
+ return counts;
+}
+function pubQualityLabel(row){
+ const quality=pubQualityState(row);
+ if(quality==='pending')return 'Aguardando nota editorial';
+ if(quality==='uncertain')return 'Avaliação incerta · não liberado';
+ return Number(row.publication_score).toFixed(1)+' pts de qualidade'+(quality==='low'?' · não liberado':'');
+}
 function pubFilterRows(rows,filter,streamer){
  return rows.filter(r=>(!streamer||r.source_name===streamer)&&
   (filter==='all'||(filter==='review'&&pubCanSchedule(r))||
-   (filter==='analysis'&&pubPending(r)&&['PENDING','RUNNING','DEFERRED','RETRY'].includes(r.analysis_state))||
+   (filter==='analysis'&&pubPending(r)&&(pubQualityState(r)==='pending'||['PENDING','RUNNING','DEFERRED','RETRY'].includes(r.analysis_state)))||
+   (filter==='quality_uncertain'&&pubPending(r)&&pubQualityState(r)==='uncertain')||
+   (filter==='quality_low'&&pubPending(r)&&pubQualityState(r)==='low')||
    (filter==='context'&&pubCanSchedule(r)&&['conservative','short_speech','visual','transcript','title','local_ai'].includes(r.context))||
    (filter==='queue'&&['QUEUED','SUBMITTED'].includes(r.state))||
    (filter==='published'&&r.state==='PUBLISHED')||
@@ -426,8 +445,8 @@ function pubRenderRows(){
  const sent=st.tab==='sent';
  const list=by(sent?'sentList':'publisherList'),filter=sent?'all':by('publisherFilter').value,streamer=sent?'':by('publisherStreamer').value;
  const pool=pubRows.filter(r=>sent?['PUBLISHED','DRAFT'].includes(r.state):!['PUBLISHED','DRAFT'].includes(r.state));
- const excluded=sent?0:pool.filter(r=>pubPending(r)&&!pubScoreEligible(r)&&r.editorial_state!=='PENDING').length;
- const relevant=sent?pool:pool.filter(r=>!pubPending(r)||pubScoreEligible(r)||r.editorial_state==='PENDING');
+ const qualityFilter=['quality_uncertain','quality_low','attention'].includes(filter);
+ const relevant=sent||qualityFilter?pool:pool.filter(r=>!pubPending(r)||['eligible','pending'].includes(pubQualityState(r)));
  const rows=pubFilterRows(relevant,filter,streamer);
  if(!sent)rows.sort((a,b)=>Number(b.publication_score??(b.editorial_state?0:b.score))-Number(a.publication_score??(a.editorial_state?0:a.score))||Number(a.created)-Number(b.created));
  const signature=JSON.stringify([sent,filter,streamer,pubPaused,rows]);
@@ -445,7 +464,7 @@ function pubRenderRows(){
   },{rootMargin:'0px',threshold:0.15});
  }
  list.style.cssText='display:grid;grid-template-columns:minmax(0,1fr);gap:10px';list.replaceChildren();
- by(sent?'sentVisibleCount':'publisherVisibleCount').textContent=rows.length+' de '+relevant.length+' clipes carregados'+(excluded?' · '+excluded+' com nota de 85 ou menos, preservados na Biblioteca':'');
+ by(sent?'sentVisibleCount':'publisherVisibleCount').textContent=rows.length+' de '+relevant.length+' clipes carregados';
  if(!sent){
   for(const group of pubLiveGroups(rows)){
    const panel=el('article',null,'cloud-panel');panel.style.cssText='padding:12px;display:flex;flex-direction:column;gap:8px;border:1px solid #1c9d82';
@@ -464,7 +483,7 @@ function pubRenderRows(){
    const info=el('div');info.style.cssText='min-width:0;flex:1;display:flex;flex-direction:column;gap:5px';
    const heading=el('div');heading.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
    const seconds=Math.round(Number(row.duration)||0);
-   heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+(row.editorial_state?(row.publication_score==null?'Aguardando nota editorial':Number(row.publication_score).toFixed(1)+' pts de qualidade'):Number(row.score).toFixed(1)+' pts de atividade')));
+   heading.append(el('strong',row.source_name||'Clipe'),el('small',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · '+(row.editorial_state?pubQualityLabel(row):Number(row.score).toFixed(1)+' pts de atividade')));
    const platform=clipPlatformName(row);if(platform!=='Plataforma desconhecida')info.append(el('small',platform,'clip-platform'));
    const description=el('p',(!row.series_title&&(row.context==='transcript_only'||row.context==='missing'))?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
@@ -519,16 +538,31 @@ async function deleteLocalClip(id,sent=false){
   void Promise.resolve().then(refresh).catch(()=>{});const remotePending=deletion.remote_delete_state!=='DONE';const copyMessage=managedCopiesRemoved?'Cópias sem registro não foram alteradas.':'Uma cópia gerenciada foi preservada; confirme a autorização do Android para removê-la.';if(deletion.trash_expires){notify('Clipe na lixeira por 2 horas.');if(by('clipTrashPanel')?.open)void loadClipTrash()}else notify((remotePending?'Arquivo local excluído; exclusão na VPS pendente de sincronização. ':'Exclusão local e remota concluída. ')+copyMessage);return true;
  }catch(e){notify(e.message,true);return false}
 }
+function pubSetPauseState(paused){
+ pubPaused=typeof paused==='boolean'?paused:null;
+ const control=by('publisherPause');
+ actionLabel(control,pubPaused?'play':'pause',pubPaused?'Retomar envios':'Pausar envios');
+ control.dataset.paused=String(pubPaused);
+ control.disabled=pubPauseBusy||pubPaused===null;
+ by('publisherNotice').textContent=pubPaused===null?'Estado dos envios indisponível':pubPaused?'Envios pausados':'Envios habilitados';
+}
 async function loadPublisher(){
  if(pubLoading)return;pubLoading=true;
+ const epoch=pubPauseEpoch;
  try{
   const d=await pubApi('/api/publisher/status');
-  pubPaused=d.paused;by('publisherNotice').textContent=(pubPaused?'Envios pausados':'Envios habilitados')+' · '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
+  if(epoch===pubPauseEpoch&&!pubPauseBusy)pubSetPauseState(d.paused);
   const c=d.eligible_counts||d.counts||{};
   publisherMetrics(c);
-  actionLabel(by('publisherPause'),pubPaused?'play':'pause',pubPaused?'Retomar envios aprovados':'Pausar envios');by('publisherPause').disabled=false;
-  pubRows=Array.isArray(d.clips)?d.clips:[];pubUpdateStreamers();pubRenderRows();
- }catch(e){by('publisherNotice').textContent=e.message;by('publisherPause').disabled=true;by('publisherList').replaceChildren();by('sentList').replaceChildren(el('p',e.message,'empty'));pubRows=[];pubSignature='';by('publisherCounts').textContent='';closePublisherReview()}
+  pubRows=Array.isArray(d.clips)?d.clips:[];
+  const quality=pubQualityCounts(pubRows);
+  const checked=quality.eligible+quality.low+quality.uncertain,total=checked+quality.pending;
+  by('publisherQuality').textContent=checked+' de '+total+' avaliados · '+quality.pending+' aguardando nota · '+quality.eligible+' acima de 85 · '+quality.low+' abaixo ou igual a 85 · '+quality.uncertain+' avaliações incertas. '+(quality.eligible===0?'Nenhum corte liberado ainda. ':'')+'Atualizado '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'. '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
+  pubUpdateStreamers();pubRenderRows();
+ }catch(e){
+  if(epoch===pubPauseEpoch&&!pubPauseBusy){pubSetPauseState(null);by('publisherNotice').textContent='Falha na atualização · tentar novamente';}
+  if(!by('publisherQuality').textContent.endsWith(' · Aguardando nova consulta.'))by('publisherQuality').textContent+=' · Aguardando nova consulta.';
+ }
  finally{pubLoading=false}
 }
 async function openPublisherBatch(liveId, candidates){
@@ -668,10 +702,16 @@ by('publisherStreamer').addEventListener('change',pubRenderRows);
 by('publisherRefresh').addEventListener('click',loadPublisher);
 by('sentRefresh').addEventListener('click',loadPublisher);
 by('publisherPause').addEventListener('click',async()=>{
- if(pubPaused===null)return;const desired=!pubPaused;
- if(!desired&&!await appConfirm('Retomar envios?','Os vídeos já aprovados voltarão a ser enviados conforme a fila e as autorizações existentes.','Retomar',false,'send'))return;
- by('publisherPause').disabled=true;
- try{await pubApi('/api/publisher/pause','POST',{paused:desired});await loadPublisher()}catch(e){notify(e.message,true);by('publisherPause').disabled=false}
+ if(pubPaused===null||pubPauseBusy)return;const desired=!pubPaused;
+ pubPauseBusy=true;by('publisherPause').disabled=true;
+ try{
+  if(!desired&&!await appConfirm('Retomar envios?','Os vídeos já aprovados voltarão a ser enviados conforme a fila e as autorizações existentes.','Retomar',false,'send'))return;
+  pubPauseEpoch++;
+  const result=await pubApi('/api/publisher/pause','POST',{paused:desired});
+  if(result.paused!==desired)throw new Error('Estado não confirmado; atualize a fila.');
+  pubSetPauseState(result.paused);notify(desired?'Envios pausados. Fila preservada.':'Envios aprovados retomados.');
+ }catch(e){pubSetPauseState(null);notify(e.message,true)}
+ finally{pubPauseBusy=false;by('publisherPause').disabled=pubPaused===null;void loadPublisher()}
 });
 setInterval(()=>{if(st.authed&&['publisher','sent'].includes(st.tab)&&by('publisherReview').classList.contains('hidden'))loadPublisher()},15000);
 
