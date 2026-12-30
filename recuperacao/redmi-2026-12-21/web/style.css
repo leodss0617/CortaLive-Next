@@ -397,7 +397,7 @@ body:not(.landscape-mode) .shell{max-width:1180px;padding:24px clamp(16px,4vw,40
 .server-status{color:var(--muted);border-color:var(--edge);background:var(--cl-well);font-size:.73rem}
 .server-status.online{color:#8cebd4;border-color:#28554e;background:#102a29}
 .topbar :is(.settings-gear,.menu-toggle){width:42px;height:42px;flex-shrink:0;background:var(--panel);border:1px solid var(--edge);border-radius:12px;color:var(--white)}
-.shell-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:5px;margin:0 0 15px;border:1px solid var(--edge);border-radius:15px;background:var(--card)}
+.shell-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:5px;margin:0 0 15px;border:1px solid var(--edge);border-radius:15px;background:var(--card)}
 .shell-nav button{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:44px;padding:6px 4px;border:1px solid transparent;border-radius:10px;background:none;color:var(--muted);font-size:.84rem;font-weight:720;line-height:1.25;white-space:nowrap}
 .shell-nav button[aria-current=page],.shell-nav button[aria-expanded=true]{border-color:#29564e;background:var(--cl-accent-soft);color:var(--green)}
 .shell-nav svg{height:20px;width:20px;flex:none}

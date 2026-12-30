@@ -135,7 +135,7 @@ async function api(path,method='GET',data,timeoutMs=method==='GET'?12000:30000){
 }
 function login(){st.authed=false;by('main').classList.add('hidden');by('login').classList.remove('hidden')}
 function ready(){st.authed=true;by('login').classList.add('hidden');by('main').classList.remove('hidden')}
-const TAB_NAMES=['monitor','live','clips','studio','machine','channels','pokeidle','cloud','sent','settings'];
+const TAB_NAMES=['monitor','live','clips','studio','machine','channels','pokeidle','cloud','publisher','sent','settings'];
 const kickFavKey='cortalive.kick.favorites.v1';
 function kickSlug(v){
  let t=String(v||'').trim().toLowerCase();

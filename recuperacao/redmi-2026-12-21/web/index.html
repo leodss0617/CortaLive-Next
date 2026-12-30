@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>CortaLive Next — Studio</title>
-  <link rel="stylesheet" href="/style.css?v=studio-free-frame3">
+  <link rel="stylesheet" href="/style.css?v=publisher-nav-1">
   <link rel="stylesheet" href="/clip-filters.css?v=2.8.1-management1">
 <link rel="stylesheet" href="/studio.css?v=studio-effects-gallery1"><style id="studioTrendsCss">
 #studioTrends{margin:0 0 1rem;min-width:0}
@@ -59,7 +59,7 @@
     <div id="loginerror" class="error" role="alert"></div>
   </section>
   <main id="main" class="hidden">
-    <nav class="shell-nav" aria-label="Atalhos do CortaLive"><button type="button" data-menu-tab="monitor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m-5-9h3l2-4 2 5 1-1h2"/></svg><span>Monitorar</span></button><button type="button" data-menu-tab="live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6.5a8 8 0 0 0 0 11m12-11a8 8 0 0 1 0 11M9 9a4 4 0 0 0 0 6m6-6a4 4 0 0 1 0 6"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg><span>Ao vivo</span></button><button type="button" data-menu-tab="clips"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg><span>Cortes</span></button><button type="button" data-menu-tab="studio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span>Studio</span></button><button type="button" id="shellMore" aria-controls="sideDrawer" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></svg><span>Mais</span></button></nav>
+    <nav class="shell-nav" aria-label="Atalhos do CortaLive"><button type="button" data-menu-tab="monitor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m-5-9h3l2-4 2 5 1-1h2"/></svg><span>Monitorar</span></button><button type="button" data-menu-tab="live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6.5a8 8 0 0 0 0 11m12-11a8 8 0 0 1 0 11M9 9a4 4 0 0 0 0 6m6-6a4 4 0 0 1 0 6"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg><span>Ao vivo</span></button><button type="button" data-menu-tab="clips"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg><span>Cortes</span></button><button type="button" data-menu-tab="studio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span>Studio</span></button><button type="button" data-menu-tab="publisher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 2 9 15m13-13-8 20-5-7-7-5 20-8z"/></svg><span>Publicar</span></button><button type="button" id="shellMore" aria-controls="sideDrawer" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></svg><span>Mais</span></button></nav>
     <div class="engine-strip"><div><span>SEU MOTOR ATIVO</span><strong id="engineLabel">Verificando conexão…</strong></div><button type="button" id="changeEngine">Trocar motor</button></div>
     <div id="connectionNotice" class="connection-notice hidden" role="status"></div>
     <section id="tab-monitor" data-section="CONTROLE DA LIVE" class="tabpage">
@@ -150,7 +150,7 @@
       </form>
     </section>
     <section id="tab-clips" data-section="BIBLIOTECA" class="tabpage hidden">
-      <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes. A nota estima o potencial do momento, não a qualidade do enquadramento. Para comparar, abra Filtros e opções e escolha Maior nota.</div></details></div><span id="total">0 vídeos</span></div>
+      <div class="section-title"><div class="studio-heading"><h2>Seus cortes</h2><details class="studio-help"><summary aria-label="Sobre os cortes" title="Sobre os cortes">?</summary><div class="studio-help-body">Assista, baixe, compartilhe, renomeie ou exclua os clipes. O filtro de antigos mantém os vídeos existentes. A nota de qualidade considera relevância, narrativa e enquadramento. Para comparar, abra Filtros e opções e escolha Maior qualidade.</div></details></div><span id="total">0 vídeos</span></div>
       <button type="button" class="btn" data-menu-tab="machine">Máquina de cortes</button>
       <details id="clipTrashPanel" class="clip-options clip-trash-panel"><summary>🗑 Lixeira · 2 horas</summary><p class="help">Cortes excluídos podem ser restaurados por até 2 horas. Depois, a exclusão é definitiva.</p><div id="clipTrashRows" aria-live="polite"></div></details>
       <div id="clipRenderProgress" class="render-progress hidden" role="status"></div>
@@ -233,7 +233,7 @@
     </section>
     <section id="tab-publisher" data-section="DISTRIBUIÇÃO" class="tabpage hidden">
       <div class="section-title"><div><h2>Publicações</h2><p>TikTok · @clipesd.s.s</p></div><button type="button" id="publisherRefresh" class="btn">Atualizar</button></div>
-      <article class="cloud-panel publisher-dashboard"><div class="studio-label-row"><strong>Fila de publicações</strong><details class="studio-help"><summary aria-label="Como funciona a fila" title="Como funciona a fila">?</summary><div class="studio-help-body">Somente os vídeos revisados e explicitamente autorizados serão enviados. Intervalo mínimo de 20 minutos. Até 15 envios por dia, apenas acima de 85 pontos e maiores notas primeiro. Limites do serviço também se aplicam. Pausar não cancela um envio já iniciado.</div></details></div><p id="publisherNotice" role="status">Consultando…</p><div id="publisherCounts" class="publisher-metrics" aria-label="Resumo das publicações"></div><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button></article>
+      <article class="cloud-panel publisher-dashboard"><div class="studio-label-row"><strong>Fila de publicações</strong><details class="studio-help"><summary aria-label="Como funciona a fila" title="Como funciona a fila">?</summary><div class="studio-help-body">Somente os vídeos revisados e explicitamente autorizados serão enviados. Intervalo mínimo de 20 minutos. Até 15 envios por dia, apenas qualidade editorial confirmada acima de 85 pontos e maiores notas primeiro. Limites do serviço também se aplicam. Pausar não cancela um envio já iniciado.</div></details></div><p id="publisherNotice" role="status">Consultando…</p><div id="publisherCounts" class="publisher-metrics" aria-label="Resumo das publicações"></div><button type="button" id="publisherPause" class="btn" disabled>Pausar envios</button></article>
       <div id="publisherReview" class="cloud-panel hidden"></div>
       <div class="cloud-panel publisher-filters">
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
@@ -348,6 +348,7 @@
       <button type="button" data-menu-tab="machine"><span class="drawer-icon" aria-hidden="true">✂</span><span>Máquina de cortes</span></button>
       <button type="button" data-menu-tab="clips"><span class="drawer-icon" aria-hidden="true">▸</span><span>Meus cortes</span><span id="menuClipsCount" class="drawer-count">0</span></button>
       <button type="button" data-menu-tab="channels"><span class="drawer-icon" aria-hidden="true">◎</span><span>Canais cadastrados</span><span id="menuChannelsCount" class="drawer-count">0</span></button>
+      <button type="button" data-menu-tab="publisher"><span class="drawer-icon" aria-hidden="true">↗</span><span>Publicar</span></button>
       <button type="button" data-menu-tab="sent"><span class="drawer-icon" aria-hidden="true">✓</span><span>Enviados</span></button>
       <button type="button" data-menu-tab="pokeidle"><span class="drawer-icon" aria-hidden="true">🎮</span><span>Poké Idle</span></button>
       <button type="button" data-menu-tab="cloud"><span class="drawer-icon" aria-hidden="true">☁</span><span>Nuvem</span></button>
@@ -375,7 +376,7 @@
 <div id="appDialog" class="app-dialog hidden" aria-hidden="true"></div>
 <script src="/clip-filters.js?v=editorial-sort-1"></script>
 <script src="/live-play.js?v=live-compact-1"></script>
-<script src="/app.js?v=editorial-score85-2"></script>
+<script src="/app.js?v=publisher-nav-1"></script>
 <script id="pokeIdleLaunch">
 (()=>{
  const gameTab=document.getElementById('tab-pokeidle');
