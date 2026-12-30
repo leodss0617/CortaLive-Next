@@ -22,12 +22,12 @@
    return {ready:!readyEdit&&!publicPost,reedited:readyEdit,published:publicPost};
  }
  function scoreValue(clip){
-   const n=clip?.score;
+   const n=clip?.editorial_state?clip.editorial_score:clip?.score;
    return typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=100?n:null;
  }
  function scoreLabel(clip){
    const n=scoreValue(clip);
-   return n===null?'Sem nota':'Nota '+n.toLocaleString('pt-BR',{maximumFractionDigits:1})+'/100';
+   return n===null?(clip?.editorial_state?'Avaliação pendente':'Sem nota'):(clip?.editorial_state?'Qualidade ':'Atividade ')+n.toLocaleString('pt-BR',{maximumFractionDigits:1})+'/100';
  }
  function apply(clips, criteria={}){
    const q=clean(criteria.query), tokens=q?q.split(' '):[];
@@ -79,7 +79,7 @@
      const option=(key,label)=>{const o=make('option',label);o.value=key;return o;};
      channel.append(option('','Todos'));
      for(const [key,label] of [['','Todos'],['ready','Pronto'],['reedited','Reeditado'],['published','Publicado']])status.append(option(key,label));
-     sort.append(option('','Mais recentes'),option('score','Maior nota (cortes carregados)'));
+     sort.append(option('','Mais recentes'),option('score','Maior qualidade (cortes carregados)'));
      status.title='Pronto: corte original sem versão pronta nem publicação; as outras opções podem se sobrepor.';
      const reset=make('button','Limpar filtros');reset.type='button';reset.className='btn clip-filter-reset';
      const note=make('p');note.className='help clip-filter-note';note.setAttribute('role','status');

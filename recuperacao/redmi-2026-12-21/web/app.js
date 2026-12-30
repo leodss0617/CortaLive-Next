@@ -1730,7 +1730,7 @@ function renderClips(data){
  const pool=all.filter(captureVisible);
  drawClipBatch();
  const clips=libraryMatches(pool);
- const sig=JSON.stringify([st.showOldClips,clipSelectMode,window.CortaLiveClipFilters?.signature(),...clips.map(c=>[c.id,c.title,c.series_title,c.suggested_title,c.duration,c.score,c.transcript?.length||0,c.source_name,c.source_platform,c.source_date,c.created,c.reedited,c.published,c.delivery_origin])]);
+ const sig=JSON.stringify([st.showOldClips,clipSelectMode,window.CortaLiveClipFilters?.signature(),...clips.map(c=>[c.id,c.title,c.series_title,c.suggested_title,c.duration,c.score,c.editorial_state,c.editorial_score,c.editorial_reason,c.transcript?.length||0,c.source_name,c.source_platform,c.source_date,c.created,c.reedited,c.published,c.delivery_origin])]);
  paintFilterCount(clips.length,pool.length,!pool.length||pool.some(c=>c.publication_known===true));
  if(!window.CortaLiveClipFilters?.active()&&Number(data.total_clips)>all.length)
    by('total').textContent=all.length+' de '+Number(data.total_clips)+' cortes';
@@ -1757,7 +1757,7 @@ function appendClipCard(root,c,partLabel,storyClips=null){
   const info=el('div',null,'clip-info');if(partLabel)info.append(el('strong',partLabel,'clip-platform'));info.append(el('strong',clipSourceName(c),'clip-streamer'));info.append(el('h3',String(c.series_title||c.suggested_title||c.title||'Corte sem título'),'clip-title'));
   const origin=el('div',null,'clip-origin');origin.append(el('span',clipPlatformName(c),'clip-platform'));origin.append(el('time',clipDate(c),'clip-date'));info.append(origin);
   if(c.delivery_origin==='vps')origin.append(el('span','Via VPS','clip-origin-vps'));
-  const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));const score=el('span',c.editorial_state?(c.editorial_score==null?'Avaliação pendente':Number(c.editorial_score).toFixed(1)+' pts de qualidade'):(window.CortaLiveClipFilters?.scoreLabel(c)||'Sem nota'),'clip-score');score.title='Qualidade editorial considera relevância, narrativa e enquadramento; atividade é uma métrica separada.';metrics.append(score);const metaBar=el('div',null,'clip-card-meta');metaBar.append(metrics);info.append(metaBar);
+  const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));const score=el('span',c.editorial_state?(c.editorial_score==null?'Avaliação pendente':Number(c.editorial_score).toFixed(1)+' pts de qualidade'):(window.CortaLiveClipFilters?.scoreLabel(c)||'Sem nota'),'clip-score');score.title=c.editorial_reason||'Qualidade editorial considera relevância, narrativa e enquadramento; atividade é uma métrica separada.';metrics.append(score);const metaBar=el('div',null,'clip-card-meta');metaBar.append(metrics);info.append(metaBar);
   const studioEdit=actionButton('edit','Editar no Studio','btn clip-edit-studio',()=>window.CortaLiveStudio?.from(c));studioEdit.setAttribute('aria-label','Editar '+(c.title||'clipe')+' no Studio');info.append(studioEdit);
   const act=el('div',null,'actions clip-actions action-grid');const dl=actionLabel(el('a',null,'btn'),'download','Baixar');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);
   act.append(actionButton('share','Compartilhar','btn',()=>{if(window.CortaLiveAndroid?.shareClip)window.CortaLiveAndroid.shareClip(c.id);else if(navigator.share)navigator.share({title:c.title,url:location.origin+vsrc}).catch(()=>{});else notify('Baixe o MP4 para compartilhar.')}));
@@ -1990,7 +1990,7 @@ function paintSeries(result){
   if(!seriesView)return;
   const root=by('clips');
   const all=result.series.flatMap(s=>s.clips).filter(c=>!justRemovedCuts.has(c.id)),filtered=libraryMatches(all), show=new Set(filtered.map(c=>c.id));
-  const fingerprint=JSON.stringify([clipSelectMode,window.CortaLiveClipFilters?.signature(),...result.series.map(s=>[s.id,s.title,s.closed,s.clips.map(c=>[c.id,c.title,c.series_title,c.score,c.reedited,c.published])])]);
+  const fingerprint=JSON.stringify([clipSelectMode,window.CortaLiveClipFilters?.signature(),...result.series.map(s=>[s.id,s.title,s.closed,s.clips.map(c=>[c.id,c.title,c.series_title,c.score,c.editorial_state,c.editorial_score,c.reedited,c.published])])]);
   paintFilterCount(filtered.length,all.length,result.publication_known,'partes');
   if(seriesResultFingerprint===fingerprint)return;
   seriesResultFingerprint=fingerprint;
