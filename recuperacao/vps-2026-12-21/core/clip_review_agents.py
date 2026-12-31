@@ -38,7 +38,7 @@ def inspect(path,duration):
 def suspect(samples):
     return sum(s['state']=='NARROW_SUSPECT' for s in samples)
 def suggest(layout,adaptive,plan,samples,source_rows,w,h):
-    if not source_rows or suspect(samples)<4:return None
+    if not source_rows or suspect(samples)<2:return None
     out=[]
     for sc in plan:
         local=[s for s in samples if sc.start<=s['at']<sc.end and s['state']=='NARROW_SUSPECT']
@@ -50,7 +50,7 @@ def suggest(layout,adaptive,plan,samples,source_rows,w,h):
     return out if signature(out)!=signature(plan) else None
 def receipt(plan,initial,final,stats,attempted,*,correction=False):
     # Never convert unknown sampling or an uncorrected narrow signal into approval.
-    verified=(int(stats.get('samples',0))>=3 and not stats.get('unknown') and not stats.get('issues') and not stats.get('semantic_plan') and len(final)==6 and all(not s['state'].endswith('UNCERTAIN') for s in final) and suspect(final)<4)
+    verified=(int(stats.get('samples',0))>=3 and not stats.get('unknown') and not stats.get('issues') and not stats.get('semantic_plan') and len(final)==6 and all(not s['state'].endswith('UNCERTAIN') for s in final) and suspect(final)==0)
     return {'version':VERSION,'state':'VISUAL_SAMPLES_VERIFIED' if verified else 'NEEDS_VISUAL_REVIEW','source_comparison_samples':int(stats.get('samples',0)),'unknown':int(stats.get('unknown',0)),'initial_narrow':suspect(initial),'final_narrow':suspect(final),'frames':final,'plan':signature(plan),'attempted':list(attempted),'correction_applied':bool(correction),'agents':['Diretor: proposed geometry','Editor: rendered exact plan','Revisor: measured final frames','Supervisor: bounded retry decision'],'publish_authorized':False}
 def new_attempt(plan,attempted):
     sig=signature(plan)
