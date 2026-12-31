@@ -67,12 +67,15 @@ def _motion_ok(f,l,t,r,b,camera,faces):
         if residual.sum()>h*w*.04:return False
     return True
 
-def window(rows,start,end,camera):
+def window(rows,start,end,camera,*,motion_rejected=None,expected=(),extra_faces=()):
     if len(camera)!=4:return ()
     x,y,cw,ch=camera
     if not (.11<=cw<=.36 and .12<=ch<=.52):return ()
     if x>=.50:
-        result=window([(t,tuple((1-f[0]-f[2],f[1],*f[2:]) for f in fs),g[:,::-1]) for t,fs,g in rows],start,end,(1-x-cw,y,cw,ch))
+        reflected=[] if motion_rejected is not None else None
+        mirror=lambda r:(1-r[0]-r[2],r[1],r[2],r[3])
+        result=window([(t,tuple((1-f[0]-f[2],f[1],*f[2:]) for f in fs),g[:,::-1]) for t,fs,g in rows],start,end,(1-x-cw,y,cw,ch),motion_rejected=reflected,expected=tuple(mirror(r) for r in expected),extra_faces=tuple(tuple((1-f[0]-f[2],f[1],*f[2:]) for f in fs) for fs in extra_faces))
+        if reflected:motion_rejected.extend(mirror(r) for r in reflected)
         return (1-result[0]-result[2],result[1],result[2],result[3]) if result else ()
     if x+cw>.45:return ()
     samples=[(tt,fs,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA) if g.shape!=(180,320) else g) for tt,fs,g in rows if start<=tt<end and getattr(g,'ndim',0)==2]
@@ -105,8 +108,35 @@ def window(rows,start,end,camera):
         if np.mean((f[:,t:b,l:r]>150).mean((1,2))>=.22)<.75:continue
         ll=max(0,l-3);tt=max(0,t-3);rr=min(w,r+4);bb=min(h,b+4)
         if l/w<x+cw-.004:continue
-        if not _motion_ok(f,ll,tt,rr,bb,camera,[fs for _,fs,_ in samples]):continue
+        rect=(ll/w,tt/h,(rr-ll)/w,(bb-tt)/h)
+        if expected and not any(max(abs(a-b) for a,b in zip(rect,old))<=.02 for old in expected):continue
+        if not _motion_ok(f,ll,tt,rr,bb,camera,[fs for _,fs,_ in samples]+list(extra_faces)):
+            if motion_rejected is not None:motion_rejected.append(rect)
+            continue
         good.append(((rr-ll)*(bb-tt),score,ll,tt,rr,bb))
     if not good:return ()
     _,_,l,t,r,b=max(good)
     return l/w,t/h,(r-l)/w,(b-t)/h
+
+def dense_recheck(source,source_start,start,end,camera,rejected,sparse_rows,cancel_event=None):
+    """Recheck only an independently edged window rejected by sparse motion.
+    Denser evidence may establish inverse footer transitions, never waive vetoes.
+    Limit each resample to one minute and keep sparse face witnesses.
+    """
+    import subprocess
+    if not rejected or not 12<=end-start<=60:return ()
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    try:
+        done=subprocess.run(['ffmpeg','-nostdin','-v','error','-threads','1',
+            '-ss',str(source_start+start),'-i',str(source),'-t',str(end-start),
+            '-filter_threads','1','-vf','fps=1,scale=320:180,format=gray',
+            '-an','-f','rawvideo','pipe:1'],capture_output=True,timeout=35,check=True)
+    except (OSError,subprocess.SubprocessError):return ()
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    n=len(done.stdout)//57600
+    if len(done.stdout)!=n*57600 or abs(n-(end-start))>1.1:return ()
+    frames=np.frombuffer(done.stdout,dtype=np.uint8).reshape(n,180,320)
+    rows=[(start+i+.5,(),g) for i,g in enumerate(frames) if start+i+.5<end]
+    if not rows or end-rows[-1][0]>1.5:return ()
+    faces=[fs for t,fs,_ in sparse_rows if start<=t<end]
+    return window(rows,start,end,camera,expected=tuple(rejected),extra_faces=faces)

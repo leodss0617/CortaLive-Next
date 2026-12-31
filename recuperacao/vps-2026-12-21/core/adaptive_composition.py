@@ -110,7 +110,7 @@ def _one(sc,samples):
     details=[d for t,fs,g in relevant if (d:=detail_span(g,sc.camera))]
     return safe_region([fs for t,fs,g in relevant],motion,sc.camera,details)
 
-def apply(plan,samples,w,h):
+def apply(plan,samples,w,h,*,source=None,source_start=0.,cancel_event=None):
     from .dynamic_layout import _retry_slice
     if not samples or w<=h*1.2:return plan
     import cv2
@@ -130,7 +130,7 @@ def apply(plan,samples,w,h):
             part=_retry_slice(sc,a,b)
             pieces.append(replace(part,content_panels=proof,main_crop=()) if proof else part)
         expanded.extend(pieces if any(s.content_panels for s in pieces) else [sc])
-    out=[]
+    out=[];dense_budget=120.
     for sc in expanded:
         if sc.content_panels:
             out.append(sc);continue
@@ -139,8 +139,13 @@ def apply(plan,samples,w,h):
         # Independently bounded desktop window beside a confirmed webcam:
         # retain the entire window including edges, not an arbitrary center crop.
         if sc.camera and sc.mode in ('reaction','reaction_large','content'):
-            from .screen_window import window
-            desktop=window(samples,sc.start,sc.end,sc.camera)
+            from .screen_window import window,dense_recheck
+            rejected=[]
+            desktop=window(samples,sc.start,sc.end,sc.camera,motion_rejected=rejected)
+            span=sc.end-sc.start
+            if not desktop and rejected and source is not None and 12<=span<=min(60,dense_budget):
+                dense_budget-=span
+                desktop=dense_recheck(source,source_start,sc.start,sc.end,sc.camera,rejected,samples,cancel_event)
             if desktop:
                 out.append(replace(sc,main_crop=desktop,preserve=True));continue
         crop=_one(sc,samples)

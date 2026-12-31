@@ -1023,7 +1023,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
             if mode=='auto' and not edit_parent and not variant:
                 try:
-                    scene_plan=adaptive_composition.apply(scene_plan,composition_samples,source_width,source_height)
+                    scene_plan=adaptive_composition.apply(scene_plan,composition_samples,source_width,source_height,source=intermediate,source_start=start,cancel_event=cancel_event)
                     _render_log(jid,'adaptive_composition','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}, desktop_pairs={sum(bool(s.content_panels) for s in scene_plan)}')
                 except InterruptedError:return None
                 except Exception as exc:
@@ -1234,7 +1234,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                     merged[round(t,3)]=(t,fs or (prior[1] if prior else ()),g)
                                 composition_samples=[merged[t] for t in sorted(merged)]
                             prior_plan=scene_plan
-                            try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
+                            try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height,source=intermediate,source_start=start,cancel_event=cancel_event)
                             except InterruptedError:return None
                             except Exception:scene_plan=semantic
                             first_bad=tuple(i for i,s in enumerate(scene_plan) if s.camera and (not (stats.get('native_bounds') or stats.get('empty_camera')) or any(p.camera!=s.camera and p.start<s.end and p.end>s.start for p in prior_plan)))

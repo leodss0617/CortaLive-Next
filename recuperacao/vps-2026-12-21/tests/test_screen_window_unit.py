@@ -44,3 +44,26 @@ class ScreenWindowUnit(TestCase):
   self.assertFalse(window(fixture(),0,32,()))
   blank=[(t,(),np.full((180,320),200,np.uint8)) for t,_,_ in fixture()]
   self.assertFalse(window(blank,0,32,CAM))
+ def test_dense_evidence_recovers_only_matching_window(self):
+  import subprocess,tempfile
+  from pathlib import Path
+  from core.screen_window import dense_recheck
+  base=fixture()[0][2]
+  frames=[]
+  for i in range(20):
+   g=base.copy()
+   if 6<=i<=7 or i>=12:g[157:171,128:182]=220
+   frames.append(g)
+  rows=[(i+.5,(),frames[i]) for i in [1,5,9,13,17]]
+  rejected=[]
+  self.assertFalse(window(rows,0,20,CAM,motion_rejected=rejected))
+  self.assertTrue(rejected)
+  with tempfile.TemporaryDirectory() as td:
+   p=Path(td)/'source.mkv'
+   subprocess.run(['ffmpeg','-nostdin','-v','error','-f','rawvideo','-pixel_format','gray','-video_size','320x180','-framerate','1','-i','pipe:0','-c:v','ffv1','-an',str(p)],input=np.asarray(frames).tobytes(),check=True)
+   own=dense_recheck(p,0,0,20,CAM,rejected,rows)
+   self.assertTrue(own)
+   self.assertLess(own[3],.72)
+   self.assertFalse(dense_recheck(p,0,0,20,CAM,[(.45,.15,.48,.68)],rows))
+   outside=[(t,((.02,.58,.1,.16),),g) for t,_,g in rows]
+   self.assertFalse(dense_recheck(p,0,0,20,CAM,rejected,outside))
