@@ -7,6 +7,19 @@ HOME=Path('/var/lib/cortalive'); OUT=Path('/var/lib/cortalive-watch/visual-audit
 OUT.mkdir(mode=0o750,parents=True,exist_ok=True)
 cv2.setNumThreads(1)
 db=sqlite3.connect((HOME/'next.sqlite3').resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+# Sanitized per-cut agent receipts, read-only, no transcript or source path.
+receipt_rows=db.execute("SELECT c.id,c.created,o.manifest FROM clips c LEFT JOIN clip_originals o ON c.id=o.clip_id ORDER BY c.created DESC LIMIT 500").fetchall()
+receipt_counts={};receipt_entries=[]
+for rid,created,m in receipt_rows:
+    try:
+        m=json.loads(m) if m else {};r=m.get('framing_receipt') or {};state=r.get('state','LEGACY_NO_RECEIPT')
+        if state not in ('VISUAL_SAMPLES_VERIFIED','NEEDS_VISUAL_REVIEW','LEGACY_NO_RECEIPT'):state='NEEDS_VISUAL_REVIEW'
+        receipt_counts[state]=receipt_counts.get(state,0)+1
+        if r:
+            receipt_entries.append({'id':rid,'created':created,'state':state,'attempted':len(r.get('attempted',[])),'initial_narrow':r.get('initial_narrow'),'final_narrow':r.get('final_narrow'),'correction_applied':r.get('correction_applied',False),'source_hold':bool(m.get('framing_review_hold_until',0)>time.time()),'sha256':r.get('sha256'),'parts':len(r.get('parts',[]))})
+    except (ValueError,TypeError,AttributeError):receipt_counts['NEEDS_VISUAL_REVIEW']=receipt_counts.get('NEEDS_VISUAL_REVIEW',0)+1
+receipt_path=OUT.parent/'framing-agents-health.json'
+tmp=receipt_path.with_suffix('.tmp');tmp.write_text(json.dumps({'at':time.time(),'count':len(receipt_rows),'counts':receipt_counts,'recent':receipt_entries[:50]},allow_nan=False));os.replace(tmp,receipt_path)
 rows=db.execute("SELECT id,filename,source_name,duration,created FROM clips ORDER BY created DESC LIMIT 3").fetchall();db.close()
 entries=[]
 for cid,name,channel,duration,created in rows:
