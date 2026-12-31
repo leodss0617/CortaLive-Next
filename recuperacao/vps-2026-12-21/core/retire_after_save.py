@@ -44,6 +44,22 @@ def _movie(r,base,name,old):
         finally:os.close(fd)
     finally:os.close(d)
 
+def _review_hold(manifest,now):
+    hold=manifest.get('framing_review_hold_until')
+    return type(hold) in (int,float) and math.isfinite(hold) and now<hold<=now+7201
+
+def _review_pins(r,db,jid,folder,now):
+    pins=set()
+    for row in r._bounded_rows(db,"SELECT o.manifest FROM clips c JOIN clip_originals o ON o.clip_id=c.id WHERE c.job_id=?",(jid,)):
+        try:
+            m=json.loads(row['manifest'])
+            if m.get('job_id')!=jid or not _review_hold(m,now):continue
+            files=m['files']
+            if not 1<=len(files)<=10000:continue
+            for raw in files:pins.add(r._raw(raw['path'],folder))
+        except (OSError,KeyError,ValueError,TypeError):continue
+    return pins
+
 def _coverage(r,db,data,jid,folder,positions,prior,delivered=frozenset()):
     rows=r._bounded_rows(db,"""SELECT c.id,c.filename,c.duration,o.manifest
         FROM clips c JOIN clip_originals o ON o.clip_id=c.id
@@ -54,6 +70,9 @@ def _coverage(r,db,data,jid,folder,positions,prior,delivered=frozenset()):
             i=row['id']
             if not isinstance(i,str) or not r.ID.fullmatch(i) or row['filename']!=i+'.mp4':continue
             m=json.loads(row['manifest'])
+            # New clip only: give unresolved framing a bounded window for
+            # re-editing before the existing early-retirement routine.
+            if _review_hold(m,time.time()):continue
             single=m.get('single_story') is True
             if single and i not in delivered:continue
             if m['job_id']!=jid or not 1<=len(m['files'])<=(10000 if single else 300):continue

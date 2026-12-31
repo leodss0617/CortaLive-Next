@@ -1192,20 +1192,37 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
             _render_log(jid,'visual_quality','complete')
             # Final independent review: compare the finished portrait with
             # the ORIGINAL source, not only plan metadata or black pixels.
+            framing_receipt=None
             if review_auto:
+                from . import clip_review_agents as agents
+                attempts=[];agents.new_attempt(scene_plan,attempts)
+                initial_frames=agents.inspect(staged,duration)
+                corrected_geometry=False;visual_candidate_only=False;kept_original=False
                 queue.update_progress(96,'Revisão final do enquadramento')
                 try:
                     bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
                     semantic=stats.get('semantic_plan')
+                    if not bad and not semantic:
+                        proposed=agents.suggest(dynamic_layout,adaptive_composition,scene_plan,initial_frames,stats.get('source_samples',()),source_width,source_height)
+                        if proposed:
+                            semantic=proposed;visual_candidate_only=True
+                            _render_log(jid,'framing_agents','source_based_retry',reason='Director -> Editor: narrow output and new measured composition')
                     if stats.get('unproven_inset'):_render_log(jid,'framing_inset_guard','unverified_rejected',reason='sem prova da câmera separada')
                     _render_log(jid,'framing_review_output','mismatch' if bad or semantic else ('complete' if stats['samples'] else 'unverified'),
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
+                        initial_plan=scene_plan;initial_stats=stats
+                        backup_output=scratch/'pre-visual-candidate.mp4'
+                        if visual_candidate_only:os.link(staged,backup_output)
                         if semantic:
                             # Carry native source evidence into the retry so a
                             # proven small webcam isn't discarded a second time.
-                            if stats.get('corner_samples'):
-                                composition_samples=composition_samples+stats['corner_samples']
+                            if stats.get('source_samples'):
+                                merged={round(t,3):(t,fs,g) for t,fs,g in composition_samples}
+                                for t,fs,g in stats['source_samples']:
+                                    prior=merged.get(round(t,3))
+                                    merged[round(t,3)]=(t,fs or (prior[1] if prior else ()),g)
+                                composition_samples=[merged[t] for t in sorted(merged)]
                             prior_plan=scene_plan
                             try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
                             except InterruptedError:return None
@@ -1224,18 +1241,39 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                             except Exception:fixed=[sc]
                             refocused.append(fixed[0] if len(fixed)==1 and fixed[0].start==sc.start and fixed[0].end==sc.end else sc)
                         scene_plan=refocused
-                        filters=scene_filters(scene_plan);result=encode(False)
-                        if result in ('interrupted','cancelled'):return None
-                        if result=='timeout':raise TimeoutError('Tempo limite ao corrigir enquadramento')
-                        if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
-                        issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style),
-                                                            compression_still_check=True,foreground_source=(source_width,source_height))
-                        if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
-                        bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
-                        scores=stats.get('scores',{})
-                        if bad or stats.get('semantic_plan') or any(len(scores.get(k,()))<3 or sum(v>=.25 for v in scores.get(k,()))<2 for k in first_bad):
-                            raise RuntimeError('FRAMING_REVIEW_MISMATCH')
-                        _render_log(jid,'framing_review_output','corrected' if stats['samples'] else 'unverified',reason=f"samples={stats['samples']}")
+                        if not agents.new_attempt(scene_plan,attempts):
+                            _render_log(jid,'framing_agents','duplicate_retry_blocked',reason='Supervisor: identical geometry already rendered')
+                            if not visual_candidate_only:raise RuntimeError('FRAMING_REVIEW_NO_NEW_GEOMETRY')
+                            kept_original=True
+                        if not kept_original:
+                            corrected_geometry=True
+                            filters=scene_filters(scene_plan);result=encode(False)
+                            if result in ('interrupted','cancelled'):return None
+                            if result=='timeout':raise TimeoutError('Tempo limite ao corrigir enquadramento')
+                            if result!=0 or check_media(staged)<2:raise RuntimeError('QUALITY_REENCODE_FAILED')
+                            issue=dynamic_layout.output_quality(staged,scene_plan,duration,moldura=bool(frame_style),
+                                                                compression_still_check=True,foreground_source=(source_width,source_height))
+                            if issue:raise RuntimeError('Qualidade visual reprovada: '+issue)
+                            bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
+                            scores=stats.get('scores',{})
+                            retry_failed=bool(bad or stats.get('semantic_plan') or any(len(scores.get(k,()))<3 or sum(v>=.25 for v in scores.get(k,()))<2 for k in first_bad))
+                            if retry_failed:
+                                if not visual_candidate_only:raise RuntimeError('FRAMING_REVIEW_MISMATCH')
+                                kept_original=True
+                            else:_render_log(jid,'framing_review_output','corrected' if stats['samples'] else 'unverified',reason=f"samples={stats['samples']}")
+                        if visual_candidate_only:
+                            candidate_frames=agents.inspect(staged,duration) if corrected_geometry else initial_frames
+                            if kept_original or agents.suspect(candidate_frames)>=agents.suspect(initial_frames) or any(r['state'].endswith('UNCERTAIN') for r in candidate_frames):
+                                # A heuristic narrow signal alone does not justify
+                                # replacing a version with no proven improvement.
+                                os.replace(backup_output,staged)
+                                scene_plan=initial_plan;stats=initial_stats;corrected_geometry=False;kept_original=True
+                                _render_log(jid,'framing_agents','kept_original',reason='Supervisor: candidate did not improve verified framing')
+                            else:backup_output.unlink(missing_ok=True)
+                    final_frames=agents.inspect(staged,duration) if corrected_geometry else initial_frames
+                    framing_receipt=agents.receipt(scene_plan,initial_frames,final_frames,stats,attempts,correction=corrected_geometry)
+                    framing_receipt.update(clip_id=cid,sha256=agents.file_digest(staged),duration=round(duration,3))
+                    _render_log(jid,'framing_agents',framing_receipt['state'],reason=f"clip={cid}, attempts={len(attempts)}, narrow={framing_receipt['initial_narrow']}->{framing_receipt['final_narrow']}")
                 except InterruptedError:return None
             if story_part is not None:
                 if abs(check_media(staged)-seconds)>.3:
@@ -1244,7 +1282,7 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 os.link(staged,output)
                 if output_window is not None:
                     output_window.update(title=title, transcript=' '.join(x[2] for x in lines).strip(),
-                                         moldura=frame_style)
+                                         moldura=frame_style,framing_receipt=framing_receipt)
                 return cid
             if edit_parent:
                 with LOCK:
@@ -1278,6 +1316,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         st=f.stat();originals.append({'path':str(f.resolve()),'size':st.st_size,'mtime_ns':st.st_mtime_ns})
                     manifest={'job_id':jid,'files':originals,'offset':start,'duration':duration,'available':available}
                     if frame_style:manifest['moldura']=frame_style
+                    if framing_receipt:
+                        manifest['framing_receipt']=framing_receipt
+                        if framing_receipt['state']=='NEEDS_VISUAL_REVIEW':manifest['framing_review_hold_until']=time.time()+7200
                     if priority=='auto':
                         manifest['variant_speech']=clip_variants.speech_lines(lines,duration)
                 except (OSError,ValueError):pass
@@ -1382,6 +1423,13 @@ def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,
         title=next((x['title'] for x in meta if x.get('transcript') and x.get('title')),meta[0]['title'])
         manifest={'job_id':jid,'files':originals,'offset':offset,'duration':duration,
                   'available':available,'single_story':True,'bounded_story':bool(bounded)}
+        receipts=[x.get('framing_receipt') for x in meta]
+        if receipts and all(receipts):
+            from . import clip_review_agents as agents
+            final_samples=agents.inspect(private,elapsed)
+            verified=all(r['state']=='VISUAL_SAMPLES_VERIFIED' for r in receipts) and len(final_samples)==6 and agents.suspect(final_samples)<4 and all(not r['state'].endswith('UNCERTAIN') for r in final_samples)
+            manifest['framing_receipt']={'version':agents.VERSION,'state':'VISUAL_SAMPLES_VERIFIED' if verified else 'NEEDS_VISUAL_REVIEW','parts':receipts,'frames':final_samples,'clip_id':cid,'sha256':agents.file_digest(private),'duration':round(elapsed,3),'publish_authorized':False}
+            if not verified:manifest['framing_review_hold_until']=time.time()+7200
         styles={x.get('moldura') for x in meta}
         if len(styles)>1:raise ValueError('A moldura mudou no meio da história')
         if next(iter(styles)):manifest['moldura']=next(iter(styles))

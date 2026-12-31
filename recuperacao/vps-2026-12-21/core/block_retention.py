@@ -118,6 +118,8 @@ def _transfer_pins(data,folder):
 
 def _protected(db, data, jid, folder, timeline, now, active_edit=None, *, saved=frozenset()):
     pins=_transfer_pins(data,folder)
+    from .retire_after_save import _review_pins
+    pins.update(_review_pins(__import__(__name__,fromlist=['_raw']),db,jid,folder,now))
     by_index={index:path for path,index in timeline.items()}
     edit_sets={}
     pending={}
