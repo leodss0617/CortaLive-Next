@@ -164,6 +164,20 @@ def review_native_camera_bounds(layout,frames,rate,plan,cancel_event=None):
             samples.append((k/rate,faces,gray))
     return layout.protect_camera_pixels(plan,samples)
 
+def _protect_unverified_solo(layout,plan,w,h,decisions=()):
+    # A tracked 9:16 crop of a wide source can throw away the real
+    # webcam or the screen. Keep all source pixels when the independent
+    # role review cannot prove that the source is actually a solo scene.
+    if w<h*1.2:return plan
+    out=[]
+    for sc in plan:
+        if sc.mode!='solo' or sc.camera or sc.preserve or sc.content_panels:
+            out.append(sc);continue
+        rows=[r for r in decisions if sc.start<=r[0]<sc.end]
+        proven=len(rows)>=4 and sum(r[1]=='solo' for r in rows)>=math.ceil(.70*len(rows))
+        out.append(sc if proven else layout.Scene(sc.start,sc.end,'content',preserve=True))
+    return out
+
 def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None):
     """Independent source-to-output correspondence; reject only repeated,
     confident mismatches of an expected visible camera. Unknown stays unknown.
@@ -174,7 +188,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     src=_decode(source,start,duration,640,360,rate,cancel_event)
     if src is None:
         logging.getLogger(__name__).warning("Revisão de fonte sem amostras válidas")
-        safe=layout.validate_camera_panels(plan,[])
+        safe=_protect_unverified_solo(layout,layout.validate_camera_panels(plan,[]),w,h)
         stats=dict(samples=0,unknown=max(len(active),len(plan)),issues=0)
         if safe!=plan:stats.update(semantic_plan=safe,unproven_inset=True)
         return [],stats
@@ -232,6 +246,8 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         # Do not override a verified/whole-source existing layout with a
         # speculative semantic camera. The original gets its own gate.
         guarded_candidate=guarded_original
+    if semantic_plan is None:
+        guarded_candidate=_protect_unverified_solo(layout,guarded_candidate,w,h,role_guard_new.decisions(occupancy_rows) if occupancy_rows else ())
     semantic_plan=guarded_candidate if guarded_candidate!=plan else None
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)

@@ -24,6 +24,47 @@ def _geom(gray):
             if vx.mean()<1.65*np.median(vv[lo:hi]) or hyv.mean()<1.65*np.median(hh[ly:hy+1]):continue
             result.append((1-bw if right else 0.,0. if top else 1-bh,bw,bh))
     return result
+def _face_corner_candidates(gray,faces):
+    # Search measured paired seams near a small corner face, not the single
+    # strongest edge (which can be a chat box or a window inside the webcam).
+    h,w=gray.shape;result=[]
+    for right in (False,True):
+        for bottom in (False,True):
+            near=[f for f in faces if f[4]>=.88 and .025<=f[2]<=.15 and .07<=f[3]<=.30
+                  and (1-f[0]-f[2]/2 if right else f[0]+f[2]/2)<=.18
+                  and (1-f[1]-f[3]/2 if bottom else f[1]+f[3]/2)<=.18]
+            if not near:continue
+            a=gray[::-1] if bottom else gray
+            if right:a=a[:,::-1]
+            a=a.astype('float32')
+            vx=np.abs(np.diff(a,axis=1));hy=np.abs(np.diff(a,axis=0))
+            for j in range(round(h*.16),round(h*.45)):
+                for i in range(round(w*.15),round(w*.45)):
+                    bw,bh=i/w,j/h
+                    if not .68<=bw/bh<=1.65:continue
+                    rect=(1-bw if right else 0.,1-bh if bottom else 0.,bw,bh)
+                    if not any(_inside(f,rect) for f in near):continue
+                    # Measure the actual full edges, not an interior window
+                    # stripe. Neighboring pixels can straddle a scaled seam.
+                    v=vx[3:j-2,max(0,i-2):i+1].max(1)
+                    q=hy[max(0,j-2):j+1,3:i-2].max(0)
+                    if v.size<12 or q.size<20:continue
+                    if v.mean()<25 or q.mean()<21 or (v>=15).mean()<.72 or (q>=15).mean()<.50:continue
+                    if not support(gray,rect):continue
+                    # Each corner's nearest credible horizontal boundary is
+                    # preferred to unrelated stronger edges farther below.
+                    result.append((-float(min(v.mean(),q.mean()) + 15*((v>=15).mean()+(q>=15).mean())), j,i,rect))
+    out=[]
+    for right in (False,True):
+        for bottom in (False,True):
+            candidates=[r for r in result if (r[3][0]>.5)==right and (r[3][1]>.5)==bottom]
+            keep=[]
+            for _,j,i,rect in sorted(candidates):
+                if any(max(abs(x-y) for x,y in zip(rect,b))<.025 for b in keep):continue
+                keep.append(rect)
+                if len(keep)>=5:break
+            out.extend(keep)
+    return out
 def _near(a,b):
     return max(abs(x-y) for x,y in zip(a,b))<=.025
 def _inside(f,b):
@@ -41,6 +82,8 @@ def observations(frames,rate,cancel=None):
         _,fs=detector.detect(b)
         faces=[] if fs is None else [(float(f[0])/640,float(f[1])/360,float(f[2])/640,float(f[3])/360,float(f[-1])) for f in fs if f[-1]>=.82]
         rects=_geom(a)
+        for r in _face_corner_candidates(a,faces):
+            if not any(_near(q,r) for q in rects):rects.append(r)
         rows.append((i/rate,rects,faces,a))
     return rows
 def support(gray,rect,weak=False):
@@ -69,7 +112,7 @@ def decisions(rows):
             ranked.append((len({t for t,r,f in v}),tuple(float(q) for q in np.median([r for t,r,f in v],axis=0))))
     # Best stable box for each corner; different corners remain independent.
     targets=[]
-    for _,r in sorted(ranked,reverse=True):
+    for _,r in sorted(ranked,key=lambda x:(-x[0],x[1][2]*x[1][3],x[1])):
         if not any((q[0]>.5)==(r[0]>.5) and (q[1]>.5)==(r[1]>.5) for q in targets):targets.append(r)
     support_rows=[[support(gray,r) or (support(gray,r,True) and any(_inside(f,r) for f in fs) and any(not _inside(f,r) for f in fs)) for r in targets] for t,rs,fs,gray in rows]
     # Establish contiguous seam runs with face confirmation on multiple observed samples.

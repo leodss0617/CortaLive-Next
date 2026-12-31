@@ -14,7 +14,7 @@ def _text_mask(a):
             mask[labels==i]=1
     return mask
 
-def panels(rows,start,end):
+def _right_panels(rows,start,end):
     import cv2
     frames=[(t,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA) if g.shape!=(180,320) else g)
             for t,_,g in rows if start<=t<end and getattr(g,'ndim',0)==2]
@@ -65,3 +65,19 @@ def panels(rows,start,end):
     # Text is the main scene. The top is only the independently measured
     # moving region, with no semantic claim of a separate live camera.
     return ((al,at,ar-al,ab-at),text)
+
+def panels(rows,start,end):
+    # Keep existing right-side behavior. The same measured geometry applies
+    # to source layouts with an avatar at the left; never mirror the output.
+    right=_right_panels(rows,start,end)
+    if right:return right
+    mirrored=[(t,faces,g[:,::-1]) for t,faces,g in rows if getattr(g,'ndim',0)==2]
+    result=_right_panels(mirrored,start,end)
+    if not result:return ()
+    def restore(rect):
+        x,y,w,h=rect
+        return (max(0.,1-x-w),y,w,h)
+    actor,text=map(restore,result)
+    x,y,w,h=text
+    left=max(0.,x-.025);right=min(1.,x+w+.025)
+    return actor,(left,y,right-left,h)
