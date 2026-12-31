@@ -1570,7 +1570,14 @@ def validate_camera_panels(plan,samples):
                 and proof[-1]-proof[0]>=2. and faces>=2)
         corroborated=(soft_corner and len(rows)>=3 and len(proof)>=max(2,math.ceil(len(rows)*.50))
                       and len(soft_proof)==len(rows) and proof[-1]-proof[0]>=2. and faces>=2)
-        if strict or corroborated:
+        # A real native corner may have a less distinct perpendicular seam
+        # against a similarly colored scene. Require measured repeated paired
+        # edges and high-confidence inset faces, never merely a face.
+        paired=False
+        if valid_geometry and not (strict or corroborated):
+            from .corner_recovery import prove
+            paired=prove(sc.camera,rows,_camera_edge_proven,inset_face)
+        if strict or corroborated or paired:
             out.append(sc)
         else:
             dark=_dark_corner_bounds(sc.camera,rows,inset_face) if valid_geometry else None

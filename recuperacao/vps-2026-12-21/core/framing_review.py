@@ -248,10 +248,19 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         guarded_candidate=guarded_original
     if semantic_plan is None:
         guarded_candidate=_protect_unverified_solo(layout,guarded_candidate,w,h,role_guard_new.decisions(occupancy_rows) if occupancy_rows else ())
+    # The 320px role classifier can reject a visible webcam in a wide
+    # desktop view. A second, native-resolution paired seam detector acts
+    # only on still-unresolved whole-source spans, without guessing a camera.
+    from .corner_recovery import recover_plan
+    native_rows=[(i/rate,(),g) for i,g in enumerate(src)]
+    recovered_plan=recover_plan(layout,guarded_candidate,native_rows,w,h)
+    corner_recovered=recovered_plan!=guarded_candidate
+    if corner_recovered:guarded_candidate=recovered_plan
     semantic_plan=guarded_candidate if guarded_candidate!=plan else None
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
+        if corner_recovered:stats['corner_samples']=native_rows
         if vacancy_adjusted:stats['empty_camera']=True
         if inset_rejected:stats['unproven_inset']=True
         return [],stats
@@ -259,6 +268,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     if dst is None:
         stats=dict(samples=0,unknown=len(active),issues=0)
         if semantic_plan:stats['semantic_plan']=semantic_plan
+        if corner_recovered:stats['corner_samples']=native_rows
         if vacancy_adjusted:stats['empty_camera']=True
         if inset_rejected:stats['unproven_inset']=True
         return [],stats
@@ -326,6 +336,7 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             if i not in bad:bad.append(i)
     stats=dict(samples=total,unknown=unknown,issues=len(bad),scores=metrics,main_scores=main_metrics)
     if semantic_plan:stats['semantic_plan']=semantic_plan
+    if corner_recovered:stats['corner_samples']=native_rows
     if vacancy_adjusted:stats['empty_camera']=True
     if native_adjusted:stats['native_bounds']=True
     if inset_rejected:stats['unproven_inset']=True

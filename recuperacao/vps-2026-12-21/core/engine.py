@@ -1202,6 +1202,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
                         if semantic:
+                            # Carry native source evidence into the retry so a
+                            # proven small webcam isn't discarded a second time.
+                            if stats.get('corner_samples'):
+                                composition_samples=composition_samples+stats['corner_samples']
                             prior_plan=scene_plan
                             try:scene_plan=adaptive_composition.apply(semantic,composition_samples,source_width,source_height)
                             except InterruptedError:return None
