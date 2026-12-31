@@ -257,6 +257,14 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
     recovered_plan=recover_plan(layout,guarded_candidate,native_rows,w,h)
     corner_recovered=recovered_plan!=guarded_candidate
     if corner_recovered:guarded_candidate=recovered_plan
+    # Four observed sides plus local face witnesses outrank a heuristic
+    # corner proposal only when the exact same stationary inset is proven
+    # in every temporal window of this source. Geometry correspondence
+    # below still independently checks the actual encoded pixels.
+    stable=layout.stabilize_framed_inset(plan,native_rows,w,h,proof_only=True)
+    if stable is not None:
+        guarded_candidate=stable
+        native_adjusted=stable!=plan
     semantic_plan=guarded_candidate if guarded_candidate!=plan else None
     if not active:
         stats=dict(samples=0,unknown=len(plan),issues=0)
@@ -276,11 +284,11 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
         if inset_rejected:stats['unproven_inset']=True
         return [],stats
     metrics={};bad=[];unknown=0;total=0
+    local_budget={'left':40,'deadline':time.monotonic()+45,'cache':{}}
     for i,sc,(sr,dr) in active:
         if cancel_event is not None and cancel_event.is_set():raise InterruptedError('Revisão cancelada')
         lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(src)-1,len(dst)-1,math.floor((sc.end-.5)*rate))
-        if hi<lo:unknown+=1;continue
-        idx=np.unique(np.round(np.linspace(lo,hi,min(9,hi-lo+1))).astype(int))
+        idx=np.unique(np.round(np.linspace(lo,hi,min(9,hi-lo+1))).astype(int)) if hi>=lo else []
         scores=[]
         for k in idx:
             a=_feature(_crop(src[k],sr))
@@ -295,6 +303,8 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             # A featureful source with a flat destination is a genuine
             # non-match, not an absent source observation.
             scores.append(max(vals) if vals else -1.)
+        if duration>180 and len(scores)<3:
+            scores.extend(_local_compare_pairs(source,output,start,sc.start,sc.end,[k/rate for k in idx],sr,dr,cancel_event,budget=local_budget))
         total+=len(scores)
         metrics[i]=[round(s,3) for s in scores]
         if len(scores)<3:unknown+=1;continue
@@ -317,16 +327,19 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
             region=sc.main_crop
             dr=_fit_area(region,w,h,y+layout.BAND,lower)
         lo=max(0,math.ceil((sc.start+.5)*rate));hi=min(len(src)-1,len(dst)-1,math.floor((sc.end-.5)*rate))
-        if hi<lo:continue
         scores=[]
-        for k in np.unique(np.round(np.linspace(lo,hi,min(7,hi-lo+1))).astype(int)):
-            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
-            raw=src[k].copy()
+        idx=np.unique(np.round(np.linspace(lo,hi,min(7,hi-lo+1))).astype(int)) if hi>=lo else []
+        def main_source(gray):
+            raw=gray.copy()
             if layout.reaction_layer_mask(sc,w,h):
                 x,y0,bw,bh=sc.camera;hh,ww=raw.shape
                 import cv2
                 l=max(0,round(x*ww));r=min(ww,round((x+bw)*ww));u=max(0,round(y0*hh));b=min(hh,round((y0+bh)*hh))
                 if r>l and b>u:raw[u:b,l:r]=cv2.GaussianBlur(raw[u:b,l:r],(0,0),sigmaX=max(1.,65*ww/w))
+            return raw
+        for k in idx:
+            if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+            raw=main_source(src[k])
             a=_feature(_crop(raw,region))
             if a is None:continue
             vals=[]
@@ -334,6 +347,8 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
                 f=_feature(_crop(dst[j],dr))
                 if f is not None:vals.append(_similarity(a,f))
             scores.append(max(vals) if vals else -1.)
+        if duration>180 and len(scores)<3:
+            scores.extend(_local_compare_pairs(source,output,start,sc.start,sc.end,[k/rate for k in idx],region,dr,cancel_event,budget=local_budget,transform=main_source))
         main_metrics[i]=[round(v,3) for v in scores]
         if (sc.content_panels and len(scores)>=3 and sum(v>=.25 for v in scores)<2) or (len(scores)>=3 and sum(v<.25 for v in scores)>=max(3,math.ceil(.60*len(scores)))):
             if i not in bad:bad.append(i)
@@ -349,3 +364,44 @@ def review_output(layout,source,output,start,duration,plan,w,h,cancel_event=None
 def safer_retry(plan,bad):
     """Retain confirmed source camera with native fit, remove accents/tracking."""
     return [replace(sc,faces=(),tracks=(),focus=(),effect='none',detail=(),preserve=True,main_crop=()) if i in bad else sc for i,sc in enumerate(plan)]
+
+def _seek_verified_frame(path,stamp,w,h,deadline,cancel_event=None):
+    if cancel_event is not None and cancel_event.is_set():raise InterruptedError()
+    left=deadline-time.monotonic()
+    if left<=0:return None
+    args=['ffmpeg','-nostdin','-v','info','-threads','2','-copyts','-ss',f'{stamp:.6f}','-i',str(path),'-an','-frames:v','1','-vf',f'scale={w}:{h}:flags=area,format=gray,showinfo','-f','rawvideo','pipe:1']
+    try:r=subprocess.run(args,capture_output=True,timeout=min(10.,left))
+    except (OSError,subprocess.TimeoutExpired):return None
+    m=re.search(rb'pts_time:([0-9.+eE-]+)',r.stderr)
+    if r.returncode or len(r.stdout)!=w*h or m is None or abs(float(m[1])-stamp)>.25:return None
+    return np.frombuffer(r.stdout,np.uint8).reshape(h,w)
+
+def _local_compare_pairs(source,output,source_start,a,b,used,sr,dr,cancel_event=None,*,budget=None,transform=None):
+    # Sparse comparison for long clips has eight-second spacing. A verified
+    # short camera span needs its own actual decoded pairs, not a lower
+    # threshold or three copies of the same observation.
+    if b-a<2.5:return []
+    if budget is None:budget={'left':40,'deadline':time.monotonic()+45,'cache':{}}
+    scores=[];seen=list(used)
+    for f in (.16,.33,.5,.67,.84):
+        at=a+(b-a)*f
+        if any(abs(at-t)<.45 for t in seen):continue
+        key=round(at,5)
+        if key not in budget['cache']:
+            if budget['left']<=0 or time.monotonic()>=budget['deadline']:break
+            budget['left']-=1
+            src=_seek_verified_frame(source,source_start+at,640,360,budget['deadline'],cancel_event)
+            dst=_seek_verified_frame(output,at,180,320,budget['deadline'],cancel_event)
+            if src is None or dst is None:continue
+            budget['cache'][key]=(src,dst)
+        src,dst=budget['cache'][key]
+        if transform is not None:src=transform(src)
+        first=_feature(_crop(src,sr))
+        if first is None:continue
+        values=[]
+        for dx,dy in ((0,0),(-.012,0),(.012,0),(0,-.012),(0,.012)):
+            actual=_feature(_crop(dst,(dr[0]+dx,dr[1]+dy,dr[2],dr[3])))
+            if actual is not None:values.append(_similarity(first,actual))
+        scores.append(max(values) if values else -1.)
+        seen.append(at)
+    return scores

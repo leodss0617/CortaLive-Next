@@ -2127,3 +2127,8 @@ def contextual_end(analysis,duration,score):
     end=max([checked['end_seconds']]+[e['end_seconds'] for e in checked['evidence']])
     proposed=min(duration,math.ceil(end+3.))
     return proposed if proposed>=15 and duration-proposed>=5 else duration
+
+def stabilize_framed_inset(plan,samples,w,h,*,proof_only=False):
+    from .framed_inset import prove
+    proven=prove(plan,samples,w,h)
+    return proven if proof_only else (proven or plan)

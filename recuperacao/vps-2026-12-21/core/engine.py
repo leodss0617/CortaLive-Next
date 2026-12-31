@@ -1023,6 +1023,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 _render_log(jid,'dynamic_layout','fallback',reason=type(exc).__name__)
             if mode=='auto' and not edit_parent and not variant:
                 try:
+                    stable=dynamic_layout.stabilize_framed_inset(scene_plan,composition_samples,source_width,source_height,proof_only=True)
+                    if stable is not None:
+                        scene_plan=stable
+                        _render_log(jid,'framing_inset_guard','stationary_four_edges',reason='camera e quatro bordas localmente verificadas')
                     scene_plan=adaptive_composition.apply(scene_plan,composition_samples,source_width,source_height,source=intermediate,source_start=start,cancel_event=cancel_event)
                     _render_log(jid,'adaptive_composition','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}, desktop_pairs={sum(bool(s.content_panels) for s in scene_plan)}')
                 except InterruptedError:return None
@@ -1034,7 +1038,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 from . import framing_review
                 unguarded=scene_plan
                 composition_samples=dynamic_layout.supplement_camera_samples(intermediate,start,scene_plan,composition_samples,cancel_event)
-                scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
+                stable=dynamic_layout.stabilize_framed_inset(scene_plan,composition_samples,source_width,source_height,proof_only=True)
+                scene_plan=stable if stable is not None else dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                 try:
                     scene_plan=adaptive_composition.refocus_guarded(scene_plan,composition_samples,source_width,source_height,cancel_event)
                     _render_log(jid,'framing_refocus','complete',reason=f'focused={sum(bool(s.main_crop) for s in scene_plan)}')
@@ -1242,7 +1247,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         else:
                             first_bad=tuple(bad)
                             scene_plan=framing_review.safer_retry(scene_plan,bad)
-                        scene_plan=dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
+                        stable=dynamic_layout.stabilize_framed_inset(scene_plan,composition_samples,source_width,source_height,proof_only=True)
+                        scene_plan=stable if stable is not None else dynamic_layout.protect_camera_pixels(scene_plan,composition_samples)
                         # Preserve first_bad scene indices during the independent retry.
                         refocused=[]
                         for sc in scene_plan:
