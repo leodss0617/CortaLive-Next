@@ -141,22 +141,37 @@ def samples(file,d,count=10):
     if len(result)<5:raise ValueError('not enough frames')
     return result
 
+def _quota_check(c,cfg,estimate,now,day):
+    minute,tokens=c.execute('select count(*),coalesce(sum(estimate),0) from gemini_requests where model=? and at>=?',(cfg['model'],now-60)).fetchone()
+    daily=c.execute('select count(*) from gemini_requests where at>=?',(day,)).fetchone()[0]
+    if minute>=cfg['rpm'] or tokens+estimate>cfg['tpm'] or daily>=min(cfg['rpd'],cfg.get('daily_goal',25)):raise ValueError('quota or daily goal')
+
+def _quota_clock():
+    return time.time(),datetime.datetime.now(ZoneInfo('America/Los_Angeles')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+
+def preflight_quota(home,cfg,estimate=30000):
+    # Read-only early admission: exhausted quota should not hash or decode video.
+    # The later locked reservation still accounts for concurrent requests.
+    now,day=_quota_clock()
+    path=(home/'queue.sqlite3').resolve().as_uri()+'?mode=ro'
+    with contextlib.closing(sqlite3.connect(path,uri=True,timeout=10)) as c:
+        _quota_check(c,cfg,estimate,now,day)
+
 def reserve(home,ident,cfg,estimate=30000):
-    day=datetime.datetime.now(ZoneInfo('America/Los_Angeles')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp();now=time.time()
+    now,day=_quota_clock()
     with contextlib.closing(sqlite3.connect(home/'queue.sqlite3',timeout=10)) as c,c:
         c.execute('BEGIN IMMEDIATE')
-        minute,tokens=c.execute('select count(*),coalesce(sum(estimate),0) from gemini_requests where model=? and at>=?',(cfg['model'],now-60)).fetchone()
-        daily=c.execute('select count(*) from gemini_requests where at>=?',(day,)).fetchone()[0]
-        if minute>=cfg['rpm'] or tokens+estimate>cfg['tpm'] or daily>=min(cfg['rpd'],cfg.get('daily_goal',25)):raise ValueError('quota or daily goal')
+        _quota_check(c,cfg,estimate,now,day)
         c.execute('insert into gemini_requests(at,model,estimate,clip_id) values(?,?,?,?)',(now,cfg['model'],estimate,ident))
 
 def review(root,home,ident):
-    row,file,sha,lines,activity=load_clip(root,ident)
-    if not lines:raise ValueError('timed speech absent')
-    frames=samples(file,float(row['duration']))
     from publisher_local import gemini_api as api
     cfg=api._read_secret(home)
     if not (cfg.get('enabled') is True and cfg.get('free_project_confirmed') is True and cfg.get('google_media_consent') is True and cfg.get('source')=='ai_studio_confirmed' and cfg.get('model') in api.MODEL_ALLOWLIST and all(type(cfg.get(k)) is int and cfg[k]>0 for k in ('rpm','tpm','rpd'))):raise ValueError('provider consent/quota not confirmed')
+    preflight_quota(home,cfg)
+    row,file,sha,lines,activity=load_clip(root,ident)
+    if not lines:raise ValueError('timed speech absent')
+    frames=samples(file,float(row['duration']))
     numbered='\n'.join(f"L{i+1} [{a:.1f}–{b:.1f}s] {t}" for i,(a,b,t) in enumerate(lines))
     parts=[{'text':PROMPT+'\n'+METADATA_PROMPT+'\nDuração real do clipe: '+str(row['duration'])+'s. TRANSCRIÇÃO COM TEMPOS:\n'+numbered}]
     for i,(t,raw) in enumerate(frames):
