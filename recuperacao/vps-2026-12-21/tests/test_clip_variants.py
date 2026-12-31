@@ -11,25 +11,34 @@ from core import render_queue_v28 as q
 
 
 class AutomaticVariantTests(unittest.TestCase):
-    def test_reserve_is_idempotent_and_alternates_do_not_enter_clips(self):
+    def test_request_is_idempotent_and_alternate_is_not_primary(self):
+        import json
         with TemporaryDirectory() as d,patch.object(e,'DATA',Path(d)),patch.object(e,'DB',Path(d)/'db.sqlite'):
+            jid='a'*32; cid='b'*32
+            raw=Path(d)/'sessions'/jid/'connection_01'/'seg_000000.ts'
+            raw.parent.mkdir(parents=True); raw.write_bytes(b'source')
+            st=raw.stat()
+            manifest={'job_id':jid,'offset':0.,'duration':29.,'files':[{'path':str(raw),'size':st.st_size,'mtime_ns':st.st_mtime_ns}]}
             with closing(e.db()) as conn,conn:
-                conn.execute("INSERT INTO clips(id,job_id,filename,title,score,duration,created) VALUES(?,?,?,?,?,?,?)",
-                             ('main','job','main.mp4','Original',88,27,0))
-                v.seed(conn,'main','job',5)
-                v.seed(conn,'main','job',6)
+                conn.execute("INSERT INTO clips(id,job_id,filename,title,score,duration,created,source_platform) VALUES(?,?,?,?,?,?,?,?)",
+                             (cid,jid,cid+'.mp4','Original',88,29,0,'kick'))
+                conn.execute("INSERT INTO clip_originals VALUES (?,?)",(cid,json.dumps(manifest)))
+            with patch.object(q,'_enqueue',return_value=True) as enq:
+                ident=e.request_clip_edit(cid,'variacao_reacao')
+                self.assertEqual(e.request_clip_edit(cid,'variacao_reacao'),ident)
+                enq.assert_called_once()
+                self.assertEqual(enq.call_args.args[0],20)
             rows=e.qry('SELECT mode,state,parent_id FROM clip_edits')
-            self.assertEqual({r['mode'] for r in rows},set(v.MODES))
-            self.assertEqual(len(rows),3)
-            self.assertEqual(e.qry('SELECT id FROM clips'),[{'id':'main'}])
-            self.assertEqual(v.summary(rows),{'expected':4,'ready':1,'pending':3,'errors':0})
-            self.assertEqual(e.clip_tools('main')['automatic_variants']['expected'],4)
+            self.assertEqual(rows,[{'mode':'variacao_reacao','state':'pending','parent_id':cid}])
+            self.assertEqual(e.qry('SELECT id FROM clips'),[{'id':cid}])
+            self.assertEqual(set(e.clip_tools(cid)['variation_modes']),set(v.REQUESTED))
+            self.assertTrue(e.clip_tools(cid)['original_available'])
 
-    def test_recovery_queues_one_variant_after_manual_and_uses_lower_priority(self):
+    def test_recovery_queues_requested_variant_and_preserves_manual_priority(self):
         window=({'offset':0.,'duration':29.},[Path('source.ts')])
         engine=SimpleNamespace(qry=Mock(side_effect=lambda sql,*args:
-            [{'id':'alt'}] if 'ORDER BY created,id LIMIT 1' in sql else
-            {'id':'alt','mode':'auto_reacao','job_id':'job','parent_id':'main'} if 'id=?' in sql else []),
+            [{'id':'alt'}] if 'ORDER BY created LIMIT 3' in sql else
+            {'id':'alt','mode':'variacao_reacao','job_id':'job','parent_id':'main'} if 'id=?' in sql else []),
             original_window=lambda cid:window)
         with patch.object(q,'_heap',[]),patch.object(q,'_current',{'kind':None}),patch.object(q,'_enqueue',return_value=True) as enq:
             q.recover_edits(engine)
@@ -38,9 +47,16 @@ class AutomaticVariantTests(unittest.TestCase):
         self.assertEqual(enq.call_args.args[1],'variant:alt')
         self.assertEqual(enq.call_args.args[2][0],'variant')
 
+    def test_legacy_automatic_variant_is_not_requeued(self):
+        engine=SimpleNamespace(qry=lambda *a:{'id':'alt','mode':'auto_reacao','job_id':'job','parent_id':'main'},
+            original_window=lambda cid:({'offset':0.,'duration':29.},[Path('source.ts')]))
+        with patch.object(q,'_enqueue') as enq:
+            self.assertFalse(q.enqueue_edit(engine,'alt'))
+            enq.assert_not_called()
+
     def test_variant_fail_closed_if_source_missing(self):
         eng=SimpleNamespace(
-            qry=lambda *a:{'id':'alt','mode':'auto_reacao','job_id':'job','parent_id':'main'},
+            qry=lambda *a:{'id':'alt','mode':'variacao_reacao','job_id':'job','parent_id':'main'},
             original_window=lambda cid:None,exe=Mock(return_value=1))
         with patch.object(q,'_enqueue') as enqueue:
             self.assertFalse(q.enqueue_edit(eng,'alt'))

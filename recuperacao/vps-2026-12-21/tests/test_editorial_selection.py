@@ -27,7 +27,7 @@ class EditorialSelectionTests(TestCase):
     def test_keeps_start_and_includes_end_of_real_selected_moment(self):
         with TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self.make(Path(tmp),(0,85,96,94,89,23,0))
-            e=SimpleNamespace(qry=lambda *a:[],job_min_score=lambda x:85)
+            e=SimpleNamespace(DATA=Path(tmp),qry=lambda *a: {'covered':None} if 'max(sequence_start' in a[0] else [],job_min_score=lambda x:85)
             stack.enter_context(mock.patch.object(q,'_engine',e))
             for name, ret in {'_read_story_resume':None,'_save_story_resume':None,'_persist_auto_candidate':True,
                               '_enqueue_hybrid_source':None,'fresh_source':True}.items():
@@ -48,7 +48,7 @@ class EditorialSelectionTests(TestCase):
     def test_floor_never_relaxed_and_resume_obeys_current_floor(self):
         with TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self.make(Path(tmp),(0,84,84,83))
-            e=SimpleNamespace(qry=lambda *a:[],job_min_score=lambda x:85)
+            e=SimpleNamespace(DATA=Path(tmp),qry=lambda *a: {'covered':None} if 'max(sequence_start' in a[0] else [],job_min_score=lambda x:85)
             marker=('story_resume',40.,84.);centers={marker}
             stack.enter_context(mock.patch.object(q,'_engine',e))
             save=stack.enter_context(mock.patch.object(q,'_save_story_resume'))
