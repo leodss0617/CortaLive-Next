@@ -1,5 +1,5 @@
 """Only an independent, digest-bound editorial grade can qualify a final clip."""
-import contextlib,math,re,sqlite3,time
+import contextlib,json,math,re,sqlite3,time
 from publisher_local.queue_local import connect_source,score_publishable,clip_path
 VERSION='editorial-frames-speech-v1'
 FIELDS={'editorial_score':'REAL','editorial_activity':'REAL','editorial_digest':"TEXT DEFAULT ''",'editorial_state':"TEXT DEFAULT 'PENDING'",'editorial_reason':"TEXT DEFAULT ''",'editorial_version':"TEXT DEFAULT ''",'editorial_reviewed_at':'REAL DEFAULT 0','editorial_proof':"TEXT DEFAULT ''"}
@@ -53,3 +53,28 @@ def sync(q,rows):
             vals=[r.get(k) for k in FIELDS]
             c.execute('UPDATE clips SET '+','.join(k+'=?' for k in FIELDS)+' WHERE id=?',(*vals,ident));count+=1
         return count
+
+def reviewed_metadata(grade,sha,name,current_title):
+    """A digest-bound suggestion, not an authorization or editorial grade."""
+    if not isinstance(grade,dict) or not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha):return None
+    if grade.get('editorial_digest')!=sha or grade.get('editorial_version')!=VERSION or grade.get('editorial_state') not in ('REVIEWED','UNCERTAIN'):return None
+    try:proof=json.loads(grade.get('editorial_proof') or '{}')
+    except (TypeError,ValueError):return None
+    if not isinstance(proof,dict):return None
+    m=proof.get('metadata')
+    if not isinstance(m,dict) or m.get('version')!='editorial-metadata-v1' or m.get('source_title')!=current_title:return None
+    conf=m.get('confidence');title=m.get('title');caption=m.get('caption')
+    if type(conf) not in (float,int) or not math.isfinite(conf) or not .9<=conf<=1:return None
+    if not isinstance(title,str) or not 6<=len(title)<=90 or not re.fullmatch(r"[\w À-ÿ.,?!:;·–-]+",title):return None
+    if not isinstance(caption,str) or not caption.startswith(title+'\n') or '\n' in caption[len(title)+1:]:return None
+    tag=re.sub(r'[^\w]','',str(name or ''))[:40]
+    if not tag:return None
+    categories={'gameplay':'#Gameplay','reaction':'#Reacao','irl':'#IRL','conversation':'#Conversa','other':''}
+    category=m.get('category')
+    if not isinstance(category,str) or category not in categories:return None
+    tags=['#'+tag]+([categories[category]] if categories[category] else [])+['#Clipes','#Lives']
+    if caption.splitlines()[-1]!=' '.join(dict.fromkeys(tags)):return None
+    for field,maximum in (('speech_ids',proof.get('speech_lines')),('frame_ids',proof.get('samples'))):
+        ids=m.get(field)
+        if type(maximum) is not int or not isinstance(ids,list) or any(type(x) is not int or not 1<=x<=maximum for x in ids) or len(set(ids))<2:return None
+    return {'title':title,'caption':caption}

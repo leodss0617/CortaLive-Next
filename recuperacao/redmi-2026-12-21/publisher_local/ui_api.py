@@ -396,6 +396,14 @@ def accept_sequence(ident,payload):
 
 from publisher_local import editorial_policy as editorial
 
+def apply_editorial_preview(row,grade,current_title):
+    if row.get('state') not in ('REVIEW','READY') or row.get('context')=='gemini':return
+    from publisher_local.editorial_policy import reviewed_metadata
+    m=reviewed_metadata(grade,row.get('review_digest'),row.get('source_name'),current_title)
+    if m:
+        row.update(caption=m['caption'],context='editorial_metadata',caption_preview_only=not row.get('publication_eligible',False))
+
+
 def listing():
     q=Queue()
     try:
@@ -411,6 +419,7 @@ def listing():
             source_ids={r['id'] for r in source.execute('SELECT id FROM clips')}
             live_ids={r['id']:str(r['job_id'] or '') for r in source.execute('SELECT id,job_id FROM clips')} if 'job_id' in source_columns else {}
             source_scores={r['id']:r['score'] for r in source.execute('SELECT id,score FROM clips')}
+            source_titles={r['id']:r['title'] for r in source.execute('SELECT id,title FROM clips')}
             from core.clip_series import read_history,title_map,caption_for_series
             init_sequence_links(q.db)
             series_titles=title_map(read_history(source,accepted_sequence_links()))
@@ -590,6 +599,7 @@ def listing():
                 automatic=gemini_caption(ga.get('result'),r['score'],r['duration'],r['capture_accepted']==1)
                 if automatic:
                     r.update(context='gemini',caption=automatic,excerpt=ga['result'].get('summary',''))
+            apply_editorial_preview(r,grades.get(r['id'],{}),source_titles.get(r['id']))
             if r['id'] in series_titles:
                 title=series_titles[r['id']]
                 r['series_title']=title

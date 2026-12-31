@@ -47,9 +47,20 @@ def add_filter_metadata(rows,qry,root,publisher_db=None):
     ids=_ids(rows)
     edited=_rewrites(qry,root,ids)
     published,available=_publications(publisher_db,ids)
+    digests={}
+    if publisher_db is not None:
+        try:
+            for sql,group in _batches(ids):
+                for receipt in qry("SELECT id,sha256 FROM vps_delivery_receipts WHERE id IN ("+sql+")",group):
+                    digests[receipt['id']]=receipt['sha256']
+        except sqlite3.Error:digests={}
+    from publisher_local.editorial_policy import reviewed_metadata
     for row in rows:
         ident=row.get('id')
         row['reedited']=ident in edited
         row['published']=published.get(ident)=='PUBLISHED'
         row['publication_known']=available
+        if row.get('delivery_origin')=='vps' and not row.get('series_title') and row.get('id') in digests:
+            proof=reviewed_metadata(row,digests[row['id']],row.get('source_name'),row.get('title'))
+            if proof:row['suggested_title']=proof['title']
     return available
