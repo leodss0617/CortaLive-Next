@@ -136,6 +136,13 @@ def apply(plan,samples,w,h):
             out.append(sc);continue
         if sc.main_first or sc.effect!='none' or sc.mode not in ('content','reaction','reaction_large') or (sc.mode=='content' and not sc.camera and not sc.preserve) or sc.end-sc.start<5:
             out.append(sc);continue
+        # Independently bounded desktop window beside a confirmed webcam:
+        # retain the entire window including edges, not an arbitrary center crop.
+        if sc.camera and sc.mode in ('reaction','reaction_large','content'):
+            from .screen_window import window
+            desktop=window(samples,sc.start,sc.end,sc.camera)
+            if desktop:
+                out.append(replace(sc,main_crop=desktop,preserve=True));continue
         crop=_one(sc,samples)
         if crop or sc.end-sc.start<=32:
             out.append(replace(sc,main_crop=crop));continue
