@@ -739,7 +739,18 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
             if len(sides)<2 or min(sides)<14:continue
         if strength<7:continue
         if not _wide_upper_corner_has_seam(stack,x0,y0,x1,y1):continue
-        hits=[];patches=[];motion_hits=0;edges=0
+        # A static map/HUD must not count as a camera. Genuine webcam pixels change.
+        crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
+        movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
+        if movement<3:continue
+        if _weak_corner:
+            outside=np.ones((360,640),dtype=bool)
+            outside[y0:y1,x0:x1]=False
+            outside_motion=float(np.median([np.abs(a-b)[outside].mean() for a,b in zip(stack,stack[1:])]))
+            if movement<max(4.,2.0*outside_motion):continue
+        edges=sum(int(_edge_present(f,c)) for f in frames)
+        if not _weak_corner and (not extra or min(sides)<17) and edges<2:continue
+        hits=[];patches=[];motion_hits=0
         for fi,f in enumerate(frames):
             roi=f[y0:y1,x0:x1];scale=3 if strength>=13 else 2;z=cv2.resize(roi,None,fx=scale,fy=scale)
             boxes=find_faces(z,detector,None,3)
@@ -750,7 +761,6 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
                 a,b,fw,fh=hit;patch=z[b:b+fh,a:a+fw]
                 if local_face_motion(stack,fi,(x0+a/scale,y0+b/scale,fw/scale,fh/scale))>=.08:motion_hits+=1
                 if patch.size:patches.append(cv2.resize(patch,(32,32)).astype('float32'))
-            edges+=int(_edge_present(f,c))
         # Strong persistent rectangular borders allow a profile/occlusion
         # case with two detections; weak geometry needs repeated evidence.
         if extra and min(sides)>=17 and len(hits)<2:continue
@@ -762,15 +772,6 @@ def verified_webcams(source,start,duration,candidates,advice=(),cancel_event=Non
                     or not .22<=w<=.30 or not .22<=h<=.32
                     or strength<9. or max(sides)<40.):continue
         elif (not extra or min(sides)<17) and (edges<2 or (len(hits)<max(3,math.ceil(len(frames)*.57)) and not (len(hits)>=2 and edges>=4 and strength>=11))):continue
-        # A static map/HUD must not count as a camera. Genuine webcam pixels change.
-        crops=[f[y0:y1,x0:x1].astype('float32') for f in frames]
-        movement=float(np.median([np.abs(a-b).mean() for a,b in zip(crops,crops[1:])]))
-        if movement<3:continue
-        if _weak_corner:
-            outside=np.ones((360,640),dtype=bool)
-            outside[y0:y1,x0:x1]=False
-            outside_motion=float(np.median([np.abs(a-b)[outside].mean() for a,b in zip(stack,stack[1:])]))
-            if movement<max(4.,2.0*outside_motion):continue
         # A moving scene around a static printed photo is not a live webcam.
         facial_motion=float(np.median([np.abs(a-b).mean() for a,b in zip(patches,patches[1:])])) if len(patches)>1 else 0
         if facial_motion<3 or motion_hits<(1 if extra and min(sides)>=17 else 2):continue
