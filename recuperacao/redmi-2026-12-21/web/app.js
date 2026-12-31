@@ -414,7 +414,9 @@ async function pubThumbnail(id){
   pubThumbs.set(id,image);return image;
  }finally{video.pause();video.removeAttribute('src');video.load();pubPreviewBusy=false}
 }
+function publicationBadge(){const badge=el('span','✓ Publicado','clip-published-badge');badge.setAttribute('aria-label','Publicação confirmada no TikTok');return badge;}
 function pubPreviewButton(row){
+ if(row.local_available===false){const box=el('div','✓','publication-no-media');box.setAttribute('aria-label','Arquivo local removido');return box;}
  const button=btn('▶','btn',async()=>{
   button.disabled=true;
   try{const url=await pubGetThumbnail(row.id);show(url)}
@@ -488,7 +490,7 @@ function pubRenderRows(){
    const description=el('p',(!row.series_title&&(row.context==='transcript_only'||row.context==='missing'))?((row.fallback_caption||'').split('\n')[0]+' · '+pubAnalysisLabel(row)):row.caption);
    description.style.cssText='margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:.9em;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden';
    const state=el('small',pubPending(row)?(pubCanSchedule(row)?(row.analysis_state==='MANUAL'?'Descrição requer revisão':'Pronto para revisão'):''):(PUB_STATES[row.state]||row.state));state.style.color=row.state==='PUBLISHED'?'#10d6a2':'#a6c5d5';
-   info.append(heading,description);if(row.editorial_reason)info.append(el('small',row.editorial_reason,'help'));if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
+   info.append(heading);if(row.publication_confirmed===true&&row.state==='PUBLISHED')info.append(publicationBadge());if(row.local_available===false)info.append(el('small','Arquivo removido do celular','help'));info.append(description);if(row.editorial_reason)info.append(el('small',row.editorial_reason,'help'));if(state.textContent)info.append(state);body.append(info);card.append(body);if(pubPending(row))card.append(pubProgress(row));
    if(row.note){if(['HOLD','FAILED','INVALID','EXPIRED'].includes(row.state))card.append(el('small',row.note,'error'));else card.append(studioHelp('Detalhes da publicação',row.note,'publication:'+row.id));}
    const actions=el('div',null,'publisher-actions action-grid');
    if(pubCanSchedule(row))actions.append(actionButton('review','Revisar e agendar','primary',()=>openPublisherReview(row)));
@@ -502,7 +504,7 @@ function pubRenderRows(){
    }
    if(row.delivery_mode==='draft'&&!pubPending(row)){card.append(el('small','Modo: rascunho assistido'),el('p',draftDeliveryMessage(row,pubPaused),'draft-delivery-note'));if(row.caption)actions.append(actionButton('copy','Copiar descrição e hashtags','btn',()=>pubCopyCaption(row.caption)));}
    if(row.post_url){try{const u=new URL(row.post_url);if(u.protocol==='https:'&&['www.tiktok.com','tiktok.com'].includes(u.hostname)){const a=actionLabel(el('a',null,'btn'),'external','Ver no TikTok');a.href=u.href;a.rel='noopener noreferrer';a.target='_blank';actions.append(a)}}catch(e){}}
-   if(!['HOLD','SUBMITTED'].includes(row.state))actions.append(actionButton('trash',sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
+   if(row.local_available!==false&&!['HOLD','SUBMITTED'].includes(row.state))actions.append(actionButton('trash',sent?'Excluir do celular':'Excluir clipe','btn danger',async()=>{await deleteLocalClip(row.id,sent)}));
    if(actions.childElementCount)card.append(actions);list.append(card);
  }
  if(!rows.length)list.append(el('p',sent?'Nenhum vídeo publicado ou rascunho entregue salvo.':'Nenhum clipe neste filtro.','empty'));
@@ -1824,6 +1826,7 @@ function appendClipCard(root,c,partLabel,storyClips=null){
   const info=el('div',null,'clip-info');if(partLabel)info.append(el('strong',partLabel,'clip-platform'));info.append(el('strong',clipSourceName(c),'clip-streamer'));info.append(el('h3',String(c.series_title||c.suggested_title||c.title||'Corte sem título'),'clip-title'));
   const origin=el('div',null,'clip-origin');origin.append(el('span',clipPlatformName(c),'clip-platform'));origin.append(el('time',clipDate(c),'clip-date'));info.append(origin);
   if(c.delivery_origin==='vps')origin.append(el('span','Via VPS','clip-origin-vps'));
+  if(c.published===true)info.append(publicationBadge());
   const metrics=el('div',null,'clip-metrics');metrics.append(el('span',Math.round(Number(c.duration)||0)+' s','clip-duration'));const score=el('span',c.editorial_state?(c.editorial_score==null?'Avaliação pendente':Number(c.editorial_score).toFixed(1)+' pts de qualidade'):(window.CortaLiveClipFilters?.scoreLabel(c)||'Sem nota'),'clip-score');score.title=c.editorial_reason||'Qualidade editorial considera relevância, narrativa e enquadramento; atividade é uma métrica separada.';metrics.append(score);const metaBar=el('div',null,'clip-card-meta');metaBar.append(metrics);info.append(metaBar);
   const studioEdit=actionButton('edit','Editar no Studio','btn clip-edit-studio',()=>window.CortaLiveStudio?.from(c));studioEdit.setAttribute('aria-label','Editar '+(c.title||'clipe')+' no Studio');info.append(studioEdit);
   const act=el('div',null,'actions clip-actions action-grid');const dl=actionLabel(el('a',null,'btn'),'download','Baixar');dl.href=vsrc;dl.download='CortaLive-'+c.id+'.mp4';dl.onclick=e=>{if(window.CortaLiveAndroid?.downloadClip){e.preventDefault();window.CortaLiveAndroid.downloadClip(c.id)}};act.append(dl);

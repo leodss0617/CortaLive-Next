@@ -511,7 +511,11 @@ class PublicationUITests(unittest.TestCase):
         q.db.execute("UPDATE zernio_submissions SET state='PUBLISHED',remote_id='remote',attempted_at=123")
         q.db.commit();q.db.close()
         ui_api.delete_local(self.ident)
-        self.assertEqual(ui_api.listing()['counts'],{})
+        history=ui_api.listing()
+        self.assertEqual(history['counts'],{'PUBLISHED':1})
+        self.assertEqual(history['clips'][0]['state'],'PUBLISHED')
+        self.assertTrue(history['clips'][0]['publication_confirmed'])
+        self.assertFalse(history['clips'][0]['local_available'])
         q=Queue(self.home,self.source)
         try:
             row=q.db.execute('SELECT state,remote_id,attempted_at,payload FROM zernio_submissions').fetchone()

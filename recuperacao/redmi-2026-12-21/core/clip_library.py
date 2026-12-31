@@ -33,9 +33,10 @@ def _publications(path,ids):
         with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.4)) as db:
             db.execute('PRAGMA query_only=ON')
             schema={row[1] for row in db.execute('pragma table_info(clips)')}
-            if not {'id','state'}<=schema:return values,False
+            subs={row[1] for row in db.execute('pragma table_info(zernio_submissions)')}
+            if not {'id','state','digest'}<=schema or not {'clip_id','state','digest'}<=subs:return values,False
             for sql,group in _batches(ids):
-                for clip,state in db.execute('SELECT id,state FROM clips WHERE id IN ('+sql+')',group):
+                for clip,state in db.execute("SELECT c.id,s.state FROM clips c JOIN zernio_submissions s ON c.id=s.clip_id AND c.digest=s.digest WHERE c.id IN ("+sql+")",group):
                     if isinstance(state,str) and state:values[clip]=state
         return values,True
     except (sqlite3.Error,OSError):

@@ -31,9 +31,28 @@ def concise_transcript(row,text=''):
     evidence=clean(row.get('excerpt',''))
     row.update(context='transcript_only',caption='',excerpt=evidence)
 
+def barber_topic(evidence):
+    # Require independent hair/barber vocabulary plus a related term, not
+    # the ambiguous word 'corte' by itself. Topic captions assert no outcome.
+    norm=normalized(clean(evidence))
+    barber=re.findall(r'\b(?:barbeir[oa]s?|barbearia)\b',norm)
+    hair=re.findall(r'\bcabelos?\b',norm)
+    tools=set(re.findall(r'\b(?:cortes?|maquina|tesoura|orelha|penteado|cadeira|pezinho)\b',norm))
+    if not ((barber or hair) and (len(tools)>=2 or barber and hair)):
+        return None
+    if re.search(r'\bmaquina\s+(?:na|perto da)\s+orelha\b',norm) and re.search(r'\bmedo\b',norm):
+        title='O medo da máquina na orelha'
+    elif len(barber)>=3:
+        title='Histórias de barbeiro'
+    else:
+        title='Conversa sobre cortes de cabelo'
+    return title,'#Barbearia'
+
 def contextual_prompt(evidence):
     # Specific grounded topics, no invented actions or outcomes.
     norm=normalized(clean(evidence))
+    barber=barber_topic(evidence)
+    if barber:return barber
     for pattern,title,tag in (
         (r'\b(?:desafio|desafios|desafiar)\b','Qual é o desafio?','#Desafio'),
         (r'\bolha\s+(?:essa|esta|aquela)\s+maquina\b','Que máquina é essa?','#Gameplay'),
@@ -53,6 +72,14 @@ def short_context_caption(name,evidence):
     from publisher_local.metadata import meaningful,repetitive,words,usable_fragments
     evidence=usable_fragments(evidence)
     if not evidence:return None
+    barber=barber_topic(evidence)
+    if barber:
+        title,tag=barber
+        tags=['#'+re.sub(r'[^\w]','',name)] if name else []
+        tags.extend([tag,'#Clipes','#Lives'])
+        witnesses=[p for p in re.split(r'(?<=[.!?])\s+|\n+',evidence)
+                   if re.search(r'\b(?:barbeir[oa]s?|barbearia|cabelos?|maquina\s+na\s+orelha)\b',normalized(p))]
+        return title+'\n'+' '.join(tags),clean(' '.join(witnesses))[:260]
     for part in re.split(r'(?<=[.!?])\s+|\n+',evidence):
         part=clean(part)
         if 12<=len(part)<=44 and 3<=len(words(part))<=9 and len(set(meaningful(part)))>=3 and not repetitive(part) and part.endswith(('!','?','.')):
@@ -375,8 +402,8 @@ def listing():
         init_submissions(q.db)
         rows=q.db.execute("""SELECT c.id,c.score,c.duration,c.capture_accepted,c.caption,c.source_name,c.source_platform,c.digest AS review_digest,c.created,
           coalesce(s.state,c.state) AS state,s.note,s.post_url,s.payload
-          FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id
-          WHERE c.state<>'DELETED' ORDER BY c.created ASC,c.id ASC""").fetchall()
+          FROM clips c LEFT JOIN zernio_submissions s ON c.id=s.clip_id AND c.digest=s.digest
+          WHERE c.state<>'DELETED' OR s.state='PUBLISHED' ORDER BY c.created ASC,c.id ASC""").fetchall()
         # Reconcile older deletions made before the synchronized endpoint.
         # A failed source read is an error, not evidence of deleted clips.
         with contextlib.closing(connect_source(q.source)) as source:
@@ -397,6 +424,8 @@ def listing():
         grades=editorial.details(q)
         minimum_score=editorial.minimum(q)
         for row in visible:
+            row['local_available']=row['id'] in source_ids
+            row['publication_confirmed']=row['state']=='PUBLISHED'
             live=live_ids.get(row['id'],'')
             row['live_id']=live if re.fullmatch(r'[A-Za-z0-9_-]{1,160}',live) else ''
             row['publication_eligible']=score_publishable(row.get('score')) and score_publishable(source_scores.get(row['id']))
