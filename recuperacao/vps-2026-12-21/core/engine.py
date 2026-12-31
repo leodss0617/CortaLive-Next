@@ -49,6 +49,16 @@ RENDER_LOCK_TIMEOUT_SECONDS=30.0
 
 def db():
     conn=sqlite3.connect(DB,timeout=20)
+    try:
+        return _initialize_db(conn)
+    except BaseException:
+        # PRAGMA or schema initialization can fail (disk full/locked/corrupt).
+        # Callers cannot close a connection that was never returned.
+        conn.close()
+        raise
+
+
+def _initialize_db(conn):
     conn.row_factory=sqlite3.Row
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript('''CREATE TABLE IF NOT EXISTS jobs (
