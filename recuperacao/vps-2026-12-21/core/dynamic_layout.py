@@ -1174,6 +1174,14 @@ def analyze(source,start,duration,cameras=(),lines=(),preference='auto',cancel_e
         camera=detect(source,start,duration,cancel_event)
         if camera:
             return [Scene(0,duration,'content',camera=camera,preserve=True)]
+        # Tiny legacy proposals can be a chat badge rather than an actual
+        # camera. Recheck the native lateral source before a solo-track
+        # early return has a chance to crop away independent gameplay.
+        if cameras and all(len(c)>=7 and c[5]*c[6]<=.035 for c in cameras):
+            from .middle_edge_webcam import recover_source
+            import sys
+            middle=recover_source(sys.modules[__name__],source,start,duration,cancel_event,composition_samples)
+            if middle:return middle
     plan=_analyze_base(source,start,duration,cameras,lines,preference,cancel_event,audio_path,context,composition_samples)
     if normalize_preference(preference)!='auto':return plan
     if (not validate_context(context,duration) and plan
@@ -1578,6 +1586,9 @@ def validate_camera_panels(plan,samples):
         if valid_geometry and not (strict or corroborated):
             from .corner_recovery import prove
             paired=prove(sc.camera,rows,_camera_edge_proven,inset_face)
+        if not (strict or corroborated or paired) and valid_geometry:
+            from .middle_edge_webcam import prove_known
+            paired=prove_known(sc.camera,[g for t,fs,g in rows])
         if strict or corroborated or paired:
             out.append(sc)
         else:
@@ -1631,7 +1642,13 @@ def protect_camera_pixels(plan,samples):
     for sc in plan:
         if not sc.camera:
             out.append(sc);continue
-        measured=refine_camera_seams(sc.camera,[gray for t,fs,gray in samples if sc.start<=t<sc.end])
+        from .middle_edge_webcam import prove_known
+        frames=[gray for t,fs,gray in samples if sc.start<=t<sc.end]
+        if prove_known(sc.camera,frames):
+            # These three measured sides already define a camera, not chat.
+            # Keep the exact native pixels instead of snapping to nearby text.
+            out.append(replace(sc,native_camera=True));continue
+        measured=refine_camera_seams(sc.camera,frames)
         if measured!=sc.camera:sc=replace(sc,camera=measured)
         x,y,w,h=sc.camera
         if not all(math.isfinite(v) for v in sc.camera) or w<=0 or h<=0:

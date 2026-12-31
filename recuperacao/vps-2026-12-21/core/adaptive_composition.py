@@ -114,6 +114,9 @@ def apply(plan,samples,w,h,*,source=None,source_start=0.,cancel_event=None):
     from .dynamic_layout import _retry_slice
     if not samples or w<=h*1.2:return plan
     import cv2
+    from .middle_edge_webcam import prove_known
+    middle_native={sc.start:prove_known(sc.camera,[g for t,fs,g in samples if sc.start<=t<sc.end],cancel_event)
+                   for sc in plan if sc.camera and sc.native_camera and sc.mode=='reaction' and not sc.main_first}
     samples=[(t,fs,cv2.resize(g,(320,180),interpolation=cv2.INTER_AREA) if g.shape!=(180,320) else g) for t,fs,g in samples]
     from .desktop_content import panels
     # Split long same-role scenes into independently witnessed windows.
@@ -136,6 +139,14 @@ def apply(plan,samples,w,h,*,source=None,source_start=0.,cancel_event=None):
             out.append(sc);continue
         if sc.main_first or sc.effect!='none' or sc.mode not in ('content','reaction','reaction_large') or (sc.mode=='content' and not sc.camera and not sc.preserve) or sc.end-sc.start<5:
             out.append(sc);continue
+        # An actual mid-side inset may coexist with important inventory
+        # or chat outside moving areas. Do not crop those static pixels
+        # away when the exact measured native side camera was recovered.
+        if sc.camera and sc.native_camera:
+            from .middle_edge_webcam import prove_known
+            # Native rows are needed for proof, not the 320px analysis copy.
+            if middle_native.get(sc.start):
+                out.append(replace(sc,main_crop=()));continue
         # Independently bounded desktop window beside a confirmed webcam:
         # retain the entire window including edges, not an arbitrary center crop.
         if sc.camera and sc.mode in ('reaction','reaction_large','content'):
