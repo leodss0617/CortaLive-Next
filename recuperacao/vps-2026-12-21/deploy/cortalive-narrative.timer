@@ -1,0 +1,8 @@
+[Unit]
+Description=CortaLive - verificar novos clipes sem atrapalhar a captura
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+Unit=cortalive-narrative.service
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=CortaLive - observacao narrativa independente
+After=cortalive.service
+[Service]
+Type=oneshot
+User=cortalive
+Group=cortalive
+DynamicUser=yes
+StateDirectory=cortalive
+ProtectSystem=strict
+WorkingDirectory=/opt/cortalive/current
+ExecStart=/opt/cortalive/current/.venv/bin/python -m core.narrative_worker --data /var/lib/cortalive --visual
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=420
+NoNewPrivileges=true
+PrivateTmp=true
