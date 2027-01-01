@@ -11,7 +11,7 @@ TOKEN='https://id.kick.com/oauth/token'
 PROFILE='https://api.kick.com/public/v1/users'
 CHANNELS='https://api.kick.com/public/v1/channels'
 CHAT='https://api.kick.com/public/v1/chat'
-POPULAR='https://api.kick.com/public/v1/livestreams?limit=16'
+POPULAR='https://api.kick.com/public/v1/livestreams?limit=16&language=pt'
 CHAT_SCOPES=frozenset({'channel:read','chat:write'})
 MAX=65536
 
@@ -300,6 +300,9 @@ class PopularFeed:
                 rows=[]
                 for r in obj['data'][:50]:
                     if not isinstance(r,dict):continue
+                    # Kick exposes stream language, not creator nationality. Never fall back to a global list.
+                    language=r.get('language')
+                    if not isinstance(language,str) or language.strip().lower().replace('_','-') not in ('pt','pt-br'):continue
                     slug=r.get('slug')
                     n=r.get('viewer_count')
                     if not isinstance(slug,str) or not re.fullmatch(r'[a-z0-9_-]{1,25}',slug) or type(n) is not int or n<1:continue

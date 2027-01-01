@@ -270,7 +270,7 @@ async function loadKickPopular(force=false){
    }
    if(st.tab==='live'){
      drawKickFavorites();drawKickBubbles();
-     status.textContent=kickBubbleRows().length?'':popular.status==='rejected'?'Não consegui carregar as lives da Kick agora.':'Nenhuma live disponível agora.';
+     status.textContent=kickBubbleRows().length?'':popular.status==='rejected'?'Não consegui carregar as lives da Kick agora.':'Nenhuma live em português disponível agora.';
    }
    popularNext=Date.now()+75000;
  }catch(error){popularNext=Date.now()+30000;if(st.tab==='live')status.textContent=error.message}
