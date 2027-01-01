@@ -1226,9 +1226,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     _render_log(jid,'framing_review_output','mismatch' if bad or semantic else ('complete' if stats['samples'] else 'unverified'),
                                 reason=f"samples={stats['samples']}, unknown={stats['unknown']}, issues={len(bad)}, camera_switch={bool(semantic)}")
                     if bad or semantic:
-                        initial_plan=scene_plan;initial_stats=stats
+                        initial_plan=scene_plan;initial_stats=stats;initial_bad=tuple(bad);review_warning=None
                         backup_output=scratch/'pre-visual-candidate.mp4'
-                        if visual_candidate_only:os.link(staged,backup_output)
+                        os.link(staged,backup_output)
                         if semantic:
                             # Carry native source evidence into the retry so a
                             # proven small webcam isn't discarded a second time.
@@ -1259,7 +1259,9 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                         scene_plan=refocused
                         if not agents.new_attempt(scene_plan,attempts):
                             _render_log(jid,'framing_agents','duplicate_retry_blocked',reason='Supervisor: identical geometry already rendered')
-                            if not visual_candidate_only:raise RuntimeError('FRAMING_REVIEW_NO_NEW_GEOMETRY')
+                            disposition=agents.review_disposition(initial_bad,initial_stats,[],{},True,duplicate=True)
+                            if disposition=='block':raise RuntimeError('FRAMING_REVIEW_NO_NEW_GEOMETRY')
+                            review_warning='duplicate_geometry'
                             kept_original=True
                         if not kept_original:
                             corrected_geometry=True
@@ -1273,11 +1275,15 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                             bad,stats=framing_review.review_output(dynamic_layout,intermediate,staged,start,duration,scene_plan,source_width,source_height,cancel_event)
                             scores=stats.get('scores',{})
                             retry_failed=bool(bad or stats.get('semantic_plan') or any(len(scores.get(k,()))<3 or sum(v>=.25 for v in scores.get(k,()))<2 for k in first_bad))
-                            if retry_failed:
-                                if not visual_candidate_only:raise RuntimeError('FRAMING_REVIEW_MISMATCH')
+                            disposition=agents.review_disposition(initial_bad,initial_stats,bad,stats,retry_failed)
+                            if disposition=='block':raise RuntimeError('FRAMING_REVIEW_MISMATCH')
+                            if disposition=='original':
+                                review_warning='framing_disagreement'
                                 kept_original=True
+                            elif disposition=='candidate_warning':
+                                review_warning='framing_disagreement'
                             else:_render_log(jid,'framing_review_output','corrected' if stats['samples'] else 'unverified',reason=f"samples={stats['samples']}")
-                        if visual_candidate_only:
+                        if kept_original or visual_candidate_only:
                             candidate_frames=agents.inspect(staged,duration) if corrected_geometry else initial_frames
                             if kept_original or agents.suspect(candidate_frames)>=agents.suspect(initial_frames) or any(r['state'].endswith('UNCERTAIN') for r in candidate_frames):
                                 # A heuristic narrow signal alone does not justify
@@ -1286,6 +1292,10 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                                 scene_plan=initial_plan;stats=initial_stats;corrected_geometry=False;kept_original=True
                                 _render_log(jid,'framing_agents','kept_original',reason='Supervisor: candidate did not improve verified framing')
                             else:backup_output.unlink(missing_ok=True)
+                        if review_warning:
+                            stats=dict(stats,review_warning=review_warning)
+                            _render_log(jid,'framing_review_output','warning_deliver',reason=review_warning)
+                        backup_output.unlink(missing_ok=True)
                     final_frames=agents.inspect(staged,duration) if corrected_geometry else initial_frames
                     framing_receipt=agents.receipt(scene_plan,initial_frames,final_frames,stats,attempts,correction=corrected_geometry)
                     framing_receipt.update(clip_id=cid,sha256=agents.file_digest(staged),duration=round(duration,3))

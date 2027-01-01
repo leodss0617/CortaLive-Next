@@ -48,10 +48,23 @@ def suggest(layout,adaptive,plan,samples,source_rows,w,h):
         if pieces!=[sc] and any(p.main_crop or p.content_panels for p in pieces):out.extend(pieces)
         else:out.append(sc)
     return out if signature(out)!=signature(plan) else None
+def review_disposition(initial_bad,initial_stats,retry_bad,retry_stats,retry_failed,*,duplicate=False):
+    # Output has already passed media + picture QA. A semantic disagreement
+    # or insufficient matching samples is a warning, not a proven defect.
+    def hard(bad,stats):
+        return bool(bad or stats.get('issues'))
+    if not retry_failed and not duplicate and not retry_stats.get('unproven_inset') and not hard(retry_bad,retry_stats):
+        return 'candidate'
+    if not hard(initial_bad,initial_stats):
+        return 'original'
+    if not duplicate and not hard(retry_bad,retry_stats):
+        return 'candidate_warning'
+    return 'block'
+
 def receipt(plan,initial,final,stats,attempted,*,correction=False):
     # Never convert unknown sampling or an uncorrected narrow signal into approval.
-    verified=(int(stats.get('samples',0))>=3 and not stats.get('unknown') and not stats.get('issues') and not stats.get('semantic_plan') and len(final)==6 and all(not s['state'].endswith('UNCERTAIN') for s in final) and suspect(final)==0)
-    return {'version':VERSION,'state':'VISUAL_SAMPLES_VERIFIED' if verified else 'NEEDS_VISUAL_REVIEW','source_comparison_samples':int(stats.get('samples',0)),'unknown':int(stats.get('unknown',0)),'initial_narrow':suspect(initial),'final_narrow':suspect(final),'frames':final,'plan':signature(plan),'attempted':list(attempted),'correction_applied':bool(correction),'agents':['Diretor: proposed geometry','Editor: rendered exact plan','Revisor: measured final frames','Supervisor: bounded retry decision'],'publish_authorized':False}
+    verified=(int(stats.get('samples',0))>=3 and not stats.get('unknown') and not stats.get('issues') and not stats.get('semantic_plan') and not stats.get('review_warning') and not stats.get('unproven_inset') and len(final)==6 and all(not s['state'].endswith('UNCERTAIN') for s in final) and suspect(final)==0)
+    return {'version':VERSION,'state':'VISUAL_SAMPLES_VERIFIED' if verified else 'NEEDS_VISUAL_REVIEW','source_comparison_samples':int(stats.get('samples',0)),'unknown':int(stats.get('unknown',0)),'initial_narrow':suspect(initial),'final_narrow':suspect(final),'frames':final,'plan':signature(plan),'attempted':list(attempted),'correction_applied':bool(correction),'agents':['Diretor: proposed geometry','Editor: rendered exact plan','Revisor: measured final frames','Supervisor: bounded retry decision'],'review_warning':stats.get('review_warning'), 'publish_authorized':False}
 def new_attempt(plan,attempted):
     sig=signature(plan)
     if sig in attempted:return False
