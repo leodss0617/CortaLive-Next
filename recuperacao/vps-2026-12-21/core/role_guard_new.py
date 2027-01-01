@@ -160,7 +160,10 @@ def correct(layout,frames,rate,plan,duration,cancel_event=None,*,rows=None):
             # Only bridge brief missed samples when the same straight seams persist.
             if mode=='reaction' and j+1<len(d) and d[j][1]=='unknown' and d[j+1][1]==mode and _near(d[j+1][2],box) and (support(rows[j][3],box,True) and any(_inside(f,box) for f in rows[j][2])):j+=2;continue
             break
-        if j-i>=3:
+        # Solo promotion must meet the same four independent observations
+        # as the final solo protection; otherwise a retry oscillates.
+        required=4 if mode=='solo' else 3
+        if j-i>=required:
             a=0. if i==0 else (d[i-1][0]+t)/2
             b=duration if j==len(d) else (d[j-1][0]+d[j][0])/2
             if b-a>=5.:
