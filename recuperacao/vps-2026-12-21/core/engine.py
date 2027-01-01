@@ -10,6 +10,7 @@ from urllib.parse import parse_qs,urlsplit
 from .heavy_work import WorkUnavailable, heavy_work_slot
 from .resource_mode import ResourceMode
 from .clip_source import resolve_clip_source
+from .clip_variants import MAX_SPEECH_CHARS
 from .context_v27 import MAX_STORY_SECONDS
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -727,7 +728,7 @@ def _transcribe_local(src, check_cancel):
         if not isinstance(text,str) or not isinstance(offsets,dict):continue
         phrase=text.strip()
         tokens=re.findall(r'\w+',phrase.lower(),re.UNICODE)
-        if phrase.startswith(('[','(','♪')) or len(tokens)<2 or len(phrase)>165:continue
+        if phrase.startswith(('[','(','♪')) or len(tokens)<2 or len(phrase)>MAX_SPEECH_CHARS:continue
         if len(tokens)>7 and len(set(tokens))/len(tokens)<.42:continue
         start,end=offsets.get('from'),offsets.get('to')
         if type(start) is not int or type(end) is not int or not 0<=start<end:continue
@@ -762,7 +763,7 @@ def transcribe(src, jid='unknown', cancel_event=None, *, story_words=False):
             for x in segs:
                 phrase=x.text.strip()
                 tokens=re.findall(r'\w+',phrase.lower(),re.UNICODE)
-                if len(tokens)<2 or len(phrase)>165:continue
+                if len(tokens)<2 or len(phrase)>MAX_SPEECH_CHARS:continue
                 if len(tokens)>7 and len(set(tokens))/len(tokens)<0.42:continue
                 if x.avg_logprob<-0.95 or x.no_speech_prob>0.72:continue
                 a,b=round(float(x.start),2),round(float(x.end),2)

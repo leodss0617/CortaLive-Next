@@ -2,6 +2,8 @@
 import math
 
 MODES=('auto_abertura','auto_reacao','auto_conteudo')
+# Match the narrative cursor's bounded speech payload; retain whole phrases.
+MAX_SPEECH_CHARS=250
 SQL_MODES="('auto_abertura','auto_reacao','auto_conteudo')"
 REQUESTED={m.replace('auto_', 'variacao_', 1):m for m in MODES}
 FRAMING={'auto_reacao':'layout_reaction_large','auto_conteudo':'layout_content'}
@@ -15,7 +17,7 @@ def speech_lines(raw,duration):
         a,b,phrase=row[:3]
         if (type(a) in (int,float) and type(b) in (int,float) and math.isfinite(a) and math.isfinite(b)
             and 0<=a<b<=duration+.1 and isinstance(phrase,str) and phrase.strip()):
-            clean.append((a,min(b,duration),phrase[:165]))
+            clean.append((a,min(b,duration),phrase[:MAX_SPEECH_CHARS]))
     return clean
 
 
