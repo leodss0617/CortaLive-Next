@@ -121,11 +121,8 @@ def load_clip(root,ident):
     if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to((root/'clips').resolve()):raise ValueError('file')
     with file.open('rb') as f:sha=hashlib.file_digest(f,'sha256').hexdigest()
     d=float(row['duration']);man=json.loads(row['manifest'] or '{}');lines=[]
-    for sample in man.get('variant_speech',[])[:180]:
-        if not isinstance(sample,list) or len(sample)!=3:continue
-        a,b,t=sample
-        if type(a) in (float,int) and type(b) in (float,int) and 0<=a<b<=d+.1 and isinstance(t,str) and t.strip():
-            lines.append((a,min(b,d),t.strip()[:165]))
+    from .clip_variants import representative_speech
+    lines=representative_speech(man.get('variant_speech',[]),d)
     tl=root/'sessions'/row['job_id']/'capture-timeline.json'
     try:activity=window_activity(json.loads(tl.read_text()),row['sequence_start'],d,row['sequence_connection'])
     except (OSError,ValueError,TypeError):activity=None

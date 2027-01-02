@@ -1309,6 +1309,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                 os.link(staged,output)
                 if output_window is not None:
                     output_window.update(title=title, transcript=' '.join(x[2] for x in lines).strip(),
+                                         duration=check_media(output),
+                                         variant_speech=clip_variants.speech_lines(lines,duration),
                                          moldura=frame_style,framing_receipt=framing_receipt)
                 return cid
             if edit_parent:
@@ -1346,8 +1348,8 @@ def render_clip(jid,files,score,offset=0,seconds=90,manual=False,priority=None,c
                     if framing_receipt:
                         manifest['framing_receipt']=framing_receipt
                         if framing_receipt['state']=='NEEDS_VISUAL_REVIEW':manifest['framing_review_hold_until']=time.time()+7200
-                    if priority=='auto':
-                        manifest['variant_speech']=clip_variants.speech_lines(lines,duration)
+                    # Every final clip needs time-aligned speech for independent review.
+                    manifest['variant_speech']=clip_variants.speech_lines(lines,duration)
                 except (OSError,ValueError):pass
                 try:
                     from contextlib import closing
@@ -1450,6 +1452,8 @@ def render_confirmed_story(jid,cid,segments,left,right,score,*,probes,available,
         title=next((x['title'] for x in meta if x.get('transcript') and x.get('title')),meta[0]['title'])
         manifest={'job_id':jid,'files':originals,'offset':offset,'duration':duration,
                   'available':available,'single_story':True,'bounded_story':bool(bounded)}
+        from . import clip_variants
+        manifest['variant_speech']=clip_variants.merge_story_speech(meta, elapsed)
         receipts=[x.get('framing_receipt') for x in meta]
         if receipts and all(receipts):
             from . import clip_review_agents as agents
