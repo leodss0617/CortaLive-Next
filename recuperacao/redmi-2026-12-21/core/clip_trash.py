@@ -11,6 +11,7 @@ def _db(root):
        id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, receipt TEXT,
        sha256 TEXT NOT NULL,size INTEGER NOT NULL,expires REAL NOT NULL)""")
     c.execute('CREATE TABLE IF NOT EXISTS cortalive_clip_tombstones(clip_id TEXT PRIMARY KEY,deleted REAL NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS clip_trash_remote_state(id TEXT PRIMARY KEY,attempted REAL NOT NULL,done INTEGER NOT NULL DEFAULT 0)')
     c.commit()
     return c
 def _ident(ident):
@@ -56,6 +57,7 @@ def _drop(c,root,ident):
     if backup.is_symlink():raise ValueError('Arquivo de lixeira inválido.')
     backup.unlink(missing_ok=True)
     c.execute('DELETE FROM clip_trash WHERE id=?',(ident,))
+    c.execute('DELETE FROM clip_trash_remote_state WHERE id=?',(ident,))
 def prepare(root,ident,now=None):
     now=time.time() if now is None else now
     ident=_ident(ident);backup=_file(root,ident)
@@ -127,28 +129,43 @@ def restore(root,ident,now=None):
             c.execute('INSERT OR IGNORE INTO vps_delivery_receipts(id,sha256,size,received) VALUES(?,?,?,?)',(ident,receipt['sha256'],receipt['size'],receipt['received']))
         c.execute('DELETE FROM cortalive_clip_tombstones WHERE clip_id=?',(ident,))
         c.execute('DELETE FROM clip_trash WHERE id=?',(ident,))
+        c.execute('DELETE FROM clip_trash_remote_state WHERE id=?',(ident,))
         c.commit()
         try:media.unlink(missing_ok=True)
         except OSError:pass
         return {k:v for k,v in row.items() if k!='transcript'}
 def purge(root,remote,now=None):
     now=time.time() if now is None else now
-    remote_attempts=0;remote_failed=False
+    # Remote deletion is immediate; the two-hour grace is only for the local copy.
+    # The caller holds the engine lock; acknowledgements survive retries/restarts.
+    remote_attempts=0
     with contextlib.closing(_db(root)) as c:
-        rows=c.execute('SELECT * FROM clip_trash WHERE expires<=? ORDER BY expires',(now,)).fetchall()
+        rows=c.execute("""SELECT t.*,COALESCE(s.done,0) AS remote_done
+            FROM clip_trash t LEFT JOIN clip_trash_remote_state s ON s.id=t.id
+            ORDER BY COALESCE(s.attempted,0),t.expires""").fetchall()
         for r in rows:
-            ident=r['id']
+            ident=r['id'];expired=r['expires']<=now
             if _exists(c,ident) or not _marked(c,ident):
-                _drop(c,root,ident);c.commit();continue
+                if expired:_drop(c,root,ident);c.commit()
+                continue
             media=_file(root,ident)
             if media.is_symlink():continue
-            media.unlink(missing_ok=True)
-            if r['receipt']:
-                if remote_failed or remote_attempts>=5:continue
+            # An active recovery window must retain an intact-sized local copy.
+            if not expired and (not media.is_file() or media.stat().st_size!=r['size']):continue
+            done=bool(r['remote_done'])
+            if r['receipt'] and not done and remote_attempts<5:
                 remote_attempts+=1
+                c.execute('INSERT OR REPLACE INTO clip_trash_remote_state VALUES(?,?,0)',(ident,now));c.commit()
                 try:remote(ident,r['sha256'],r['size'])
-                except Exception:remote_failed=True;continue
-            c.execute('DELETE FROM clip_trash WHERE id=?',(ident,));c.commit()
+                except Exception:pass
+                else:
+                    c.execute('UPDATE clip_trash_remote_state SET done=1 WHERE id=?',(ident,));c.commit()
+                    done=True
+            if not expired:continue
+            media.unlink(missing_ok=True)
+            if r['receipt'] and not done:continue
+            c.execute('DELETE FROM clip_trash WHERE id=?',(ident,))
+            c.execute('DELETE FROM clip_trash_remote_state WHERE id=?',(ident,));c.commit()
         # A crash after a committed restore may leave only an extra hard link.
         for p in _folder(root).glob('*.mp4'):
             if p.is_symlink() or not re.fullmatch('[a-f0-9]{32}',p.stem):continue
