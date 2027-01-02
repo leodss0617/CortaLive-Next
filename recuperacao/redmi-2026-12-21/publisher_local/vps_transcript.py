@@ -78,5 +78,9 @@ def tick(q,now=None):
     if required(q):
         records=list(pages())
         sync(q,records)
+        try:
+            from publisher_local.audience_sync import sync_reports
+            sync_reports(q,records)
+        except (OSError,ValueError,TypeError,sqlite3.Error):pass
         return reuse(q,lambda:records,lambda ident:fetch('/api/vps-inbox/'+ident+'/manifest',65536),now=now)
     return reuse(q,pages,lambda ident:fetch('/api/vps-inbox/'+ident+'/manifest',65536),now=now)

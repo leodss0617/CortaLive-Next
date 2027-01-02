@@ -1,0 +1,8 @@
+[Unit]
+Description=CortaLive - avaliar novos clipes sem bloquear o motor
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+Unit=cortalive-virtual-audience.service
+[Install]
+WantedBy=timers.target

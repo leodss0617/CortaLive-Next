@@ -1,5 +1,6 @@
 """Bounded keyset navigation; totals are independent of loaded cards."""
-import math,re
+import math,re,os,json
+from pathlib import Path
 WHERE="coalesce(source_platform,'')<>'hybrid'"
 
 def count(qry):
@@ -16,4 +17,23 @@ def page(qry,params):
     rows=qry('SELECT * FROM clips WHERE '+WHERE+extra+' ORDER BY created DESC,id DESC LIMIT 51',a)
     shown=rows[:50]
     nxt={'before':repr(shown[-1]['created']),'id':shown[-1]['id']} if len(rows)>50 else None
+    attach_audience(shown)
     return {'clips':shown,'next':nxt,'total_clips':count(qry)}
+
+
+def attach_audience(rows,root=None):
+    if root is None:
+        data=os.environ.get('CORTALIVE_DATA')
+        if not data:return
+        root=Path(data)
+    from .virtual_audience import validate_report
+    for row in rows:
+        try:
+            ident=row['id']
+            if not re.fullmatch('[a-f0-9]{32}',ident):continue
+            p=root/'virtual-audience'/(ident+'.json')
+            if p.is_symlink() or not p.is_file() or p.stat().st_size>32000:continue
+            r=json.loads(p.read_text(encoding='utf-8'))
+            if validate_report(r,ident,r.get('sha256'),row['duration']):
+                row['virtual_audience']={k:v for k,v in r.items() if k!='stamp'}
+        except (OSError,ValueError,TypeError,KeyError):continue

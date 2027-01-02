@@ -608,6 +608,10 @@ def listing():
                     r['fallback_caption']=caption_for_series(title,r['fallback_caption'])
             for field in ('caption','fallback_caption'):
                 if r.get(field):r[field]=ensure_streamer_hashtag(r[field],r.get('source_name',''))
+        from publisher_local.audience_sync import read_report
+        for r in clips:
+            if r.get('local_available'):
+                r['virtual_audience']=read_report(q.home,r['id'],r.get('review_digest'),r.get('duration'))
         eligible_counts=dict(counts)
         for kind in ('REVIEW','READY'):
             eligible_counts[kind]=sum(r['state']==kind and r['publication_eligible'] for r in visible)

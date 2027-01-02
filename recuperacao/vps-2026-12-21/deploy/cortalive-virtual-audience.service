@@ -1,0 +1,19 @@
+[Unit]
+Description=CortaLive - Público Virtual independente (simulação)
+After=cortalive.service
+[Service]
+Type=oneshot
+User=cortalive
+Group=cortalive
+DynamicUser=yes
+StateDirectory=cortalive
+WorkingDirectory=/opt/cortalive/current
+ExecStart=/usr/bin/python3 -m core.virtual_audience_worker --data /var/lib/cortalive
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=256M
+TimeoutStartSec=160
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
