@@ -830,3 +830,88 @@ body.kick-chat-focus #tab-live .kick-reader-docked>summary {min-height:44px;font
 #publisherMinStatus{color:var(--muted);line-height:1.35}
 
 .clip-published-badge{display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;padding:3px 9px;border-radius:999px;border:1px solid #2d9d75;background:#123b2b;color:#9af3c7;font-size:.75rem;font-weight:750;line-height:1.35;white-space:nowrap}.publication-no-media{width:62px;min-width:62px;height:92px;display:grid;place-items:center;border-radius:9px;background:#123b2b;color:#9af3c7;font-size:1.5rem;border:1px solid #2d9d75}
+
+/* CortaLive visual refresh 2027-01-01: layout only; keep engines and media unchanged. */
+.minimal-workspace #main>.tabpage>.section-title:first-of-type {align-items:center}
+.minimal-workspace #main>.tabpage>.section-title:first-of-type>div {min-width:0}
+.minimal-workspace .shell :is(.btn,.subtle):not(.danger):not(.marker):not(.strong) {font-weight:650}
+.minimal-workspace #main .studio-label-row {min-width:0;gap:8px}
+/* Use one quiet count row rather than four competing cards. */
+.minimal-workspace #publisherCounts {gap:0;border:1px solid var(--edge);border-radius:10px;background:var(--cl-well);overflow:hidden}
+.minimal-workspace #publisherCounts .publisher-metric {background:transparent;border:0;border-radius:0;min-width:0;padding:9px 4px;gap:3px;align-content:start}
+.minimal-workspace #publisherCounts .publisher-metric+.publisher-metric {border-left:1px solid var(--edge)}
+.minimal-workspace #publisherCounts .publisher-metric strong {color:var(--white);font-size:1.3rem;line-height:1.18;font-weight:750}
+.minimal-workspace #publisherCounts .publisher-metric small {font-size:.68rem;line-height:1.3;color:var(--muted);overflow-wrap:anywhere}
+.minimal-workspace #publisherCounts .publisher-metric .action-icon {color:var(--green)}
+.minimal-workspace #publisherQuality {font-weight:400;font-size:.8rem;line-height:1.5;text-wrap:pretty;overflow-wrap:anywhere}
+.minimal-workspace #publisherMinControl {gap:6px}
+.minimal-workspace #publisherMinStatus {font-size:.74rem;font-weight:400}
+.minimal-workspace #publisherMinSave {flex:1 1 auto;max-width:180px}
+.minimal-workspace #tab-publisher .publisher-filters select {min-height:44px}
+.minimal-workspace #tab-publisher .publisher-card :is(strong,small,p) {overflow-wrap:anywhere}
+/* Shared action hierarchy, using CortaLive's existing mint and AMOLED palette. */
+.minimal-workspace #tab-monitor .metrics strong {color:var(--white)}
+.minimal-workspace #tab-monitor .new-live label {color:var(--muted)}
+.minimal-workspace #tab-monitor .new-live>details>summary {min-height:44px;padding-block:10px}
+.minimal-workspace #tab-live .kick-popular-heading strong {min-width:0;line-height:1.35;font-size:.9rem}
+.minimal-workspace #tab-live #kickPopularRefresh {flex:0 0 44px;min-width:44px}
+.minimal-workspace #tab-live .kick-find summary {min-height:44px;display:list-item;padding-block:11px}
+.minimal-workspace #tab-clips .clip-library-tools {border-radius:12px}
+.minimal-workspace #tab-clips>.btn[data-menu-tab=machine] {width:100%;margin-bottom:8px;color:var(--green);background:var(--cl-accent-soft);border-color:var(--edge)}
+.minimal-workspace #tab-studio .studio-home-actions {align-items:flex-start;gap:8px;flex-wrap:wrap}
+.minimal-workspace #tab-studio .studio-home-actions p {flex:1 1 170px;min-width:0;line-height:1.45}
+.minimal-workspace #tab-studio .studio-home-actions button {flex:0 1 auto;white-space:normal;min-height:44px}
+.minimal-workspace #tab-studio #studioPicker .studio-card {gap:8px}
+.minimal-workspace #tab-studio #studioPicker :is(input,button) {min-height:44px}
+.minimal-workspace #tab-settings .settings-group>summary {padding-block:12px;line-height:1.3}
+.minimal-workspace #tab-settings .settings-group summary small {font-weight:400;overflow-wrap:anywhere}
+.minimal-workspace #tab-machine .machine-card {background:var(--card);border-color:var(--edge);border-radius:12px}
+.minimal-workspace #tab-machine .machine-field select {min-height:44px;background:var(--cl-well);border-color:var(--edge)}
+.minimal-workspace :is(#tab-channels,#tab-cloud,#tab-sent) .section-title {min-width:0;flex-wrap:wrap}
+@media(max-width:699px){
+ .minimal-workspace .shell .topbar {gap:8px;align-items:center}
+ .minimal-workspace .topbar .brand {min-width:0;flex:1 1 auto;gap:6px}
+ .minimal-workspace .topbar .brand>div:last-child {min-width:0}
+ .minimal-workspace .topbar .brand strong {font-size:clamp(17px,5.4vw,21px);white-space:normal}
+ .minimal-workspace .topbar .brand small {font-size:clamp(7px,2vw,8px);letter-spacing:.08em;line-height:1.2;white-space:normal}
+ .minimal-workspace .topbar .brand-icon {flex:0 0 32px;width:32px;height:32px}
+ .minimal-workspace .topbar-actions {flex:0 1 48%;min-width:0;gap:5px}
+ .minimal-workspace .topbar .server-status {min-width:0;max-width:100%;white-space:normal;line-height:1.2;overflow-wrap:break-word;font-size:.65rem;padding:6px 7px}
+ .minimal-workspace .shell-nav {gap:1px;padding-left:max(3px,env(safe-area-inset-left,0px));padding-right:max(3px,env(safe-area-inset-right,0px))}
+ .minimal-workspace .shell-nav button {width:100%;min-width:0;min-height:52px;gap:3px;padding:4px 1px;font-size:clamp(9px,2.55vw,11px);line-height:1.15;white-space:normal;text-align:center;letter-spacing:0}
+ .minimal-workspace .shell-nav button>span {display:block;max-width:100%;min-width:0;overflow-wrap:anywhere}
+ .minimal-workspace .shell-nav svg {width:20px;height:20px}
+ .minimal-workspace .shell-nav button[aria-current=page] {border:1px solid var(--edge);border-radius:10px;background:var(--cl-accent-soft)}
+ .minimal-workspace:not(.landscape-mode) .shell {padding-bottom:calc(80px + var(--cl-dock-system-gap))}
+ .minimal-workspace #main>.tabpage>.section-title:first-of-type {margin:0 0 12px;gap:8px}
+ .minimal-workspace #main .intro h1,.minimal-workspace #main>.tabpage>.section-title:first-of-type h2 {font-size:1.42rem}
+ .minimal-workspace #main .section-title>button {flex-shrink:0;max-width:45%}
+ .minimal-workspace #main .section-title p {font-size:.76rem;line-height:1.4}
+ .minimal-workspace #main .section-title .studio-heading {min-width:0}
+ .minimal-workspace #tab-clips .clip {grid-template-columns:78px minmax(0,1fr);gap:10px;padding:9px}
+ .minimal-workspace #tab-clips .clip .clip-preview {width:78px;max-height:138px}
+ .minimal-workspace #tab-clips .clip-title {font-size:.92rem}
+ .minimal-workspace #tab-clips .clip-origin {font-size:.73rem}
+ .minimal-workspace #tab-clips .management-links button {max-width:100%}
+ .minimal-workspace #tab-live .kick-popular-strip {gap:10px;padding:5px 1px}
+ .minimal-workspace #tab-live .kick-find-form input {min-height:44px}
+ .minimal-workspace #publisherNotice {font-size:.78rem}
+ .minimal-workspace #publisherControl {min-width:0;gap:6px}
+ .minimal-workspace #publisherPause {max-width:55%;white-space:normal}
+}
+@media(max-width:360px){
+ .minimal-workspace #publisherCounts .publisher-metric:nth-child(odd) {border-left:0}
+ .minimal-workspace #publisherCounts .publisher-metric:nth-child(n+3) {border-top:1px solid var(--edge)}
+ .minimal-workspace #tab-clips .clip {grid-template-columns:68px minmax(0,1fr)}
+ .minimal-workspace #tab-clips .clip .clip-preview {width:68px;max-height:121px}
+}
+
+/* Editorial results: keep all counts and quality states visible without a long sentence. */
+.minimal-workspace #publisherQuality {display:grid;gap:7px;margin:0}
+.minimal-workspace .publisher-quality-summary {color:var(--white);font-weight:650;line-height:1.35}
+.minimal-workspace .publisher-quality-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px}
+.minimal-workspace .publisher-quality-cell {display:flex;align-items:baseline;gap:5px;min-width:0;padding:3px 0;border-bottom:1px solid var(--edge)}
+.minimal-workspace #publisherQuality .publisher-quality-cell strong {color:var(--white);font-size:.91rem;font-weight:750;flex:0 0 auto;font-variant-numeric:tabular-nums}
+.minimal-workspace #publisherQuality .publisher-quality-cell small {font-size:.69rem;color:var(--muted);line-height:1.25;overflow-wrap:anywhere}
+.minimal-workspace #publisherQuality .publisher-quality-cell:nth-child(2) strong {color:var(--green)}
+.minimal-workspace .publisher-quality-footer,.minimal-workspace .publisher-quality-stale {display:block;font-size:.73rem;line-height:1.4;color:var(--muted)}

@@ -556,6 +556,20 @@ function pubSetMinimum(value,editable=true){
  button.disabled=input.disabled||Number(input.value)===next;
  by('publisherMinStatus').textContent=next===null?'Nota mínima indisponível.':'Atual: acima de '+next+' pontos. Avaliações incertas continuam bloqueadas.';
 }
+function renderPublisherQuality(quality,minimum,status,time){
+ const box=by('publisherQuality'),checked=quality.eligible+quality.low+quality.uncertain,total=checked+quality.pending;
+ const summary=el('span',checked+' de '+total+' avaliados','publisher-quality-summary');
+ const grid=el('span',null,'publisher-quality-grid');
+ for(const [value,label] of [[quality.pending,'Aguardando nota'],[quality.eligible,'Acima de '+minimum],[quality.low,'Até '+minimum],[quality.uncertain,'Avaliações incertas']]){
+  const cell=el('span',null,'publisher-quality-cell');cell.append(el('strong',String(value)),el('small',label));grid.append(cell);
+ }
+ const footer=el('span',(quality.eligible===0?'Nenhum corte liberado ainda. ':'')+'Atualizado '+time+' · '+status,'publisher-quality-footer');
+ box.replaceChildren(summary,grid,footer);
+}
+function markPublisherQualityStale(){
+ const box=by('publisherQuality');
+ if(!box.querySelector('.publisher-quality-stale'))box.append(el('span','Aguardando nova consulta.','publisher-quality-stale'));
+}
 async function loadPublisher(){
  if(pubLoading)return;pubLoading=true;
  const epoch=pubPauseEpoch,minEpoch=pubMinEpoch;
@@ -568,13 +582,12 @@ async function loadPublisher(){
   publisherMetrics(c);
   pubRows=Array.isArray(d.clips)?d.clips:[];
   const quality=pubQualityCounts(pubRows);
-  const checked=quality.eligible+quality.low+quality.uncertain,total=checked+quality.pending;
-  by('publisherQuality').textContent=checked+' de '+total+' avaliados · '+quality.pending+' aguardando nota · '+quality.eligible+' acima de '+(pubMinScore??85)+' · '+quality.low+' abaixo ou igual a '+(pubMinScore??85)+' · '+quality.uncertain+' avaliações incertas. '+(quality.eligible===0?'Nenhum corte liberado ainda. ':'')+'Atualizado '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'. '+(PUB_SERVICE[d.context_service]||'Estado da análise indisponível');
+  renderPublisherQuality(quality,pubMinScore??85,PUB_SERVICE[d.context_service]||'Estado da análise indisponível',new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}));
   pubUpdateStreamers();pubRenderRows();
  }catch(e){
   if(!pubMinBusy)pubSetMinimum(null,false);
   if(epoch===pubPauseEpoch&&!pubPauseBusy){pubSetPauseState(null);by('publisherNotice').textContent='Falha na atualização · tentar novamente';}
-  if(!by('publisherQuality').textContent.endsWith(' · Aguardando nova consulta.'))by('publisherQuality').textContent+=' · Aguardando nova consulta.';
+  markPublisherQualityStale();
  }
  finally{pubLoading=false}
 }
